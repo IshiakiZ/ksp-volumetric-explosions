@@ -1,0 +1,73 @@
+// A host's finished picture with the smoke laid over it.
+// The host's picture is made for a display (sRGB-encoded). It is taken back through the camera response to scene light,
+// dimmed by what the smoke lets through, the smoke's own light is added, and the sum is developed again: so a pixel
+// with no smoke in front comes back exactly as the host drew it, and bright smoke over a bright scene rolls off
+// like film instead of clipping.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uScene, uHdr;        // the host's picture; the smoke's light (cd/m2) with what it lets through in alpha
+uniform ivec2 uRes;
+uniform float uExposure;
+uniform sampler2D uG1;                   // the glare: the chain's levels added back, at half size (glare.comp, p98)
+uniform float uGlare;                    // how much of it the camera shows (0 = none)
+uniform sampler2D uAux;                  // the scene depth each pixel of the smoke's picture stopped at (view.comp), metres
+uniform sampler2D uDepth;                // the host's depth buffer
+uniform ivec2 uDepthSize, uLowRes;       // its size; the smoke picture's size
+uniform vec4 uDepthPar;                  // x unused, y near plane, z far plane, w 1 = reversed
+uniform float uJoint;                    // 1 = the smoke's picture is smaller than the host's: pick neighbours by depth
+uniform float uSceneLinear;           // 1 = the host's picture is scene light still to be developed by the host (an HDR camera)
+uniform float uRgbT;                  // (p151b) 1: uAux's g and b are what the smoke lets through of red and of blue, alpha the
+                                      // green's (the tubes drawn alone, trails.comp: soot takes out more blue than red)
+layout(rgba8, binding = 0) uniform writeonly image2D oLdr;
+vec3 toLinear(vec3 c) { c = max(c, vec3(0.0)); return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
+vec3 toDisplay(vec3 c) { return mix(12.92 * c, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
+vec3 film(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0)); }
+vec3 unfilm(vec3 y) {                  // the curve above, solved for x
+    y = clamp(y, vec3(0.0), vec3(1.0));
+    vec3 a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y, c = -0.14 * y;
+    return (-b + sqrt(max(b * b - 4.0 * a * c, vec3(0.0)))) / (2.0 * a);
+}
+// The smoke's light and let-through for a pixel of the host's picture. When the smoke's picture is smaller, each
+// pixel takes the four smoke pixels around it weighted by how nearly their scene depth is its own, so an edge in
+// the scene stays an edge in the smoke over it.
+vec4 smokeAt(vec2 uv, out vec2 trb) {
+    if (uJoint < 0.5) { vec4 h0 = texture(uHdr, uv); trb = uRgbT > 0.5 ? texture(uAux, uv).gb : vec2(h0.a); return h0; }
+    float d = texelFetch(uDepth, ivec2(uv * vec2(uDepthSize)), 0).r;
+    bool rev = uDepthPar.w > 0.5;
+    float eye = 1e6;
+    if (rev ? d > 1e-7 : d < 0.9999999) {
+        float nf = uDepthPar.y * uDepthPar.z, span = uDepthPar.z - uDepthPar.y;
+        eye = min(rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span), 1e6);
+    }
+    vec2 p = uv * vec2(uLowRes) - 0.5;
+    ivec2 i0 = ivec2(floor(p));
+    vec2 f = p - vec2(i0);
+    vec4 acc = vec4(0.0);
+    vec2 acc2 = vec2(0.0);
+    float ws = 0.0;
+    for (int k = 0; k < 4; k++) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        ivec2 q = clamp(i0 + o, ivec2(0), uLowRes - 1);
+        vec4 ax = texelFetch(uAux, q, 0);
+        float z = ax.r;
+        float wb = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        float w = (wb + 0.02) / (0.02 + abs(z - eye) / max(min(z, eye), 0.1));
+        vec4 hq = texelFetch(uHdr, q, 0);
+        acc += w * hq;
+        acc2 += w * (uRgbT > 0.5 ? ax.gb : vec2(hq.a));
+        ws += w;
+    }
+    trb = acc2 / ws;
+    return acc / ws;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(uRes);
+    vec2 trb;
+    vec4 s = texture(uScene, uv), h = smokeAt(uv, trb);
+    vec3 own = max(h.rgb, vec3(0.0)) * uExposure * 0.6;
+    if (uGlare > 0.0) own += uGlare * max(textureLod(uG1, uv, 0.0).rgb, vec3(0.0));
+    vec3 tr = clamp(vec3(trb.x, h.a, trb.y), vec3(0.0), vec3(1.0));
+    if (uSceneLinear > 0.5) { imageStore(oLdr, px, vec4(s.rgb * tr + own, s.a)); return; }
+    imageStore(oLdr, px, vec4(toDisplay(film(unfilm(toLinear(s.rgb)) * tr + own)), s.a));
+}

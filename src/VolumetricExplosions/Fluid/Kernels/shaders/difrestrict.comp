@@ -1,0 +1,26 @@
+// Multigrid for the scattered light, on the way down (difjacobi.comp says what for): eight cells of a level to one
+// of the next, twice the cell. The coefficients (rgb absorption, a transport extinction, per metre) are averaged:
+// a coarse cell half smoke is smoke half as thick. What is left over and the leak are per unit face area of their
+// level, so over a coarse cell each is the eight cells' sum times a fine face's area over a coarse face's: a quarter
+// of the sum.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uDN;                 // the coarser grid's size
+uniform sampler3D uKf, uRf, uLf;   // the finer level's coefficients, what is left over on it, its leak
+layout(rgba16f, binding = 0) uniform writeonly image3D oK;
+layout(rgba32f, binding = 1) uniform writeonly image3D oR;
+layout(rgba32f, binding = 2) uniform writeonly image3D oL;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec4 K = vec4(0.0);
+    vec3 r = vec3(0.0), l = vec3(0.0);
+    for (int i = 0; i < 8; i++) {
+        ivec3 f = 2 * c + ivec3(i & 1, (i >> 1) & 1, i >> 2);
+        K += texelFetch(uKf, f, 0);
+        r += texelFetch(uRf, f, 0).rgb;
+        l += texelFetch(uLf, f, 0).rgb;
+    }
+    imageStore(oK, c, 0.125 * K);
+    imageStore(oR, c, vec4(0.25 * r, 1.0));
+    imageStore(oL, c, vec4(0.25 * l, 1.0));
+}

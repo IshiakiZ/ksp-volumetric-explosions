@@ -385,6 +385,12 @@ namespace VolumetricExplosions
                 if ((p[i].flags & HandedOn) != 0) handed++;
             }
             string grid = "; mass " + mass.ToString("F1") + " (handed " + handedMass.ToString("F1") + ", within 12 m of the box's floor " + lowMass.ToString("F1") + "); grid cells " + dX.ToString("F2") + " " + dY.ToString("F2") + " " + dZ.ToString("F2") + ", floor " + ny0.ToString("F1") + ", box floor " + by0.ToString("F1") + "; stride " + boxMaterial.GetVector("_VolGrid").x.ToString("F0") + " fine steps of " + boxMaterial.GetVector("_VolStep").x.ToString("F3") + " m";
+            // (2026-11-23, for the two jumps in Engine Flames' ignite film, a cloud gone in a frame and a layer come in one: whether
+            // and what of it is drawn, and where its box is, in its own axes)
+            grid += "; drawn: grid " + (gridReady ? "ready" : "not ready") + ", box " + (box == null ? "none" : boxRenderer.enabled ? "on" : "off") + ", shown " + (time - shownTime).ToString("F2") + " s old"
+                    + (leaving ? ", leaving" : "") + (mergeInto != null ? ", going into another" : "") + (mergedFrom != null ? ", taking " + mergedFrom.Length + " others'" : "") + (time <= looseTill ? ", bits by themselves" : "")
+                    + "; particles' box " + bx0.ToString("F0") + ".." + bx1.ToString("F0") + " " + by0.ToString("F0") + ".." + by1.ToString("F0") + " " + bz0.ToString("F0") + ".." + bz1.ToString("F0")
+                    + "; at " + (FlightGlobals.ActiveVessel != null ? frame.ToLocal((Vector3d)FlightGlobals.ActiveVessel.transform.position).ToString("F0") : "-") + " the ship";
             return (riding ? "ship's patch" : vented ? "trail" : "cloud") + ": " + count + " particles, " + smoke + " smoke (" + hot + " still hot, " + handed + " handed on and fading), " + flame + " flame; hands on at " + handFar.ToString("F0") +
                    " m, one in " + handThin.ToString("F1") + "; box " + (bx1 - bx0).ToString("F0") + " x " + (by1 - by0).ToString("F0") + " x " + (bz1 - bz0).ToString("F0") + ", cells " + cellNow.ToString("F2") + " m; grates " + grateCount + "; trenches " + trenches.Count + grid;
         }
@@ -395,12 +401,28 @@ namespace VolumetricExplosions
         /// would feed it (a trail's patch takes so far of the trail and no further, see Feeds); and the cloud of a launch,
         /// which spreads far over the pad, a little further.
         /// </summary>
-        public bool Keeps(CelestialBody where, Vector3d world)
+        public bool Keeps(CelestialBody where, Vector3d world) => Keeps(where, world, null);
+
+        /// <summary>(p140d) from: the ship's patch handing it on (null for a pad's trench). A low trail's patch keeps only the
+        /// young smoke of a ship whose engine's trail it holds: it reaches by its trail's speed, as far as a kilometre and more
+        /// (see Feeds), and the smoke a missile launched after the first hands on at its rail went into the first one's trail
+        /// along the runway (session 224, the RBS-15's, every flight with p140c: that patch "fed" at 8 s with no engine in it),
+        /// not with the trail it lays itself into its launch's patch (Tune.LowTrailOwn 3 and over).</summary>
+        public bool Keeps(CelestialBody where, Vector3d world, Site from)
         {
+            if (SmokeLab.Tune.LowTrailOwn >= 3f && LowTrail && !HoldsTrailOf(from)) return false;
             if (Feeds(where, world)) return true;
             if (!vented || where != body || space || Smokeless || leaving || riding || mergeInto != null || mergedFrom != null || count > Settings.MaxParticles * 0.45f) return false;
             bool low = hasGround && ventFrom.y - GroundAt(ventFrom.x, ventFrom.z) < 30f;
             return low && (frame.ToLocal(world) - ventFrom).sqrMagnitude < 75f * 75f;
+        }
+
+        /// <summary>(p140d) Whether this patch holds the trail of an engine of that ship's patch (see Keeps).</summary>
+        bool HoldsTrailOf(Site ship)
+        {
+            if (ship == null) return false;
+            for (int n = 0; n < ship.ventCount; n++) if (Has(ship.vents[n].id)) return true;
+            return false;
         }
 
         /// <summary>
@@ -430,7 +452,12 @@ namespace VolumetricExplosions
                 {
                     // (a trail left by an engine going fast, with no ground here for it to lie on, lies along the way it went: see TurnAlong)
                     turnDecided = true;
-                    if (speed > 60f && (!hasGround || ventFrom.y - GroundAt(ventFrom.x, ventFrom.z) > 120f)) TurnAlong(frame.DirToLocal(going) / speed);
+                    if (speed > 60f && (!hasGround || ventFrom.y - GroundAt(ventFrom.x, ventFrom.z) > TurnAbove))
+                    {
+                        Vector3 way = frame.DirToLocal(going) / speed;
+                        TurnAlong(way);
+                        lined = true; lineWay = way;            // (p140f: see Feeds)
+                    }
                 }
             }
             fedAt = time;
@@ -538,13 +565,24 @@ namespace VolumetricExplosions
                     Debug.Log("[VolumetricExplosions] (dev) a pad's flame lamp " + (keeps ? "kept up" : "let go") + " at " + Time.time.ToString("F2") + " s: made " + pad.made.ToString("F2") + ", fill " + pad.fill.ToString("F2") + ", shine " + pad.shine.ToString("F2") + ", flame " + pad.flameLong.ToString("F1") + " m, strongest " + pad.strongest.ToString("F2") + ", nozzle " + Vector3d.Dot(pad.flameAt - (Vector3d)pad.middle, (Vector3d)pad.up).ToString("F0") + " m over the grate");
                 }
 #endif
-                if ((made <= 0f && shines <= 0f) || pad.ends.Length == 0) continue;
+                if ((made <= 0f && shines <= 0f && pad.spill <= 0f) || pad.ends.Length == 0) continue;
                 // (a patch lit by the flame is grown as often as one fed: see the grids' wait)
                 fedAt = time;
                 float hangs = Mathf.Max(0.3f, Settings.Smoke) * Mathf.Lerp(0.3f, 1f, Mathf.Clamp01(air * 1.4f));
                 float rate = Mathf.Clamp(20f + 16f * Mathf.Sqrt(made), 20f, 80f) * Mathf.Clamp(q, 0.3f, 1.5f);      // puffs a second at each end
                 float each = 1.3f * made / (rate * pad.ends.Length);                                                       // (more of it: the trench's gale raises what lies in it)
                 float speed = (24f + 36f * pad.strongest) * Mathf.Sqrt(pad.fill);
+                // (how hard the air slows the trench's smoke running out along the ground: less, and so out further, for a bigger jet,
+                // as the root of its push; see CloudSheet)
+                float sheet = (Settings.TryCloudSheet > 0f ? Settings.TryCloudSheet : CloudSheet) * Mathf.Sqrt(1.4f / Mathf.Max(pad.power, 0.05f));
+                // (and how fast it may still be running out when its own warmth lifts it off the ground: as fast as a puff blown out of
+                // the trench at 60 m/s is SheetLifts out from the end for a Kerbal X, further as the fourth root of a bigger jet's push;
+                // the fastest for the biggest jet the patch has had, the puffs already out having been blown out by it. See SheetLifts.)
+                if (made > 0f)
+                {
+                    float liftsOut = (Settings.TrySheetLifts > 0f ? Settings.TrySheetLifts : SheetLifts) * Mathf.Sqrt(Mathf.Sqrt(Mathf.Max(pad.power, 0.05f) / 1.4f));
+                    sheetLift = Mathf.Max(sheetLift, 1f / (sheet * (liftsOut + 1f / (sheet * 60f))));
+                }
                 // (The flame lights the cloud, since 2026-11-16. A launch's cloud is orange and yellow round the flame for the first
                 // seconds, by day as much as by night: NASA's KSC-20200530-PH-AWG04_0008, KSC-02pp0483. The rocket's flame is far the
                 // brightest thing there, tens of metres of it, and ours lit the ground and not the smoke. A lamp for it in this patch,
@@ -597,8 +635,25 @@ namespace VolumetricExplosions
                     lamps[lit].lx = flameLine.x; lamps[lit].ly = flameLine.y; lamps[lit].lz = flameLine.z;
                     pad.flameLamp = lit;
                 }
-                // (the steam and the trench's glow from here on only while its jet goes down the grate, or the trench is emptying)
-                if (made <= 0f) continue;
+                // (the steam and the trench's glow from here on only while its jet goes down the grate, or the trench is emptying; and
+                // since 2026-11-23 the steam off the deck while the jet lands on the deck round the grate, missing it: see DeckSpill)
+                float spilled = Settings.TestFeed == 1f ? 0f : pad.spill;
+                if (made <= 0f && spilled <= 0f) continue;
+                // (and the warmth that makes its cloud climb, see PadCloud: from the middle of the grate, as wide as the trench's ends are far out)
+                padHeatNow += (Settings.TryCloudHeat >= 0f ? Settings.TryCloudHeat : CloudHeat) * pad.power * pad.fill;
+                cloudMiddle = frame.ToLocal((Vector3d)pad.middle);
+                cloudWorld = (Vector3d)pad.middle;
+                cloudReach = 0f;
+                for (int n = 0; n < pad.ends.Length; n++)
+                {
+                    if (pad.ends[n] == null) continue;
+                    Vector3 off = frame.ToLocal((Vector3d)pad.ends[n].position) - cloudMiddle;
+                    off.y = 0f;
+                    if (off.magnitude > cloudReach) cloudReach = off.magnitude;
+                }
+#if DEV
+                cloudPower = pad.power;
+#endif
                 // (And steam off the deck round the flame's foot, since 2026-11-19. At a real pad water is poured over the deck at
                 // ignition, and steam boils up all round the rocket's base as well as out of the trench's end: in NASA's photographs
                 // of the Falcon 9 of 30 May 2020 (KSC-20200530-PH-AWG03_0010) and of Shuttle launches (KSC-02pp0483) the base stands
@@ -611,8 +666,10 @@ namespace VolumetricExplosions
                 {
                     Vector3 mid = frame.ToLocal((Vector3d)pad.middle);
                     Vector3 sideA = frame.DirToLocal((Vector3d)pad.axisA), sideB = frame.DirToLocal((Vector3d)pad.axisB);
-                    float deckRate = rate * 0.8f, deckEach = deck * 1.3f * made / deckRate;
-                    float deckSpeed = (6f + 10f * pad.strongest) * Mathf.Sqrt(pad.fill);
+                    // (and since 2026-11-23 DeckSpill of what of the jet lands on the deck round the grate, missing it: see DeckSpill)
+                    float deckMade = deck * made + DeckSpill * spilled;
+                    float deckRate = Mathf.Max(rate, Mathf.Clamp(20f + 16f * Mathf.Sqrt(deckMade), 20f, 80f) * Mathf.Clamp(q, 0.3f, 1.5f)) * 0.8f, deckEach = 1.3f * deckMade / deckRate;
+                    float deckSpeed = (6f + 10f * pad.strongest) * Mathf.Sqrt(Mathf.Max(pad.fill, pad.lands));
                     pad.deckDue += deckRate * dt;
                     int deckPuffs = Mathf.Min((int)pad.deckDue, 24);
                     pad.deckDue -= (int)pad.deckDue;
@@ -644,6 +701,7 @@ namespace VolumetricExplosions
                         o.rise = Random.Range(1.2f, 3.2f) * (1f + 1.2f * Mathf.Clamp01((pad.shade - 0.6f) / 0.3f));
                         o.mass = deckEach * Random.Range(0.7f, 1.3f);
                         o.life = Settings.TrailLingers > 0f ? Lingers(pad.lasts, hangs, 0f) * Random.Range(0.85f, 1.15f) : pad.lasts * hangs * Random.Range(0.6f, 1.3f);
+                        if (CloudKind()) { o.kind = Cloud; o.life *= CloudLonger; }
                         o.fadeIn = 0.15f;
                         // (boiled water, white: not the engine's smoke that the trench's ends carry out with theirs. With that smoke's
                         // tone and warmth, what was left round the pad after the rocket had gone was tan, as dust is: `lift_deck`.)
@@ -655,6 +713,8 @@ namespace VolumetricExplosions
                         Born(i);
                     }
                 }
+                // (the trench's ends only while something goes down the grate, or the trench is emptying: what lands on the deck comes off the deck)
+                if (made <= 0f) continue;
                 for (int n = 0; n < pad.ends.Length; n++)
                 {
                     Transform end = pad.ends[n];
@@ -719,6 +779,12 @@ namespace VolumetricExplosions
                         o.rise = Random.Range(1.2f, 3.2f) * (1f + (Settings.TestMass == 1f ? 0f : 1.2f * Mathf.Clamp01((pad.shade - 0.6f) / 0.3f)));
                         o.mass = each * Random.Range(0.7f, 1.3f);
                         o.life = Settings.TrailLingers > 0f ? Lingers(pad.lasts, hangs, 0f) * Random.Range(0.85f, 1.15f) : pad.lasts * hangs * Random.Range(0.6f, 1.3f);
+                        if (CloudKind())
+                        {
+                            o.kind = Cloud; o.life *= CloudLonger;
+                            // (and running out along the ground as a jet does along a wall, see CloudSheet)
+                            if (Settings.TestSheet != 1f) { o.kind = Sheet; o.kloss = sheet; }
+                        }
                         o.fadeIn = 0.12f;
                         // (the engines' smoke, paler for what of the trench it carries out with it)
                         float tone = Mathf.Lerp(pad.shade, 0.78f, 0.3f) * Random.Range(0.85f, 1.15f);
@@ -730,6 +796,170 @@ namespace VolumetricExplosions
                     }
                 }
             }
+        }
+
+        // ================================================================== a launch's cloud, climbing as one warm body
+
+        /// <summary>
+        /// (Since 2026-11-23.) A launch's cloud is one warm body: the steam and smoke an engine drives out of the pad's trench and
+        /// off its deck are far warmer than the air, and all of it together climbs, swelling as it draws the air in round it, and
+        /// slowing only as the root of the time, for minutes, until it is up where the air is as warm as it is. Until then each of
+        /// its puffs climbed by itself, a metre or two a second, its climbing gone within a few seconds: the cloud had come to its
+        /// full size about four seconds after the rocket left the pad and stood there, a still heap of round lumps, where in NASA's
+        /// film of Demo-2 from the berm (its isolated views, from 1:52 in) the cloud by the pad grows from four seconds after lift-off
+        /// to ten by two thirds in height and a half in width, and goes on up (the owner, 2026-11-23: "I can't get over how much our smoke doesnt
+        /// behave like real smoke"; set side by side in tools/dev/scratch-2026-11-23-pc/berm.py). As a thermal, the researchers'
+        /// recipe (docs/research/smoke-2026-11-23, 01 and 03): warmed while the jet goes down the grate, by so much a second for
+        /// each square metre of nozzle at full thrust (CloudHeat), which goes into its climbing over half a minute or so (CloudLets:
+        /// what the jet puts in first drives the sheet of cloud rushing out low along the ground, and lifts it as that slows; with
+        /// all of it at once, as a ball of warm air let go, the cloud was 185 m up ten seconds after lift-off by the researchers'
+        /// reckoning, where NASA's film has it a few tens of metres tall then); pushed up by the warmth it has, with half as much air again
+        /// as itself to move (a ball's); a quarter of a metre wider for each metre it climbs (CloudTakesIn); losing its warmth as it
+        /// climbs into air that is warmer for its height than the air it left (CloudLayered); and drifting with the wind where it
+        /// is. Inside it the smoke goes up its middle and comes down round its outside (as a blast's climbing fire does: see the
+        /// mover), CloudTurn as hard, and every puff in it swells as it does: its lumps grow with it. And so do its billows, as a
+        /// nuclear explosion's cap's do (see BeginNuke): a cloud that grows threefold with billows of a fixed size ends a smooth
+        /// heap with a fine grain on it, where a real one is a cauliflower from first to last (the researchers' 03 and 12: lumps
+        /// a fifth to a half of the cloud's size, growing with it instead of multiplying); up to CloudBillows times their size
+        /// when it began. And as it climbs into cooler air its water condenses, which in damp air keeps it as thick to look
+        /// through as the air it takes in would thin it (CloudKeeps, by the air's dampness from CloudDry to CloudWet: NASA's films
+        /// of launches from Florida have the cloud a dense white heap for minutes, its middle far wider than when it began, where
+        /// with its water kept as it was, as the researchers' 09 has it for a cooling tower's plume, it thinned to a wisp in
+        /// 45 s: `cloud3`, 2026-11-23); its puffs last CloudLonger times as long as the trench's other smoke did; and what of it
+        /// is left out of the cloud, on the ground, stays warm and climbs after it for a minute or so (CloudCools), where each
+        /// puff's climbing was gone in seconds and a stem of it stood on the ground under the cloud for as long as it lasted (see
+        /// Site.Cloud). TestCloud 1: none of it; 2: all of it but the billows; 3: all of it but the water, the lasting and the
+        /// climbing after (as `cloud3`).
+        /// </summary>
+        internal const float CloudHeat = 60000f;      // (m4/s3 of buoyancy for each square metre of nozzle at full thrust: a Kerbal X, 1.4 m2 of nozzle down the grate for 4.3 s, warms its cloud 3.4e5 m4/s2, its middle 20 m up at ten seconds, 110 m at half a minute, 230 m at one and 400 m at two)
+        internal const float CloudLets = 25f;         // (seconds: how long the warmth put in takes to go into the climbing, as it would were it let out at the same rate for ever)
+        internal const float CloudTurn = 0.7f;        // (how hard it turns itself over as it climbs: 1 a blast's fire, 0.5 a fire's column)
+        internal const float CloudStart = 1f;         // (how wide it is to begin with, as so much of the way out to the trench's ends and 15 m beyond)
+        const float CloudBillows = 5f;                // (how much larger its billows may grow with it, at most)
+        const float CloudLonger = 2.5f;               // (how many times as long as the trench's other smoke its puffs last: a kerosene rocket's, seven and a half minutes as set at first)
+        const float CloudCools = 1f / 60f;            // (how fast its puffs' own warmth goes, per second: a small puff's, 0.24)
+        const float CloudDry = 0.35f, CloudWet = 0.7f; // (how damp the air must be for its water to condense at all as it climbs, and to keep it as thick as it was)
+        /// <summary>
+        /// (Since 2026-11-23.) How hard the air slows the smoke a trench's end blows out along the ground, s/m2: as a jet along a wall
+        /// is slowed, by the air it draws in, its speed falling as the cube of itself (as an engine's burning gas is, see the
+        /// mover), so that its speed is as one over how far it has come and its front goes out as the root of the time. The
+        /// researchers' 04 and 05 (their L1): for a rocket of a Kerbal X's push, about 35 m from each end at one second, 80 m at
+        /// five, 110 m at ten and 160 m at twenty, slowing as it goes but never stopped; further for a bigger jet, as the root of
+        /// its push (a Kerbal X's nozzles, 1.4 m2 at full thrust). Until then its push was taken away at so much of itself a
+        /// second, as a blast's smoke's is, and it stopped dead some 40 m out, one heap at each end that grew no further after
+        /// four seconds (the owner, 2026-11-23: "I can't get over how much our smoke doesnt behave like real smoke"). With
+        /// 1.2e-3 a puff blown out at 60 m/s is 29 m out at one second, 79 m at five, 116 m at ten and 169 m at twenty.
+        /// TestSheet 1: as until then; TryCloudSheet: so much instead.
+        /// </summary>
+        internal const float CloudSheet = 1.2e-3f;
+        /// <summary>
+        /// (Since 2026-11-23.) How far out from a trench's end the smoke it blows out along the ground runs before its own warmth
+        /// lifts it off, metres, for a Kerbal X (its nozzles 1.4 m2 at full thrust), further as the fourth root of a bigger jet's
+        /// push. A jet along a wall clings to it while its push far outweighs its warmth, and lifts off where the two are even (the
+        /// researchers' 05: once its Richardson number is about one; their 01: the length over which a jet's push outweighs its
+        /// warmth, M^(3/4)/F^(1/2), 100 to 120 m for a rocket of two meganewtons). A puff of it running out faster than one blown
+        /// out at 60 m/s is there climbs by its own warmth as the fourth power of how much slower it would have to be: with
+        /// CloudSheet, held down while it runs faster than 7.3 m/s, some eight seconds after it left the trench. And what the
+        /// ramp out of the trench gives it upward goes as SheetClings a second. Until then each puff climbed by its own warmth
+        /// from the moment it left the trench, the sheet sloping up from the ends and off the ground by eight seconds, where in
+        /// NASA's film of Demo-2 from the berm the bank sits on the ground at eight seconds and after
+        /// (`cloud-sheet-real-before-after.jpg`). TestSheet 2: neither, as at 13:16 that day (`cloud5`); TrySheetLifts: so far instead.
+        /// </summary>
+        internal const float SheetLifts = 100f;
+        internal const float SheetClings = 3f;
+        /// <summary>
+        /// (Since 2026-11-23.) How much steam an engine's jet raises off the pad's deck where it lands round the grate, missing
+        /// it, as so much of the smoke it carries there (as DeckSteam is of what goes down the grate). A jet spreads as it comes
+        /// down, so that a rocket a few tens of metres up puts less and less of it down the grate and more on the deck round it,
+        /// where at a real pad the water poured over the deck boils off it in a mass of steam all round the rocket's base and
+        /// rolls out over the deck. Until then what missed the grate raised nothing, and the deck's steam went with the trench's
+        /// share: both gone 4.3 s after a Kerbal X lit, its nozzle 84 m up, where a real launch's ground cloud is fed for 7 to
+        /// 15 s (Apollo 11's) and grows for 10 to 20 s after lift-off (the researchers' 04). With the jet now reaching the pad
+        /// further down (see Pads.Into), a Kerbal X's ground cloud is fed to its nozzle 160 m up, about six seconds. TestFeed 1:
+        /// as until then.
+        /// </summary>
+        internal const float DeckSpill = 0.7f;
+        const float CloudTakesIn = 0.25f;             // (how much wider it gets for each metre it climbs, by the air it draws in: a thermal off the ground's, 0.25 to 0.32)
+        const float CloudLayered = 1.1e-4f;           // (how firmly the air keeps things at their own height, the square of its buoyancy frequency, 1/s2: Earth's standard air's)
+        float padHeatNow, cloudHeld, cloudLift, cloudPush, cloudGrows, cloudReach, cloudBegunWide, cloudBegunRepeat, cloudKeeps;
+        float sheetLift;                              // (how fast the smoke a trench blows out along the ground may still be running when its own warmth lifts it off: see SheetLifts)
+        Vector3 cloudMiddle;
+        Vector3d cloudWorld;
+        static bool CloudKind() => Settings.TestCloud != 1f && Settings.TestCloud != 3f;
+
+        /// <summary>
+        /// (Since 2026-11-23.) Whether this patch's launch's cloud is still climbing: not to be made one with a trail's patch next to
+        /// it, nor let go first to make room for another (see Air.Merge and LetOneGo), as a patch three seconds unfed and the
+        /// oldest left by an engine is. The patch made of the two had no such cloud, and from some 50 s after lift-off the
+        /// cloud climbed and swelled no more (`cloud3`, `cloud4`: the log of its climbing ends at 50 s in both).
+        /// </summary>
+        public bool Climbing
+        {
+            get
+            {
+                for (int n = 0; n < thermalCount; n++) if (thermals[n].pad) return true;
+                return false;
+            }
+        }
+#if DEV
+        float cloudPower, cloudSaid = -1f, cloudBegan;
+#endif
+
+        void PadCloud(float dt)
+        {
+            float heat = padHeatNow;
+            padHeatNow = 0f;
+            int at = -1;
+            for (int n = 0; n < thermalCount; n++) if (thermals[n].pad) { at = n; break; }
+            if (at < 0)
+            {
+                cloudGrows = 0f;
+                if (heat <= 0f || Settings.TestCloud == 1f || thermalCount >= thermals.Length) return;
+                float start = Mathf.Clamp((Settings.TryCloudStart >= 0f ? Settings.TryCloudStart : CloudStart) * (cloudReach + 15f), 10f, 80f);
+                float ground = hasGround ? GroundAt(cloudMiddle.x, cloudMiddle.z) : cloudMiddle.y;
+                at = thermalCount++;
+                // (begun half in the ground: it lies on it, as wide as the trench's ends throw their smoke out)
+                thermals[at] = new Thermal { x = cloudMiddle.x, y = ground + 0.5f * start, z = cloudMiddle.z, a = start, w = 0f, top = float.MaxValue, turn = CloudTurn, pad = true };
+                cloudHeld = 0f; cloudLift = 0f; cloudPush = 0f;
+                cloudBegunWide = start; cloudBegunRepeat = detailRepeat;
+                // (how much of its water condenses as it climbs: by how damp the air is where it begins, see above)
+                float damp = Damp(cloudWorld, Planetarium.GetUniversalTime());
+                cloudKeeps = CloudKind() ? Mathf.Clamp01((damp - CloudDry) / (CloudWet - CloudDry)) : 0f;
+#if DEV
+                cloudBegan = time; cloudSaid = time;
+                Debug.Log("[VolumetricExplosions] (dev) a launch's cloud begun at " + Time.time.ToString("F2") + " s: " + start.ToString("F0") + " m wide, the trench's ends " + cloudReach.ToString("F0") + " m out, the engines " + cloudPower.ToString("F2") + " m2 at full thrust, warmed " + heat.ToString("F0") + " m4/s3, the air " + damp.ToString("F2") + " damp, its water kept " + cloudKeeps.ToString("F2"));
+#endif
+            }
+            ref Thermal h = ref thermals[at];
+            h.turn = Settings.TryCloudTurn >= 0f ? Settings.TryCloudTurn : CloudTurn;
+            // (warmed; pushed up by its warmth, with its own air and half as much again to move; wider as it climbs; cooled by
+            // climbing into air warmer for its height: see above)
+            cloudHeld += heat * dt;
+            float lets = cloudHeld * Mathf.Min(1f, dt / (Settings.TryCloudLets >= 0f ? Settings.TryCloudLets : CloudLets));
+            cloudHeld -= lets;
+            cloudLift += lets;
+            float body = 4.18879f * h.a * h.a * h.a;
+            cloudPush += cloudLift * dt;
+            if (cloudPush < 0f) cloudPush = 0f;
+            h.w = cloudPush / (1.5f * body);
+            cloudGrows = CloudTakesIn * h.w / h.a;
+            h.a += CloudTakesIn * h.w * dt;
+            // (its billows as much larger as it is wider than it began: see above)
+            if (Settings.TestCloud != 2f && cloudBegunWide > 0f) detailRepeat = cloudBegunRepeat * Mathf.Min(CloudBillows, h.a / cloudBegunWide);
+            h.y += h.w * dt;
+            cloudLift -= CloudLayered * body * h.w * dt;
+            float height = hasGround ? h.y - GroundAt(h.x, h.z) : 10f;
+            float wind = wind10 * Aloft(height);
+            h.x += windX * wind * dt; h.z += windZ * wind * dt;
+#if DEV
+            if (time - cloudSaid >= 5f)
+            {
+                cloudSaid = time;
+                Debug.Log("[VolumetricExplosions] (dev) a launch's cloud " + (time - cloudBegan).ToString("F0") + " s on: its middle " + height.ToString("F0") + " m up, " + h.a.ToString("F0") + " m wide, climbing " + h.w.ToString("F1") + " m/s, warmth " + cloudLift.ToString("E2") + " (" + cloudHeld.ToString("E2") + " still held), warmed " + heat.ToString("F0") + " m4/s3");
+            }
+#endif
+            // (done once it is no longer warmed, has no warmth left and has all but stopped: from there it drifts)
+            if (heat <= 0f && cloudLift <= 0f && cloudHeld < 1f && h.w < 0.05f) { thermals[at] = thermals[--thermalCount]; cloudGrows = 0f; }
         }
 
         // ---- the grates of pads under a patch that goes along with a ship (see Under, and the mover): what goes down through one goes into its trench

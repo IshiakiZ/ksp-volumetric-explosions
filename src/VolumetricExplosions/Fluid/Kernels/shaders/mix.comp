@@ -1,0 +1,87 @@
+// Mixing, by the eddies a wind cell cannot hold, of what the air carries: heat, fuel, burnt gas, vapour, smoke.
+//
+// The wind has had those eddies' friction since the first night (forces.comp). What the air carries had nothing: it
+// is moved by an advection made to lose as little as it can, on a grid finer than the wind's. So a fire's column,
+// two to four wind cells from its middle to its edge, rose as gas that mixes with nothing: 2,000 K over the air's
+// from the ground to 25 m up, driven at 68 m/s2, 55 m/s where a real fire of that foot has 26; and it narrowed as
+// it sped up, its area times its speed the same at every level. The air it should have taken in was there, rising
+// round it as a sheath, as many kilograms a second as a real fire's column carries (ksp/mixneed.py on
+// ksp/build/run_s111, pool0_high_pad): what was missing was the stirring of the one into the other, which in a
+// column that thin is done by eddies no wider than a cell or two, and those the grid does not have.
+//
+// The rule is Prandtl's: eddies up to a cell across mix at (0.41 h)^2 times the strain, over 0.7 for heat and smoke.
+// In the pad fire's sheared edge that is 3 to 7 m2/s, where a turbulent jet of its speed and width is measured at
+// 2.5 to 6. But only where the grid's own eddies are not there to do it: sgs.comp works out the speed of the eddies
+// that are missing (its g), and the mixing is uMix * h * that speed. A blast's rolling cloud, which the grid does
+// roll, was mixed a second time by the plain rule and came out a smooth low heap (ksp/build/run_s112).
+//
+// What eddies exchange is volume for volume, and a volume of flame gas weighs an eighth of a volume of air. So it is
+// what a CUBIC METRE holds that is shared out between neighbours, not what a kilogram holds: the form cons.comp
+// carries the smoke in (the density, as a share of cold air's; everything else times the density), of which
+// coarsen.comp hands over each wind cell's plain mean. A cell of flame gas at 2,340 K that swaps half of itself
+// for air at 290 K is 516 K after, not 1,315, and the two cells together fill the room they filled before: nothing
+// swells or shrinks. (Shared out per kilogram, hot and cold as equals, mixing makes heat out of nothing.)
+//
+// And it is worked out here per wind cell, not per smoke cell: what comes out is, for each thing, the share of it
+// the cell loses or the amount it gains this step. The next step's react.comp gives every smoke cell in the wind
+// cell that loss as a share of what its own cubic metre holds, and that gain spread evenly. So a wisp stays a wisp
+// and thins, and what it lost turns up next door as haze: eddies stir, they do not blur, and the smoke's own fine
+// grid keeps what it was made finer for. Every sum is kept exactly, whatever the smoke cells hold
+// (proto/mix_check.py, the same arithmetic in numpy: the first writing, reckoned per kilogram, lost a sixtieth of
+// the gas and made a fourteenth of the soot in forty steps).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "grid.glsl"
+#include "round.glsl"
+uniform sampler3D uMeanA, uMeanB;   // what a cubic metre of each wind cell holds (coarsen.comp; A.x: its density)
+uniform sampler3D uSgsM;            // g: the speed of the eddies that are missing, m/s (sgs.comp)
+uniform ivec3 uSgsOff;              // whole cells the window has moved since uSgsM was written (this step's own move)
+uniform sampler3D uSolid;
+uniform float uMix;                 // the mixing is uMix * h * that speed, m2/s
+uniform float uMixB;                // the smoke's share of it (1 = mixed as the heat is; 0 = it stays where it is)
+layout(rgba16f, binding = 0) uniform writeonly image3D oLossA;     // the share of each thing the cell loses this step
+layout(rgba16f, binding = 1) uniform writeonly image3D oLossB;
+layout(rgba16f, binding = 2) uniform writeonly image3D oGainA;     // or the amount it gains
+layout(rgba16f, binding = 3) uniform writeonly image3D oGainB;
+// A fall is handed on as a share of what there is (so that nothing can be taken below nothing, cell by cell), a
+// rise as an amount; and a fall from next to nothing as an amount too.
+void split(vec4 v, vec4 d, vec4 least, out vec4 loss, out vec4 gain) {
+    vec4 falls = step(d, vec4(0.0)) * step(least, v);
+    loss = falls * min(-d / max(v, least), vec4(1.0));
+    gain = (vec4(1.0) - falls) * d;
+}
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uN))) return;
+    vec4 lA = vec4(0.0), lB = vec4(0.0), gA = vec4(0.0), gB = vec4(0.0);
+    if (texelFetch(uSolid, c, 0).r < 0.5) {
+        vec4 A = texelFetch(uMeanA, c, 0), B = texelFetch(uMeanB, c, 0);
+        ivec3 top = uN - 1;
+        float d = texelFetch(uSgsM, clamp(c + uSgsOff, ivec3(0), top), 0).g;
+        vec4 dA = vec4(0.0), dB = vec4(0.0);
+        float swapped = 0.0, came = 0.0;
+        for (int k = 0; k < 6; k++) {
+            ivec3 n = c + ivec3(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0, k == 4 ? 1 : k == 5 ? -1 : 0);
+            if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uN))) continue;
+            if (texelFetch(uSolid, n, 0).r > 0.5) continue;
+            // the share of a cell's volume swapped with this neighbour in the step (never more than a seventh:
+            // six neighbours and itself)
+            float kap = min(0.5 * (d + texelFetch(uSgsM, clamp(n + uSgsOff, ivec3(0), top), 0).g) * uMix * uDt / uH, 1.0 / 7.0);
+            vec4 An = texelFetch(uMeanA, n, 0);
+            swapped += kap; came += kap * An.x;
+            dA += kap * (An - A);
+            dB += kap * (texelFetch(uMeanB, n, 0) - B);
+        }
+        split(A, dA, vec4(1e-3, 1e-5, 1e-5, 1e-2), lA, gA);
+        // The density itself (x) is handed on whole, not as what is left over of the swap: every smoke cell loses the
+        // share of its volume that was swapped and gains the neighbours' gas that came, so that no smoke cell can
+        // come out hotter than the hottest gas there was. Handed on as the cell's net warming, spread over its smoke
+        // cells, a smoke cell already at flame heat in a cell that warmed went to 5,600 K (proto/mix_check.py).
+        // Temperature is not seen at the smoke cells' scale; the smoke is, and keeps the other way.
+        lA.x = swapped; gA.x = came;
+        split(B, uMixB * dB, vec4(1e-4), lB, gB);
+    }
+    imageStore(oLossA, c, toHalf(lA, c, 8));
+    imageStore(oLossB, c, toHalf(lB, c, 9));
+    imageStore(oGainA, c, toHalf(gA, c, 10));
+    imageStore(oGainB, c, toHalf(gB, c, 11));
+}

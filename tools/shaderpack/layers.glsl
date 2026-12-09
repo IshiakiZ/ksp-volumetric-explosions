@@ -43,6 +43,7 @@ uniform vec4 _VolHoleA;      // (since 2026-10-26) up to three burning patches w
 uniform vec4 _VolHoleB;      // rectangle of the screen, in pixels from its bottom left corner (x0, y0, x1, y1); within it the patch's slot is passed over, its
 uniform vec4 _VolHoleC;      // walk whole standing for it there
 uniform vec4 _VolHoleSlots;  // xyz: which slot of the atlas each of those is (less than nought: none), w: 1 if there are any
+uniform vec4 _VolEnlarge;    // (testing, Settings.TestEnlarge) x: 1 a half-sized slot enlarged keenly as from 2026-11-16 to 2026-11-22 (against the middle of its four, the depths reckoned from what it then hides); 2 that keenness, the depths reckoned from the plain blend; 0: as since (see main)
 uniform sampler2D _VolAtlas;      // the patches' smoke, each in its slot: its colour times how much it hides, and how much it hides
 uniform sampler2D _VolAtlasDepth; // r: how far along the ray what it hides lies, on the whole, g: how widely that is spread along it, each times how much it hides (and times _VolCamera.w)
 uniform sampler2D _VolFull;       // the same, at the screen's full size, for the ships' patches
@@ -216,25 +217,50 @@ void main()
         if (!weighed) { weighed = true; share = weighFour(share, pixel, c00, c10, c01, c11); }
         vec4 smoke = s00 * share.x + s10 * share.y + s01 * share.z + s11 * share.w;
         if (smoke.a <= 0.0005 && smoke.r + smoke.g + smoke.b <= 0.0005) continue;
+        // (How much the plain blend hides: where along the ray this patch's smoke lies is reckoned from it below, never from what
+        // the keenness makes of it. The depths kept with the slot are blended by the same shares, so the two belong together;
+        // set against what the keenness made, as from 2026-11-16 to 2026-11-22, a pixel on the thin side of a billow's edge,
+        // made thinner, was put several times further off, and one on its thick side, made thicker, a quarter nearer: and where
+        // two patches lie through each other (a crash's black cloud, its fire, the dust of its slide) each was drawn in front of
+        // the other or behind it along every one of its billows' outlines, in thin light and dark lines like a map's contours
+        // (the crash along the runway of 2026-11-22, TODO.md 11:3x-19:2x item 8).)
+        float blendHides = smoke.a;
+        int way = int(_VolEnlarge.x + 0.5);
         // (Enlarged keenly, since 2026-11-16: a blend of the four pixels round a place is the softest way there is to enlarge a
         // picture, and a busy scene's smoke is all walked at half size: its billows' edges, a pixel or two wide in the slot, came
-        // out twice as wide and soft on the screen. So what the blend has more or less of than the slot has on the whole just
-        // there (the four and the eight pixels that touch them) is made more so, and never beyond the four themselves, so that
-        // no edge gets a halo. _VolSlots.w: how much.)
+        // out twice as wide and soft on the screen. So what the blend has more than its surroundings have is made more so, and
+        // never beyond the four themselves, so that no edge gets a halo. _VolSlots.w: how much.
+        // Since 2026-11-22 its surroundings are as much a blend about this very pixel as the blend itself is: each of the four's
+        // own neighbourhood (it and the four that touch it), blended by the same shares. Until then they were the slot's twelve
+        // pixels about the middle of the four, the same for the screen's four pixels there: so on any slope each pixel's
+        // difference from them was mostly the slope itself, which the keenness carried on past the next pixel and back, and the
+        // two pixels the screen has for each of the slot's stood in the wrong order, a hatching two pixels apart over all smoke
+        // that shades off, the walk's dither the more so (_VolEnlarge.x 1 and 2: as until then).)
         if (small && _VolSlots.w > 0.001)
         {
-            vec4 ring = texelFetch(_VolAtlas, origin + clamp(base + ivec2(0, -1), ivec2(0), last), 0) + texelFetch(_VolAtlas, origin + clamp(base + ivec2(1, -1), ivec2(0), last), 0)
-                      + texelFetch(_VolAtlas, origin + clamp(base + ivec2(-1, 0), ivec2(0), last), 0) + texelFetch(_VolAtlas, origin + clamp(base + ivec2(2, 0), ivec2(0), last), 0)
-                      + texelFetch(_VolAtlas, origin + clamp(base + ivec2(-1, 1), ivec2(0), last), 0) + texelFetch(_VolAtlas, origin + clamp(base + ivec2(2, 1), ivec2(0), last), 0)
-                      + texelFetch(_VolAtlas, origin + clamp(base + ivec2(0, 2), ivec2(0), last), 0) + texelFetch(_VolAtlas, origin + clamp(base + ivec2(1, 2), ivec2(0), last), 0);
-            vec4 round_ = (ring + s00 + s10 + s01 + s11) / 12.0;
-            smoke = clamp(smoke + (smoke - round_) * (4.0 * _VolSlots.w), min(min(s00, s10), min(s01, s11)), max(max(s00, s10), max(s01, s11)));
+            vec4 r0 = texelFetch(_VolAtlas, origin + clamp(base + ivec2(0, -1), ivec2(0), last), 0), r1 = texelFetch(_VolAtlas, origin + clamp(base + ivec2(1, -1), ivec2(0), last), 0);
+            vec4 r2 = texelFetch(_VolAtlas, origin + clamp(base + ivec2(-1, 0), ivec2(0), last), 0), r3 = texelFetch(_VolAtlas, origin + clamp(base + ivec2(2, 0), ivec2(0), last), 0);
+            vec4 r4 = texelFetch(_VolAtlas, origin + clamp(base + ivec2(-1, 1), ivec2(0), last), 0), r5 = texelFetch(_VolAtlas, origin + clamp(base + ivec2(2, 1), ivec2(0), last), 0);
+            vec4 r6 = texelFetch(_VolAtlas, origin + clamp(base + ivec2(0, 2), ivec2(0), last), 0), r7 = texelFetch(_VolAtlas, origin + clamp(base + ivec2(1, 2), ivec2(0), last), 0);
+            vec4 lo = min(min(s00, s10), min(s01, s11)), hi = max(max(s00, s10), max(s01, s11));
+            if (way == 1 || way == 2)
+            {
+                vec4 round_ = (r0 + r1 + r2 + r3 + r4 + r5 + r6 + r7 + s00 + s10 + s01 + s11) / 12.0;
+                smoke = clamp(smoke + (smoke - round_) * (4.0 * _VolSlots.w), lo, hi);
+            }
+            else
+            {
+                vec4 about = (s00 + r2 + s10 + r0 + s01) * share.x + (s10 + s00 + r3 + r1 + s11) * share.y
+                           + (s01 + r4 + s11 + s00 + r6) * share.z + (s11 + s01 + r5 + s10 + r7) * share.w;
+                smoke = clamp(smoke + (smoke - 0.2 * about) * (5.0 * _VolSlots.w), lo, hi);
+            }
         }
         vec2 deep = texelFetch(_VolAtlasDepth, origin + c00, 0).rg * share.x + texelFetch(_VolAtlasDepth, origin + c10, 0).rg * share.y
                   + texelFetch(_VolAtlasDepth, origin + c01, 0).rg * share.z + texelFetch(_VolAtlasDepth, origin + c11, 0).rg * share.w;
         colours[n] = smoke;
-        depths[n] = deep.x / (max(smoke.a, 1e-4) * scale);
-        spreads[n] = deep.y / (max(smoke.a, 1e-4) * scale);
+        float reckoned = way == 1 ? smoke.a : blendHides;
+        depths[n] = deep.x / (max(reckoned, 1e-4) * scale);
+        spreads[n] = deep.y / (max(reckoned, 1e-4) * scale);
         kinds[n] = i;
         n++;
     }

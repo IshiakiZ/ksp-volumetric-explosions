@@ -1,0 +1,135 @@
+// A coarser window takes a finer window's contents where the two overlap: its cells are twice the size, so each takes
+// the mean of the eight fine cells inside it (smoke, per kg of gas: by mass, below) or of the four fine faces on each of its own faces
+// (staggered velocity, which keeps the flow through every coarse face what it was). Outside the overlap it keeps its own.
+// Both windows are in one frame; uOff is where this window's cell (0,0,0) starts, in the finer window's cells.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "round.glsl"
+uniform ivec3 uDN;          // this (coarser, receiving) volume's size
+uniform ivec3 uSrcN;        // the finer volume's size
+uniform ivec3 uOff;
+uniform sampler3D uDst0, uSrc0;
+uniform int uMarginUp;     // (velocity) coarse cells under the finer window's top in which this window keeps its own wind
+uniform float uMarginOut;  // (velocity, p171) 1 = but there it takes the finer window's upward wind where that window's air leaves
+layout(rgba16f, binding = 0) uniform writeonly image3D o0;
+#if KIND == 1
+uniform sampler3D uDst1, uSrc1;
+layout(rgba16f, binding = 1) uniform writeonly image3D o1;
+uniform float uTAmb;
+// By flow at the finer window's rim (uRim 1). The coarse window carries smoke on beyond the finer one by reading its
+// own cells just inside it, at its own wind, the mean of the fine faces. Where the fine window's smoke leaves in
+// something thinner than a coarse cell (a jet's sheet along the ground one cell thick, a column's fast middle) the
+// mean smoke times the mean wind is less than what leaves: half, for a sheet one fine cell thick, and that half
+// was lost at the face (0.76 of a launch's smoke left in the air at the low level, a pad cloud that ended at the
+// pad window's sides: ksp/build/run_s154). So in the outermost coarse wind cell of the finer window each of the
+// eight counts by how fast its gas leaves through the faces near it (against the finer window's own drift, uDrift,
+// since a window that follows a rocket leaves cells behind), over half a metre a second for all: the mean wind
+// times that is the fine window's own flux of mass, of heat and of everything carried.
+uniform float uRim;
+uniform sampler3D uSrcVel;      // the finer window's wind, staggered (grid.glsl)
+uniform ivec3 uSrcVN;           // its size in wind cells
+uniform int uSrcR;              // its smoke cells per wind cell, each way
+uniform vec3 uDrift;            // how fast the finer window itself moves, m/s
+#else
+// (p161, Tune.FarFaces) 1 = that window keeps the wind through its far faces (east, north, top) in w, as grid.glsl's
+// farAxis says where: the finer window's far faces are then its own, not its last cells' low faces again, and this
+// window's own far faces are taken from the finer window where they lie in it, as its faces inside are.
+uniform int uSrcFar, uDstFar;
+int farOf(ivec3 c, ivec3 n, int on) {
+    int f = -1;
+    if (on == 1) {
+        if (c.y == n.y - 1) f = 1;
+        else if (c.x == n.x - 1) f = 0;
+        else if (c.z == n.z - 1) f = 2;
+    }
+    return f;
+}
+const ivec3 UNIT[3] = ivec3[3](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(0, 0, 1));
+const ivec3 ACR1[3] = ivec3[3](ivec3(0, 1, 0), ivec3(1, 0, 0), ivec3(1, 0, 0));        // the two axes across each
+const ivec3 ACR2[3] = ivec3[3](ivec3(0, 0, 1), ivec3(0, 0, 1), ivec3(0, 1, 0));
+// the finer window's wind through its face along a at its cell f (f[a] from 0 to uSrcN[a], which is its far face:
+// its own where it keeps it, else its last cell's low face again)
+float srcFace(int a, ivec3 f) {
+    ivec3 g = min(f, uSrcN - 1);
+    vec4 t = texelFetch(uSrc0, g, 0);
+    float r = t[a];
+    if (f[a] >= uSrcN[a] && farOf(g, uSrcN, uSrcFar) == a) r = t.w;
+    return r;
+}
+// the mean of the four finer faces on this window's face along a whose first finer cell is f
+float srcFace4(int a, ivec3 f) {
+    ivec3 e = ACR1[a], g = ACR2[a];
+    return 0.25 * (srcFace(a, f) + srcFace(a, f + e) + srcFace(a, f + g) + srcFace(a, f + e + g));
+}
+#endif
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    ivec3 q = 2 * c + uOff;
+    bool both = all(greaterThanEqual(q, ivec3(0))) && all(lessThan(q + 1, uSrcN));
+#if KIND == 1
+    // two volumes of cell-centred values
+    if (!both) { imageStore(o0, c, texelFetch(uDst0, c, 0)); imageStore(o1, c, texelFetch(uDst1, c, 0)); return; }
+    // (By mass. What the cells hold is per kilogram of gas, and hot gas is thin: the plain mean of a hot smoky
+    // cell and a cold clean one is half as smoky and half as hot as the first, with all the gas of both, which is
+    // more smoke and more heat than the two held. So each cell counts by its density, as a share of the air's
+    // (cons.comp's w): the coarse cell has the eight cells' mass in their room, and their mass of everything.)
+    vec4 a = vec4(0.0), b = vec4(0.0);
+    float ws = 0.0, wv = 0.0;
+    int ring = 2 * uSrcR;
+    ivec3 lo = ivec3(q.x < ring ? 1 : 0, q.y < ring ? 1 : 0, q.z < ring ? 1 : 0);
+    ivec3 hi = ivec3(q.x + 2 > uSrcN.x - ring ? 1 : 0, q.y + 2 > uSrcN.y - ring ? 1 : 0, q.z + 2 > uSrcN.z - ring ? 1 : 0);
+    bool rim = uRim > 0.5 && (lo.x + lo.y + lo.z + hi.x + hi.y + hi.z > 0);
+    vec3 vinv = 1.0 / vec3(uSrcVN);
+    for (int k = 0; k < 8; k++) {
+        ivec3 f = q + ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        vec4 A = texelFetch(uSrc0, f, 0);
+        float w = uTAmb / max(uTAmb + A.x, 0.25 * uTAmb);
+        float o = 1.0;
+        if (rim) {
+            vec3 pv = (vec3(f) + 0.5) / float(uSrcR);
+            vec3 u = vec3(texture(uSrcVel, (pv + vec3(0.5, 0.0, 0.0)) * vinv).x, texture(uSrcVel, (pv + vec3(0.0, 0.5, 0.0)) * vinv).y,
+                          texture(uSrcVel, (pv + vec3(0.0, 0.0, 0.5)) * vinv).z) - uDrift;
+            o = 0.5 + dot(vec3(lo), max(-u, vec3(0.0))) + dot(vec3(hi), max(u, vec3(0.0)));
+        }
+        wv += o; ws += o * w; a += o * w * A; b += o * w * texelFetch(uSrc1, f, 0);
+    }
+    imageStore(o0, c, toHalf(vec4(wv * uTAmb / ws - uTAmb, a.yzw / ws), c, 12)); imageStore(o1, c, toHalf(b / ws, c, 13));
+#else
+    // staggered velocity: component a lives on the low face across axis a. Each component by itself: its face is the
+    // finer window's too wherever the cell is inside that window across the other two axes and its face is anywhere
+    // from the finer window's first face to its last along its own. The last is the finer window's far face, the low
+    // face of the cell just beyond it: the finer window stores no wind there, and what goes through it is what its
+    // last cells' own low faces carry. (Until 2026-11-25 only cells wholly inside were written, and on the finer
+    // window's far faces this one kept its own wind: over a standing window whose column was rising, the rocket's
+    // old downwash. The two windows had the flow through the face they share going opposite ways, and the column's
+    // smoke spread out flat there: the collar "like a separate chunk" of every launch film, ksp/build/run_s79.)
+    vec4 d4 = texelFetch(uDst0, c, 0);
+    vec3 v = d4.xyz;
+    // (Tune.TakeMarginUp: in the uMarginUp coarse cells under the finer window's top, and on the top face, this window
+    // keeps its own wind. Taken up to the face, what the finer window's face rule let in slowed this window's trail
+    // over the face, which the finer window read back as what comes in: the shelf round a launch's column, p78.)
+    int topLim = uSrcN.y - 2 * uMarginUp;
+    bool keepXZ = uMarginUp > 0 && q.y + 2 > topLim, keepY = uMarginUp > 0 && q.y > topLim;
+    bool ix = q.x >= 0 && q.x + 1 < uSrcN.x, iy = q.y >= 0 && q.y + 1 < uSrcN.y && !keepXZ, iz = q.z >= 0 && q.z + 1 < uSrcN.z;
+    if (q.x >= 0 && q.x <= uSrcN.x && iy && iz) v.x = srcFace4(0, q);
+    if (q.y >= 0 && q.y <= uSrcN.y && ix && iz && !keepY) v.y = srcFace4(1, q);
+    // (p171, Tune.TakeMarginOut: where the finer window's air LEAVES upward through those faces, this window takes its
+    // wind. Kept its own, slower one, it carried on less smoke over the finer window's top than that window let out,
+    // and the rest was lost there: a sea blast's column stopped at the 4 m window's top and spread out under it,
+    // ksp/build/lid_flux.py on ksp/build/run_s304. Air coming in from above, p78's case, stays this window's own.)
+    if (keepY && uMarginOut > 0.5 && q.y >= 0 && q.y <= uSrcN.y && ix && iz) { float fy = srcFace4(1, q); if (fy > 0.0) v.y = fy; }
+    if (q.z >= 0 && q.z <= uSrcN.z && ix && iy) v.z = srcFace4(2, q);
+    // (p161) this window's own far face, where it keeps one, is the finer window's there as its faces inside are
+    float wf = 0.0;
+    int fd = farOf(c, uDN, uDstFar);
+    if (fd >= 0) {
+        wf = d4.w;
+        ivec3 qf = q + 2 * UNIT[fd];
+        bool across = ix && iz && !(uMarginUp > 0 && qf.y > topLim);
+        if (fd == 0) across = iy && iz;
+        if (fd == 2) across = ix && iy;
+        if (qf[fd] >= 0 && qf[fd] <= uSrcN[fd] && across) wf = srcFace4(fd, qf);
+    }
+    imageStore(o0, c, toHalfWind(vec4(v, wf), c, 24));
+#endif
+}

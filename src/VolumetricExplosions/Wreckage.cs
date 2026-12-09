@@ -14,7 +14,8 @@ namespace VolumetricExplosions
         public Matrix4x4 local;          // the same, in the frame of the Site the explosion went to
 
         /// <summary>The meshes of a part's own model (not of the parts attached to it), biggest first, a few at most.</summary>
-        public static List<Shell> Of(Part p)
+        // (p115) hidden: those another mod has turned off as well, for the burning fragments' shapes alone (Death.looks)
+        public static List<Shell> Of(Part p, bool hidden = false)
         {
             List<MeshFilter> filters = p.FindModelComponents<MeshFilter>();
             if (filters == null || filters.Count == 0) return null;
@@ -24,7 +25,7 @@ namespace VolumetricExplosions
                 if (f == null) continue;
                 Mesh mesh = f.sharedMesh;
                 var renderer = f.GetComponent<MeshRenderer>();
-                if (mesh == null || !mesh.isReadable || mesh.vertexCount < 12 || renderer == null || !renderer.enabled || renderer.sharedMaterial == null || !f.gameObject.activeInHierarchy) continue;
+                if (mesh == null || !mesh.isReadable || mesh.vertexCount < 12 || renderer == null || (!renderer.enabled && !hidden) || renderer.sharedMaterial == null || !f.gameObject.activeInHierarchy) continue;
                 if (shells == null) shells = new List<Shell>();
                 shells.Add(new Shell { mesh = mesh, material = renderer.sharedMaterial, toWorld = f.transform.localToWorldMatrix });
             }
@@ -185,7 +186,9 @@ namespace VolumetricExplosions
                 else if (fiery) thrown = (2f + 2f * Mathf.Sqrt(pl.radius)) * Random.Range(0.3f, 1.3f);       // blown off by somebody else's fire
                 else if (gentle) thrown = Random.Range(0.3f, 2.5f);
                 else thrown = Random.Range(1.5f, 5f) + d.impact * Random.Range(0.03f, 0.12f);
-                Vector3 carriedOn = going * Random.Range(0.55f, 1f);
+                // (p132, Tune.WreckHeavy: the whole of the part's speed, the throw adding to it; 0 = 55 to 100 per cent of it)
+                bool heavy = SmokeLab.Tune.WreckHeavy > 0.5f;
+                Vector3 carriedOn = heavy ? going : going * Random.Range(0.55f, 1f);
                 if (onGround && (d.cause == Cause.Crash || d.cause == Cause.Collision) && carriedOn.y < 0f)
                 {
                     // It hit the ground: what is left skips on along it and up, with much of the speed gone.
@@ -196,10 +199,21 @@ namespace VolumetricExplosions
                 piece.v = carriedOn + away * thrown;
                 float tumble = gentle ? Random.Range(0.3f, 2f) : Random.Range(2f, 9f) + thrown * 0.15f;
                 piece.spin = Random.onUnitSphere * tumble;
-                piece.slows = vacuum ? 0f : Random.Range(0.02f, 0.07f) * Mathf.Min(1.5f, air) / Mathf.Max(0.3f, piece.reach);
+                if (heavy)
+                {
+                    // (p132: the air holds a piece back by its part's mass for its size. The part's dry mass over the surface of a
+                    // ball of its rough radius is what a patch of it weighs to the square metre; tumbling, a patch shows the air
+                    // half its face at a drag coefficient of about 1.2: drag over mass 0.3 rho / sigma a metre, sea level's rho
+                    // 1.225 times air. A tank's skin (20 kg/m2) 0.018, an engine (200) 0.002, a fin (6.6) 0.056; 0.6 to 1.5 for
+                    // its shape and how it turns)
+                    float sigma = Mathf.Clamp(1000f * d.dry / (4f * Mathf.PI * d.size * d.size), 3f, 400f);
+                    piece.slows = vacuum ? 0f : 0.37f * Mathf.Min(1.5f, air) / sigma * Random.Range(0.6f, 1.5f);
+                }
+                else piece.slows = vacuum ? 0f : Random.Range(0.02f, 0.07f) * Mathf.Min(1.5f, air) / Mathf.Max(0.3f, piece.reach);
                 piece.life = Random.Range(28f, 50f);
-                // Burning, or just hot from the fire it came out of.
-                if (fiery && (carried || Random.value < 0.4f) && !vacuum && Random.value < 0.55f)
+                // Burning, or just hot from the fire it came out of. (Since 2026-11-30, in air with no oxygen only with solid propellant
+                // on it, which has its own oxidiser in it: elsewhere it is its paint and what fuel it is wet with that burn.)
+                if (fiery && (carried || Random.value < 0.4f) && !vacuum && (pl.oxygen || d.solid > 5.0) && Random.value < 0.55f)
                 {
                     piece.burns = Random.Range(1.2f, 5f) * (d.solid > 5.0 ? 1.8f : 1f);
                     piece.white = d.solid > d.fuel;
@@ -216,12 +230,39 @@ namespace VolumetricExplosions
         /// <summary>Cut a patch out of a mesh: the triangles within reach of one picked at random, made into an object of their own.</summary>
         Piece Tear(Shell shell, float share)
         {
-            Reading r = Reading.Of(shell.mesh);
-            int triangles = r.triangles.Length / 3;
-            if (triangles < 4) return null;
             Matrix4x4 m = shell.local;
             var size = new Vector3(((Vector3)m.GetColumn(0)).magnitude, ((Vector3)m.GetColumn(1)).magnitude, ((Vector3)m.GetColumn(2)).magnitude);
             if (size.x < 1e-4f || size.y < 1e-4f || size.z < 1e-4f) return null;
+            Mesh mesh = CutPatch(shell, share, size, out Vector3 centre, out float reach);
+            if (mesh == null) return null;
+
+            var piece = new Piece { mesh = mesh, size = size, reach = Mathf.Max(0.1f, reach) };
+            piece.holder = new GameObject("VolumetricExplosions piece") { layer = 0 };
+            piece.tf = piece.holder.transform;
+            piece.tf.SetParent(t, false);
+            piece.x = m.MultiplyPoint3x4(centre);
+            piece.turn = Quaternion.LookRotation(m.GetColumn(2), m.GetColumn(1));
+            piece.tf.localPosition = piece.x;
+            piece.tf.localRotation = piece.turn;
+            piece.tf.localScale = size;
+            piece.holder.AddComponent<MeshFilter>().sharedMesh = mesh;
+            piece.material = new Material(shell.material);
+            piece.holder.AddComponent<MeshRenderer>().sharedMaterial = piece.material;
+            return piece;
+        }
+
+        /// <summary>
+        /// The patch itself: the triangles within a share of the mesh's longest side of one picked at random, with corners
+        /// of their own about their middle (given back, in the mesh's units) and a second face on the back so that the
+        /// inside shows too; and how far its furthest corner is from that middle at this scale. Null if there is too
+        /// little of it. (Taken out of Tear on 2026-12-04 for the simulated air's burning fragments too: BrandPiece, p96.)
+        /// </summary>
+        internal static Mesh CutPatch(Shell shell, float share, Vector3 size, out Vector3 centre, out float reach)
+        {
+            centre = Vector3.zero; reach = 0f;
+            Reading r = Reading.Of(shell.mesh);
+            int triangles = r.triangles.Length / 3;
+            if (triangles < 4) return null;
             Bounds box = shell.mesh.bounds;
             // How far the patch reaches, in the mesh's own units: a share of its longest side.
             float within = Mathf.Max(box.size.x, Mathf.Max(box.size.y, box.size.z)) * share;
@@ -258,10 +299,8 @@ namespace VolumetricExplosions
             var normals = new Vector3[count * 2];
             var uv = new Vector2[count * 2];
             Vector4[] tangents = r.tangents != null ? new Vector4[count * 2] : null;
-            Vector3 centre = Vector3.zero;
             for (int n = 0; n < count; n++) centre += r.points[corners[n]];
             centre /= count;
-            float reach = 0f;
             for (int n = 0; n < count; n++)
             {
                 int v = corners[n];
@@ -291,20 +330,7 @@ namespace VolumetricExplosions
             if (tangents != null) mesh.tangents = tangents;
             mesh.SetTriangles(faces, 0);
             mesh.RecalculateBounds();
-
-            var piece = new Piece { mesh = mesh, size = size, reach = Mathf.Max(0.1f, reach) };
-            piece.holder = new GameObject("VolumetricExplosions piece") { layer = 0 };
-            piece.tf = piece.holder.transform;
-            piece.tf.SetParent(t, false);
-            piece.x = m.MultiplyPoint3x4(centre);
-            piece.turn = Quaternion.LookRotation(m.GetColumn(2), m.GetColumn(1));
-            piece.tf.localPosition = piece.x;
-            piece.tf.localRotation = piece.turn;
-            piece.tf.localScale = size;
-            piece.holder.AddComponent<MeshFilter>().sharedMesh = mesh;
-            piece.material = new Material(shell.material);
-            piece.holder.AddComponent<MeshRenderer>().sharedMaterial = piece.material;
-            return piece;
+            return mesh;
         }
 
         static int Corner(Reading r, List<int> corners, int vertex)
@@ -344,6 +370,7 @@ namespace VolumetricExplosions
                     pieces.RemoveAt(n);
                     continue;
                 }
+                Vector3 was = piece.x;          // (where it was as the step began: its trail is laid along the way, below)
                 if (!piece.resting)
                 {
                     piece.v.y -= gravity * dt;
@@ -379,17 +406,38 @@ namespace VolumetricExplosions
                 if (left < 2f) piece.tf.localScale = piece.size * (left / 2f);       // it shrinks away at the end
                 if (piece.glows && piece.heat > 0f)
                 {
-                    piece.heat = Mathf.Max(0f, piece.heat - dt * (vacuum ? 0.06f : 0.14f));
+                    piece.heat = Mathf.Max(0f, piece.heat - (dt + skip) * (vacuum ? 0.06f : 0.14f));      // (and it burns out by the game's clock on rails; how long it lies there still goes by Unity's: see SiteWarp.cs)
                     piece.material.SetColor("_TemperatureColor", new Color(1f, 0.32f, 0.05f, piece.heat));
                 }
-                if (piece.burns > 0f)
+                if (piece.burns > 0f && time - fluidAt < 30f)
                 {
+                    // (since 2026-11-24: in a patch whose blasts' fire and smoke the simulated air makes, a burning piece's smoke and
+                    // heat are that air's too, said to it where the piece is: see Fluid/Lab.cs)
                     piece.burns -= dt;
+                    Vector3d here = frame.ToWorld(piece.x);
+                    Lab.Burning(here, (Vector3)(frame.ToWorld(piece.x + piece.v) - here), piece.trail, piece.white, piece.resting ? 0.5f : 1f, piece.tf != null ? piece.tf.GetInstanceID() : 0);
+                }
+                else if (piece.burns > 0f)
+                {
+                    piece.burns -= dt + skip;
                     piece.due -= dt;
-                    while (piece.due <= 0f)
+                    // (Since 2026-11-23, as a blast's thrown pieces have been since 2026-11-16 (Pieces): a piece in flight lays as many
+                    // puffs as it takes for them to touch, up to 120 a second, each where the piece was when it fell due; and where the
+                    // air is full its trail shorter and its puffs wider, not fewer (see Laying). At 22 a second, every puff of a step at
+                    // the place the piece had got to by its end, and a fifth as many in a crash's fire, a piece flying at 30 m/s left a
+                    // string of dark beads a metre and a half apart and more: seen in ksp-volumetric-explosions issue 3's pictures of
+                    // 2026-11-22. Settings.TestTrail 1 or 3, or 2 for this alone: as until then.)
+                    bool beads = Settings.TestTrail == 1f || Settings.TestTrail == 2f || Settings.TestTrail == 3f;
+                    float laid = every, wide = 1f, shorter = 1f;
+                    if (!piece.resting && !beads && Settings.TestSoot < 1f)
+                        laid = 1f / Laying(piece.v.magnitude, 0.9f * piece.trail, 22f, 120f, out wide, out shorter);
+                    for (int more = 0; piece.due <= 0f; more++)
                     {
-                        piece.due += piece.resting ? every * 2.5f : every;
-                        if (!Trail(piece.x.x, piece.x.y, piece.x.z, piece.v.x, piece.v.y, piece.v.z, piece.trail, piece.tint, piece.white, lasts)) break;
+                        float back = beads || dt <= 0f ? 0f : Mathf.Clamp01(-piece.due / dt);
+                        piece.due += piece.resting ? every * 2.5f : laid;
+                        if (more >= 12) { piece.due = Mathf.Max(piece.due, 0f); break; }
+                        Vector3 at = piece.x + (was - piece.x) * back;
+                        if (!Trail(at.x, at.y, at.z, piece.v.x, piece.v.y, piece.v.z, piece.trail, piece.tint, piece.white, lasts, wide, shorter)) break;
                     }
                     // (the flame at its head while it flies: see Head)
                     if (!piece.resting && piece.v.sqrMagnitude > 1f && Settings.TestSoot < 1f && Settings.TryX != 0f)

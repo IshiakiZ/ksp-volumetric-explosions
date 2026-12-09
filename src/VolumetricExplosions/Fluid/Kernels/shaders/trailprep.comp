@@ -1,0 +1,68 @@
+// p143 (2026-12-06): the light each node of the missile trails' tubes (Tubes.cs) scatters toward the camera, by its
+// point's place in the tube's cross-section, for trails.comp to read: per node a block of 34 by 18 texels, 30 blocks a
+// row. Columns 0 to 16: the sun's light from its second scattering on (its first trails.comp works out exactly), by the
+// point's angle round the axis from the sun's side (16 bins of the whole circle; the 17th is the first again, so that the
+// card's own filter reads across the seam); 17 to 33: the sky's and the ground's light, by the angle from the up side.
+// Rows: the point's distance from the axis, 18 bins of a quarter of the tube's radius. Read from the table
+// proto/tube_table.py made (tube_light.bin, METHOD.md p143): the light per unit of the sun's irradiance, and of the sky's
+// and the ground's radiance, by the tube's optical depth across (tau0), the light's angle to the axis (theta), the
+// point's place, and the way to the camera's angle to the axis and azimuth round it (gamma_W, phi_W): the table holds
+// the points of half the circle (it is the same turned over), and here the other half is the first's mirror, W's
+// azimuth turned over with it.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uTable;              // tube_light.bin: 450 x 6240, RGB = S_sun, S_sky, S_gnd (filtered, clamped)
+uniform sampler2D uTableSoot;          // (p146) tube_light_soot.bin, the same made with soot's albedo (the white's where none)
+uniform sampler2D uNodes;              // per node a row: (log tau0, theta, gamma_W, phi_W from the sun's side),
+                                       // (theta, gamma_W, phi_W from the up side, soot's share of its extinction: 1 soot, 0 white
+                                       // smoke, between a hit's puff, p147), E_sun, L_sky, L_ground (degrees; Tubes.cs)
+uniform int uNumNodes;
+layout(rgba16f, binding = 0) uniform writeonly image2D oLight;
+// the table's grid (tube_table.py; Tubes.Load checks the file's against these): log tau0, and theta in degrees
+const float LT[10] = float[10](-2.9957323, -2.1202635, -1.3862944, -0.6931472, 0.0, 0.6931472, 1.3862944, 2.0794415, 2.7725887, 3.4657359);
+const float TH[6] = float[6](4.0, 18.0, 36.0, 54.0, 72.0, 90.0);
+// One case's block, at a point's place (rho, alpha bins) and W's (fractional bins, the card's filter between them); sh: soot's
+// share of the smoke's extinction (p147: a hit's puff is part soot, part white smoke, the two tables' light mixed by it)
+vec4 cell(float sh, int it, int ih, int rho, int al, float fg, float fp) {
+    float x = float(rho * 25) + fp + 0.5;
+    float y = float(((it * 6 + ih) * 8 + al) * 13) + fg + 0.5;
+    vec2 uv = vec2(x / 450.0, y / 6240.0);
+    if (sh >= 0.999) return textureLod(uTableSoot, uv, 0.0);
+    vec4 w = textureLod(uTable, uv, 0.0);
+    if (sh <= 0.001) return w;
+    return mix(w, textureLod(uTableSoot, uv, 0.0), sh);
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    float bx = floor((float(px.x) + 0.5) / 34.0), by = floor((float(px.y) + 0.5) / 18.0);
+    int lx = px.x - int(bx) * 34, ly = px.y - int(by) * 18;
+    int node = int(by) * 30 + int(bx);
+    if (bx > 29.5 || node >= uNumNodes) return;
+    int kind = lx >= 17 ? 1 : 0;
+    int a = lx - kind * 17;
+    if (a == 16) a = 0;
+    vec4 n0 = texelFetch(uNodes, ivec2(0, node), 0), n1 = texelFetch(uNodes, ivec2(1, node), 0);
+    float th = n0.y, gw = n0.z, pw = n0.w;
+    if (kind == 1) { th = n1.x; gw = n1.y; pw = n1.z; }
+    // (past half way round, the mirror of a point of the first half, seen from the mirrored way)
+    int al = a;
+    if (a >= 8) { al = 15 - a; pw = -pw; }
+    float fg = clamp(gw / 15.0, 0.0, 12.0);
+    float fp = pw + 180.0;
+    fp = fp - 360.0 * floor(fp / 360.0);
+    fp = clamp(fp / 15.0, 0.0, 24.0);
+    float lt = clamp(n0.x, LT[0], LT[9]);
+    int it = 0;
+    for (int i = 1; i < 9; i++) if (lt >= LT[i]) it = i;
+    float ft = (lt - LT[it]) / (LT[it + 1] - LT[it]);
+    float thc = clamp(th, 4.0, 90.0);
+    int ih = 0;
+    for (int q = 1; q < 5; q++) if (thc >= TH[q]) ih = q;
+    float fh = (thc - TH[ih]) / (TH[ih + 1] - TH[ih]);
+    float soot = clamp(n1.w, 0.0, 1.0);
+    vec4 s = (1.0 - ft) * (1.0 - fh) * cell(soot, it, ih, ly, al, fg, fp) + ft * (1.0 - fh) * cell(soot, it + 1, ih, ly, al, fg, fp)
+           + (1.0 - ft) * fh * cell(soot, it, ih + 1, ly, al, fg, fp) + ft * fh * cell(soot, it + 1, ih + 1, ly, al, fg, fp);
+    vec3 L;
+    if (kind == 0) L = texelFetch(uNodes, ivec2(2, node), 0).rgb * s.r;
+    else L = texelFetch(uNodes, ivec2(3, node), 0).rgb * s.g + texelFetch(uNodes, ivec2(4, node), 0).rgb * s.b;
+    imageStore(oLight, px, vec4(L, 1.0));
+}

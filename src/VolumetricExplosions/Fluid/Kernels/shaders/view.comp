@@ -1,0 +1,1492 @@
+// The picture pass for a host that draws its own scene (a game): up to eight windows of smoke in one march.
+// Every point of space is drawn from the first window in the list that holds it (the host lists the finest first), so
+// windows may overlap and nest in any way and the order of everything along a ray is exact: a pad cloud in one window,
+// the trail above it in another, a coarser window around both.
+// Output: rgb = the smoke's own light reaching the camera, cd/m2; a = what it lets through of the host's picture
+// (with the smoke's shadow on the host's surface folded in). The lighting model is render.comp's (MSMODE 2).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uBB;                 // blackbody luminance RGB against temperature
+uniform sampler2D uDepth;              // the host's depth buffer
+uniform ivec2 uDepthSize;
+uniform vec4 uDepthPar;                // x 1 = use it, y near plane, z far plane (metres), w 1 = reversed (1 at the near plane)
+uniform ivec2 uRes;
+uniform vec3 uCamPos, uCamR, uCamU, uCamF;      // in the common frame (metres)
+uniform float uTanHalf;
+uniform vec3 uSunDir, uSunE;
+uniform vec3 uDustTint;
+uniform float uG1, uG2, uGMix;
+uniform vec2 uBBRange;
+uniform float uTAmb;
+uniform int uFrame;
+uniform float uGeff, uFd, uB2w, uG2b;
+uniform float uShadowAmb;              // the part of a host surface's light that is not the sun's
+// (p169e, since session 298) The white foam a blast at sea leaves on the water, drawn on the sea's face where a ray meets it,
+// under all the smoke in front of it (View.cs, Flight.SeaFoamOn): uFoamAt xyz the sea's surface over the blast (the common
+// frame), w how far out it goes, m (0 = none); uFoamUp xyz up there, w how much of the sea it covers at most, 0 to 1;
+// uFoamLit xyz the sky's light on the sea's face (uSunE's units: Lighting's sky over the half of the sky above it), w how
+// white it is (its reflectance); uFoamPatch x the lump noise's tile on the sea's face, m (its patches a fifth and a ninth
+// of it across), y a number of its own, z how much of the sea between its patches it covers (of what it covers in them).
+uniform vec4 uFoamAt, uFoamUp, uFoamLit, uFoamPatch;
+uniform float uStepK;                  // march step in smoke cells (0.75)
+uniform float uFineK;                  // optical depth of one such step above which the ray goes on in quarter steps (0 = never)
+uniform float uLumpDeep;               // the lumps left out of a sample once the ray lets through (TrP) under this (0 = never)
+uniform float uStopT;                  // a ray stops once it lets through under this, true and similarity-reduced (0.002)
+// A picture of windows further off, drawn by an earlier pass (light in rgb, what it lets through in a), to lay this
+// pass's over: a pass takes eight windows, and a long trail has more.
+uniform sampler2D uBehind;
+uniform float uHasBehind;
+// (p128, Tune.FarDepth) Where along each ray the far pass's smoke lies, as that pass found it: r the mean of the
+// depths its samples lay at, each weighted by the opacity it gave the pixel (metres from the eye along the ray), g
+// their spread (the standard deviation), b its opacity in all (r 1e30 where it had none). The near pass lays the far
+// pass's picture in along its own march where that smoke lies, spread evenly over the mean and 1.73 spreads either
+// side (an even stretch of the same mean and spread), not behind all of its own (uFarDepth 1); the far pass writes
+// it to its second picture in the place of what its pixels cost (uFarOut 1).
+uniform sampler2D uBehindAt;
+uniform float uFarDepth, uFarOut;
+// (p143) The missile trails' picture (trails.comp, Tubes.cs) and where along each ray its smoke lies, laid in along the
+// march as the far pass's is (uHasTrail 1): in uBehind and uBehindAt from column uTrailX on, the far pass's in the
+// columns before it where there is one. There, and not in textures of their own: this pass reads 63 textures, and the
+// game runs none with more than 64.
+uniform float uHasTrail;
+uniform int uTrailX;
+// The far pass of two: the boxes the near pass marches its windows in (the common frame, metres). This pass leaves
+// them alone, or what stands in both a coarse window of this pass and a fine one of the other is drawn twice.
+#define MAX_HO 8
+uniform int uNumHo;
+uniform vec4 uHoA[MAX_HO];             // xyz: a box's low corner
+uniform vec4 uHoB[MAX_HO];             // xyz: its high corner
+uniform float uPlStep;                 // march step through a flame outside every window, metres
+// (p177, 2026-12-08) The windows this program is written for: seven by itself, the most a pass draws (View.Max), and
+// packed again for one to six (pack.py: view_nwin1 to view_nwin6), the pass drawing with the one for its count. Each
+// window's code is written out once for every window the program has room for, so the seven windows' program is 4.6 MB
+// with 225 temporaries, and NVIDIA's driver compiles it again behind the game for some 100 s after each blast, in pieces
+// of about 11 s, the picture costing twice as much while a piece runs (sessions 332, 333). The two windows' program is
+// 1.4 MB with 115, the driver builds it in a quarter of the time, and it draws the same picture in three quarters of it
+// (session 334).
+#ifndef NWIN
+#define NWIN 7
+#endif
+uniform int uNumWin;
+layout(rgba32f, binding = 0) uniform writeonly image2D oImg;
+layout(rgba32f, binding = 1) uniform writeonly image2D oAux;       // r: how far off the host's scene is at this pixel (metres along the view axis);
+                                                                    // g, b, a: what the pixel cost (turns of the march loop, samples looked at, samples shaded in full)
+const float PI = 3.14159265;
+
+float hg(float c, float g) { float d = 1.0 + g * g - 2.0 * g * c; return (1.0 - g * g) / (4.0 * PI * d * sqrt(d)); }
+float phase(float c) { return mix(hg(c, uG1), hg(c, uG2), uGMix); }
+// Burning fragments thrown out by an explosion (the host flies them as points; brands.comp lays their smoke): each
+// is drawn as a ball of flame far smaller than a cell, at its own depth along the ray, behind whatever smoke lies in
+// front of it. One too small for a pixel is spread over the pixel and dimmed by as much, so it keeps its light.
+#define MAX_GL 48                        // (p103: 24 until 2026-12-05; View.cs's table is 48 wide)
+uniform float uThin;                   // optical depth to the smoke cell under which a fine window's air is drawn from the coarser one (0 = never)
+uniform float uPixK;                   // shortest march step, in pixels' widths at the sample's distance (0 = none)
+uniform float uJit;                    // 1 = each pixel's own offset along its ray (as it should be), 0 = the same for all
+uniform float uTiny;                   // a sample whose step loses under this share of its light is passed over (0 = none is)
+uniform float uLodK;                   // a window whose smoke cell is under this many pixels wide at the sample's distance gives way to the coarser one (0 = never)
+uniform float uBudget;                 // samples a ray shades in full before its steps lengthen (0 = no limit)
+uniform float uGlowStep;               // 1 = past its budget a ray still takes the usual step through what glows (p99); 0 = as until 2026-12-04
+uniform float uGlowKeep;               // 1 = smoke too thin to dim its step keeps its own light, and a block of it that
+                                       // glows is not empty (p100); 0 = as until 2026-12-04
+uniform float uGlowSub;                // where smoke glows, the points along a usual step its own light is marched at (p102,
+                                       // p102b); 1 = one, as until 2026-12-04
+uniform float uGlowNear;               // (p102b, p102c) smoke this warm is marched so (heat over soot, o.a / o.g: a thousand
+                                       // kelvin over the air's; 0.45 = only what glows())
+uniform float uGlowFine;               // (p102c) 1 = such smoke marched in quarter steps, as dense smoke is; 0 = as until 2026-12-04
+uniform float uGlowEdges;              // (p102e) 1 = where smoke is read with one look, its own light marched from one plane of
+                                       // cell centres to the next and summed exactly between them; 0 = as p102d
+uniform float uThinStep;               // (p117) in thin smoke the steps lengthen while a step holds under so many optical depths (0 = never)
+uniform float uThinMost;               // (p117) and to no more than so many times the usual step
+uniform float uBlockMost;              // (p118) 1 = the coarse level's third channel is the densest cell's extinction in
+                                       // the block (mipdown.comp uMaxB), and the long steps go by it
+uniform float uDeep;                   // optical depths of smoke in front of a sample for each time its steps lengthen: twice as long past one such, three times past two, four past three (0 = never)
+uniform float uLinK;                   // smoke under this optical depth to the cell is read with one look, not the smooth eight (0 = all with eight)
+uniform float uSplit;                  // for trying the two above: squares this many pixels wide are drawn without them, the squares between with (0 = no squares)
+uniform float uChainTie;               // 1 = of windows the sun's ray starts in, the one it leaves last first (Tune.ChainTie, p80)
+uniform float uSunChain;               // 1 = the sun's depth to the scene is added up along the windows its ray passes through one after another; 0 = the deepest window's, as until 2026-11-30
+// With the picture drawn in two passes, the smoke's shadow on the scene over the windows of both, worked out once
+// (sunshade.comp, the sun's optical depth per pixel): uShadeMode 0 = this pass works it out over its own windows (one
+// pass, as until 2026-12-03); 1 = read it from uShadeIn (the near pass); 2 = none in this pass (the far pass, under
+// the near one, which folds the shadow in once for both). Each pass used to fold in its own: twice the shadow's floor
+// and the smoke a new window had copied counted twice (sunshade.comp says what that did). p70, 2026-12-03.
+uniform sampler2D uShadeIn;
+uniform float uShadeMode;
+uniform float uBlocks;                 // 1 = empty air is told block by block and gone over a block at a time (coarse$W, exit$W); 0 = as until 2026-11-30
+float gBlockMost = 0.0;                 // (p118) the densest cell's extinction in the block coarse$W last looked at (uBlockMost),
+int gBlockOf = -1;                      // and the window whose block that was
+// 1 = where the first window that holds a point has less smoke there than a window of another frame that holds it too,
+// the other is drawn (uFr$W: which windows are of one frame). Windows of one frame hold copies of each other's smoke;
+// windows of different frames never do, and an empty one, first in the order, hid the other's smoke in its whole box:
+// a standing window placed on the pad six seconds after a crash there, and the blast's column gone from 128 m of
+// sky for the six seconds until a finer window of the blast's own was made (ksp/build/run_s114, v_crash3).
+uniform float uFrames;
+uniform float uSoftGive;              // 1 = thin smoke gives way by the coarse level blended (coarseSoft$W), not block by block
+// 1 = of the windows of one cell size and frame that hold a point, the one the point lies deepest inside is drawn
+// (deeperWin: to the nearest face the other does not share, a floor on the ground not counted); 0 = the first of them
+// in the order, the follower's, as until 2026-12-03. Windows of one frame and cell size hold the same smoke where they
+// overlap (Window.TakeFrom), but each has its own light and its own lumps, and near a face that cuts through smoke both
+// are poor: the scattered light has none of the smoke beyond the face, and air that comes in through it starts its
+// lumps' history afresh. The follower's outer windows were drawn right down to their floors, which climb through the
+// pad's cloud with the rocket, so at each climb of a cell a band of the cloud changed its light and its lumps in one
+// frame: whole lobes came and went (ksp/build/run_s168, f60_fade2, frames 1134, 1399 and 1407; shade_glitch.py).
+// Drawn from the window it is deepest in, the band that changes hands at a climb lies midway between the two windows'
+// own faces, where both are good. uSameBand: over so many smoke cells of difference in depth the two are blended
+// (0 = not at all; above 2 they would be blended wherever two boxes a cell apart overlap, the difference being one
+// cell all through).
+uniform float uSameDeep;
+uniform float uSameBand;
+uniform float uSkip;                   // air with under this optical depth to the smoke cell (at the coarse level) is gone over in strides (0 = never)
+uniform int uNumGl;
+uniform vec4 uGlA[MAX_GL];             // xyz: its centre in the common frame, w: its radius, m
+uniform vec4 uGlB[MAX_GL];             // x: its temperature, K; y: how nearly opaque it is through its middle, 0 to 1; z (p96): the speed its lumps go along it, m/s
+uniform vec4 uGlC[MAX_GL];             // (p96) xyz: from its head to its tip in the common frame, m (none: a ball); w: a number of its own for its lumps
+vec3 blackbody(float T) { return texture(uBB, vec2((T - uBBRange.x) / (uBBRange.y - uBBRange.x), 0.5)).rgb; }
+// (p102e) the black body's light summed over temperature from the table's foot to T, K cd/m2 (Lighting.cs BbRows, the
+// table's outer rows): (blackbodyInt(T1) - blackbodyInt(T0)) / (T1 - T0) is the light of a straight run of heat from T0 to T1
+vec3 blackbodyInt(float T) { return texture(uBB, vec2((T - uBBRange.x) / (uBBRange.y - uBBRange.x), 5.0 / 6.0)).rgb; }
+float hotK(vec4 o) { return uTAmb + (o.g > 1e-9 ? 1000.0 * o.a / o.g : 0.0); }          // temperature of what glows here, K
+vec3 tintOf(vec4 o) { return mix(vec3(1.0), uDustTint, o.r > 1e-9 ? clamp(o.b / o.r, 0.0, 1.0) : 0.0); }
+vec3 scatRGB(vec4 o) { return max(o.r - o.g, 0.0) * tintOf(o); }
+vec3 absRGB(vec4 o) { return vec3(o.g) + max(o.r - o.g, 0.0) * (vec3(1.0) - tintOf(o)); }
+bool glows(vec4 o) { return o.g > 1e-5 && o.a > 0.45 * o.g; }                           // hot enough to be seen by its own light
+bool glowsNear(vec4 o) { return o.g > 0.0 && o.a > uGlowNear * o.g; }                     // warm enough that a fire may lie within its step (p102b)
+float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+bool boxAB(vec3 ro, vec3 rd, vec3 lo, vec3 hi, out float t0, out float t1) {
+    vec3 inv = 1.0 / rd;
+    vec3 ta = (lo - ro) * inv, tb = (hi - ro) * inv;
+    vec3 tmn = min(ta, tb), tmx = max(ta, tb);
+    t0 = max(max(tmn.x, tmn.y), max(tmn.z, 0.0));
+    t1 = min(tmx.x, min(tmx.y, tmx.z));
+    return t1 > t0;
+}
+#include "plume.glsl"
+#include "detail.glsl"
+// (p170, 2026-12-07, Tune.SeamRagged) Ragged seams. The owner: smoke that "hits" a window's box "just looks bad", and where
+// it goes "through the top of one and then into another ... there's a line that's very visible". A window gives its
+// smoke over to the next one out (edge$W), or fades it into the clear air where none holds on (clear$W), over a margin
+// from each face: a flat slab, so wherever the two differ, in their smoke, their light or their grain, the picture
+// shows a plane, and the eye finds a straight line in a cloud at once. So where the handover starts wanders in from the
+// face by up to uRagged margins, by the lump noise looked up at uRagLen margins to its billows: the seam has the shape
+// of a cloud's own edge and nowhere a straight line. Still nothing of this window at the face itself.
+uniform float uRagged;                 // how far the handover's start wanders in from a face, in margins (0 = flat, as until then)
+uniform float uRagLen;                 // the wandering's billows, in margins across
+// the handover's start for a point, in margins (0 to uRagged); M the margin, metres. (The noise stretched to its whole
+// range: as made it lies mostly between 0.3 and 0.65, and the seam would have gone in by half of uRagged everywhere for
+// little of it ragged: ksp/build/ragged_sketch.py.)
+float ragShift(vec3 P, float M) {
+    return uRagged * smoothstep(0.2, 0.75, textureLod(uNoise, P / (5.0 * max(uRagLen, 0.25) * max(M, 0.1)), 0.0).r);
+}
+
+#repeat W NWIN
+uniform sampler3D uO$W, uLv$W, uPS$W, uPJ$W, uPN$W;      // optical volume, sun depth, surface layer (fluence, flux, normal)
+uniform sampler3D uTcA$W, uTcB$W;                        // its two layers of carried coordinates
+uniform vec3 uLo$W, uBox$W;                              // the window's low corner in the common frame, and its size, metres
+uniform vec3 uCutLo$W, uCutHi$W;                         // the box inside it that holds its smoke: rays are marched there only
+uniform float uHf$W;                                     // its smoke cell, metres
+// The cell its lumps are sized by, metres: its own smoke cell, or for a finer window made inside a blast's window that
+// window's. (Lumps a few of its own small cells across turned the foot of a blast's column, a body 30 m thick of smoke
+// at 0.1 per metre, from the solid thing it was in 6 m cells into a veil of strings the moment the fire's fine windows
+// took it over: by the cell, that smoke was all edge. A veil is also what costs most to draw.)
+uniform float uLc$W;
+uniform vec3 uFadeLo$W, uFadeHi$W;                       // per face (low x y z, high x y z): 1 = blend into a coarser window near it
+uniform float uFadeM$W;                                  // over this many metres
+uniform float uFadeTop$W;                                // and its top face over so many times that (p82, Tune.TopFade)
+uniform float uRagM$W;                                   // (p170) the ragged seams' margin: three cells, not widened as uFadeM$W is while the window comes in or goes
+uniform float uDeepOk$W;                                 // 1 = may be drawn in another window's place where the point is deeper inside it (uSameDeep); 0 = not (just made, a new follower's, or going)
+// 0 on a blending face of this window, 1 from the margin inwards
+float edge$W(vec3 P) {
+    vec3 a = (P - uLo$W) / uFadeM$W, b = (uLo$W + uBox$W - P) / (uFadeM$W * vec3(1.0, uFadeTop$W, 1.0));
+    // (p170, uRagged: the handover's start wandered in, near a face only; at the top, whose margin is uFadeTop times
+    // the others', by billows as many times as large, so that the seam's lumps have the same shape on every face. By so
+    // many of the usual margins, uRagM$W, k of this one: a window coming in or going, whose margin is wider, has the same
+    // seam, not one wandering in further as it fades)
+    if (uRagged > 0.0) {
+        float k = uRagM$W / max(uFadeM$W, 1e-3), g = 1.0 + uRagged * k;
+        if (min(min(a.x, min(a.y, a.z)), min(b.x, b.z)) < g) { float r = k * ragShift(P, uRagM$W); a -= r; b.xz -= vec2(r); }
+        if (b.y < g) b.y -= k * ragShift(P, uRagM$W * uFadeTop$W);
+    }
+    a = clamp(a, 0.0, 1.0); b = clamp(b, 0.0, 1.0);
+    a = mix(vec3(1.0), a, uFadeLo$W); b = mix(vec3(1.0), b, uFadeHi$W);
+    return min(min(a.x, min(a.y, a.z)), min(b.x, min(b.y, b.z)));
+}
+// (p124, Tune.ClearFade) 0 on a face of this window, 1 from the margin inwards, as edge$W, but over the margin's usual
+// width and never the wider one of a window just made: used only where no other window holds the point beyond the face,
+// to fade into the clear air there (a window just made would come in from nothing). 1 everywhere when uClearM$W is 0.
+uniform float uClearM$W;
+float clear$W(vec3 P) {
+    if (uClearM$W <= 0.0) return 1.0;
+    vec3 a = (P - uLo$W) / uClearM$W, b = (uLo$W + uBox$W - P) / (uClearM$W * vec3(1.0, uFadeTop$W, 1.0));
+    // (p170, uRagged: the fade's start wandered in, near a face only: a cloud let into the clear air in billows; the top's
+    // by billows uFadeTop times as large, as edge$W's)
+    if (uRagged > 0.0) {
+        if (min(min(a.x, min(a.y, a.z)), min(b.x, b.z)) < 1.0 + uRagged) { float r = ragShift(P, uClearM$W); a -= r; b.xz -= vec2(r); }
+        if (b.y < 1.0 + uRagged) b.y -= ragShift(P, uClearM$W * uFadeTop$W);
+    }
+    a = clamp(a, 0.0, 1.0); b = clamp(b, 0.0, 1.0);
+    a = mix(vec3(1.0), a, uFadeLo$W); b = mix(vec3(1.0), b, uFadeHi$W);
+    return min(min(a.x, min(a.y, a.z)), min(b.x, min(b.y, b.z)));
+}
+vec4 cubicO$W(vec3 uvw) {
+    vec3 n = vec3(textureSize(uO$W, 0));
+    vec3 p = uvw * n - 0.5, i = floor(p), f = p - i, f2 = f * f, f3 = f2 * f;
+    vec3 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
+    vec3 g0 = w0 + w1, g1 = w2 + w3;
+    vec3 a = (i - 0.5 + w1 / g0) / n, b = (i + 1.5 + w3 / g1) / n;
+    return g0.z * (g0.y * (g0.x * textureLod(uO$W, vec3(a.x, a.y, a.z), 0.0) + g1.x * textureLod(uO$W, vec3(b.x, a.y, a.z), 0.0))
+                 + g1.y * (g0.x * textureLod(uO$W, vec3(a.x, b.y, a.z), 0.0) + g1.x * textureLod(uO$W, vec3(b.x, b.y, a.z), 0.0)))
+         + g1.z * (g0.y * (g0.x * textureLod(uO$W, vec3(a.x, a.y, b.z), 0.0) + g1.x * textureLod(uO$W, vec3(b.x, a.y, b.z), 0.0))
+                 + g1.y * (g0.x * textureLod(uO$W, vec3(a.x, b.y, b.z), 0.0) + g1.x * textureLod(uO$W, vec3(b.x, b.y, b.z), 0.0)));
+}
+// what the smoke volume holds here, one look (r: how dense the smoke is, before the lumps are taken out of it, 1/m)
+vec4 probe$W(vec3 P) { return textureLod(uO$W, (P - uLo$W) / uBox$W, 0.0); }
+// the same at the level of the smoke volume with cells eight times the size: nothing here means nothing in any of
+// the eight such cells about this point
+// (Since 2026-11-30, uBlocks: the block the point lies in, by itself, not blended with its neighbours: blocks of eight
+// smoke cells, or of four in a window under 96 of them across. Blended, the coarse level was something wherever any
+// smoke lay within a block's width, and that air was marched step by step: round a cloud in a window of 128 smoke
+// cells a margin of a sixteenth of the window, but at the lowest level, 48 smoke cells of 16 m, a margin of 130 m
+// in a window of 790 m, which is most of it. The picture there looked at 35 samples a pixel where the high level's
+// looks at 5 to 20, and cost as much with a sixth of the pixels: ksp/build/run_s105, L_lowest_pad2 against v_pad2.)
+// (One coarse level a window, whichever the blocks are: the host puts the level of four-cell blocks in the place of
+// the eight-cell one for a small window, View.Draw, and says the blocks' size in uBk. Read as two levels here, the
+// kernel had 68 textures, and the game's graphics layer runs none with more than 64.)
+uniform float uFr$W;                                     // the window's frame, as a number: the same for windows of one frame
+uniform float uBk$W;                                     // smoke cells to the block the coarse level in hand is made of: 8, or 4
+float coarse$W(vec3 P) {
+    vec3 u = (P - uLo$W) / uBox$W;
+    if (uBlocks > 0.5) {
+        vec3 n = vec3(textureSize(uO$W, 0)) / uBk$W;
+        u = (floor(u * n) + 0.5) / n;
+    }
+    vec4 c = textureLod(uO$W, u, 3.0);
+    gBlockMost = c.b; gBlockOf = $W;    // (p118: the block's densest cell, where uBlockMost, and whose block it is)
+    // (p100, uGlowKeep: a block whose smoke glows is not empty, however thin. Gas at 2,000 K is half a million cd/m2 of
+    // black body: a veil of it a thousandth as dense as a cloud's face still shines, and a block of it passed over as
+    // empty cut the veil's light off square at the block's faces. Told by the block's own mean temperature.)
+    if (uGlowKeep > 0.5 && c.g > 0.0 && c.a > 0.45 * c.g) return max(c.r, 2.0 * uSkip / uHf$W);
+    return c.r;
+}
+// The coarse level blended between its blocks, as it was read for everything until 2026-11-30: for where thin smoke
+// gives way to the coarser window (uSoftGive), which read block by block changed at the blocks' faces, squares of
+// grainy and of smooth smoke along a fragment's thin trail (ksp/build/run_s115, burn1_high_pad_30.0.png).
+float coarseSoft$W(vec3 P) { return textureLod(uO$W, (P - uLo$W) / uBox$W, 3.0).r; }
+// How far along the ray the block the point lies in goes on, metres (the same blocks).
+float exit$W(vec3 P, vec3 rd) {
+    vec3 cell = uBox$W * uBk$W / vec3(textureSize(uO$W, 0));
+    vec3 q = (P - uLo$W) / cell;
+    vec3 f = q - floor(q);
+    vec3 d = mix(f, vec3(1.0) - f, step(vec3(0.0), rd)) * cell / max(abs(rd), vec3(1e-6));
+    return min(d.x, min(d.y, d.z));
+}
+// (p102e) A point within a sample's stretch read as the sample is: one look, and where the smoke is dense (linK) the
+// smooth reading blended in; and the lumps' share at the sample (lumpK) given to it.
+vec4 glowRead$W(vec3 Pk, float lumpK, float linK) {
+    vec3 uk = (Pk - uLo$W) / uBox$W;
+    vec4 ok = textureLod(uO$W, uk, 0.0);
+    float thk = ok.r * uHf$W;
+    if (thk >= linK) {
+        vec4 oc = cubicO$W(uk);
+        ok = linK > 0.0 ? mix(ok, oc, clamp(thk / linK - 1.0, 0.0, 1.0)) : oc;
+    }
+    return ok * lumpK;
+}
+// One march step inside this window: the light it sends to the camera, and the three line-of-sight transmittances
+// (true, delta-scaled, similarity-reduced) carried on. lin: what one look at the volume gives at P (probe$W); linK: uLinK.
+// lc: the cell the lumps are sized by, metres: this window's (uLc$W), or that of the finer window whose thin smoke
+// is read here in its place (main, the giving way).
+// (p102b) The light the smoke makes itself over the stretch a sample stands for, from a0 metres past the sample
+// (behind it: a0 < 0) for ds metres: marched at points a usual step's uGlowSub-th apart (no more than uGlowSub of
+// them), each with its own smoke, the light of each dimmed by the smoke before it within the stretch and so never
+// more than its black body's. tau: the stretch's optical depth as those points found it (x: all of it; y: as the
+// sun's second beam sees it, uFd; z: as TrP, uGeff). lumpK: the lumps' share of the smoke at the sample, given to
+// every point. (p102d) Each point is read as a sample is: one look, and where the smoke is dense (linK) the smooth
+// reading blended in; a point where the sample itself lies takes the sample's reading, oS (lumps and all).
+// (p102e) Where the smoke is read with one look, the points are where the ray crosses the planes through the cells'
+// centres, and the light between two of them is summed exactly (uGlowEdges, below).
+vec3 glowMarch$W(vec3 P, vec3 rd, float a0, float ds, float lumpK, float linK, vec4 oS, out vec3 tau) {
+    vec3 E = vec3(0.0);
+    tau = vec3(0.0);
+    // (p102e, uGlowEdges: where the smoke is read with one look (under twice linK optical depths to the cell), what it
+    // holds goes in a straight line from one cell's centre to the next and turns a corner at each, the heat with it;
+    // and the black body's light, which goes as e to the minus 25,924 K over the heat, makes a spike at such a corner a
+    // tenth of a cell wide. Points evenly spaced from each pixel's own offset hit the spike in one pixel and missed it
+    // in the next: the sieve p102d left on a thin flame's streak, finer with four points than with three and there
+    // still with steps a sixth as long (ksp/build/run_s187: its grain 14.8, 10.1 and 5.8 levels). Here the points are
+    // the stretch's two ends, the sample, and where the ray crosses the planes through the cells' centres, the
+    // corners themselves; between two of them the heat is taken as a straight run and its light summed exactly from
+    // the black body's table summed over temperature (blackbodyInt), the soot's absorption taken where that light is
+    // made (the middle of its weight along an exponential run between the two). What is drawn then does not hang on
+    // the pixel's offset. Dense smoke is read smooth, with no corners, and is marched as before.)
+    if (uGlowEdges > 0.5 && oS.r / max(lumpK, 1e-9) * uHf$W < 2.0 * linK) {
+        vec3 cellM = uBox$W / vec3(textureSize(uO$W, 0));
+        vec3 q = (P + rd * a0 - uLo$W) / cellM - 0.5;          // the stretch's beginning, in cells from the first cell's centre
+        vec3 fq = q - floor(q);
+        vec3 per = cellM / max(abs(rd), vec3(1e-6));           // metres along the ray from one plane of centres to the next
+        vec3 sNext = mix(fq, vec3(1.0) - fq, step(vec3(0.0), rd)) * per;      // to the next such plane, each way
+        float sSam = -a0;                                       // the sample, metres past the stretch's beginning
+        bool samIn = sSam > 0.02 * ds && sSam < 0.98 * ds;
+        vec4 oA = oS;
+        if (abs(a0) > 0.02 * ds) oA = glowRead$W(P + rd * a0, lumpK, linK);
+        float tA = hotK(oA), sA = 0.0, Tg = 1.0;
+        vec3 bA = blackbody(tA), iA = blackbodyInt(tA), abA = absRGB(oA);
+        float sckA = max(oA.r - oA.g, 0.0), sPA = max(oA.r - uGeff * sckA, 1e-7);
+        // (uGlowEdges over 1: and no piece longer than 0.6 / uGlowEdges of a cell, points put between in equal parts.
+        // Within a cell the heat along a slanting ray is not quite a straight run from corner to corner, and taken as
+        // one a lone burning cell came out 5% dim and some rays a fifth; in pieces of under a third of a cell, 2% and
+        // 8%: the CPU model, ksp/build/sim_glowedges2.py)
+        float pieceM = uGlowEdges > 1.5 ? 0.6 / uGlowEdges * uHf$W : 1e30;
+        for (int k = 0; k < 16; k++) {
+            float sx = min(sNext.x, min(sNext.y, sNext.z));
+            float sB = min(sx, ds);
+            bool useSam = samIn && sSam <= sB;
+            if (useSam) sB = sSam;
+            float m = ceil((sB - sA) / pieceM);
+            if (m > 1.5) { sB = sA + (sB - sA) / m; useSam = false; }
+            else if (useSam) samIn = false;
+            else if (sx <= sB) sNext += per * step(sNext, vec3(sx));
+            // (a corner a hair from the last point: that point stands for it)
+            if (sB < ds && sB - sA < 0.02 * ds) continue;
+            vec4 oB = oS;
+            if (!useSam && abs(a0 + sB) > 0.02 * ds) oB = glowRead$W(P + rd * (a0 + sB), lumpK, linK);
+            float tB = hotK(oB);
+            vec3 bB = blackbody(tB), iB = blackbodyInt(tB), abB = absRGB(oB);
+            float sckB = max(oB.r - oB.g, 0.0), sPB = max(oB.r - uGeff * sckB, 1e-7);
+            vec3 bM;
+            if (abs(tB - tA) > 8.0) bM = (iB - iA) / (tB - tA);
+            else bM = blackbody(0.5 * (tA + tB));
+            float lam = clamp(log(max(bB.r + bB.g + bB.b, 1e-30) / max(bA.r + bA.g + bA.b, 1e-30)), -60.0, 60.0);
+            float u = abs(lam) < 1e-3 ? 0.5 + lam / 12.0 : 1.0 / (1.0 - exp(-lam)) - 1.0 / lam;
+            float len = sB - sA, sPm = 0.5 * (sPA + sPB), x = sPm * len, ek = exp(-x);
+            E += Tg * mix(abA, abB, u) * bM * (x < 1e-3 ? len * (1.0 - 0.5 * x) : (1.0 - ek) / sPm);
+            Tg *= ek;
+            tau += vec3(0.5 * (oA.r + oB.r), 0.5 * (max(oA.r - uFd * sckA, 0.0) + max(oB.r - uFd * sckB, 0.0)), sPm) * len;
+            sA = sB; oA = oB; tA = tB; bA = bB; iA = iB; abA = abB; sckA = sckB; sPA = sPB;
+            if (sB >= ds) break;
+        }
+        // (more corners than the loop takes, on a long stretch: the rest at the last point's light)
+        if (sA < ds) {
+            float len = ds - sA, x = sPA * len;
+            E += Tg * abA * bA * (x < 1e-3 ? len * (1.0 - 0.5 * x) : (1.0 - exp(-x)) / sPA);
+            tau += vec3(oA.r, max(oA.r - uFd * sckA, 0.0), sPA) * len;
+        }
+        return E;
+    }
+    float n = clamp(floor(uGlowSub * ds / max(uStepK * uHf$W, 1e-6) + 0.5), 1.0, min(uGlowSub, 8.0)), h = ds / n, T = 1.0;
+    for (int k = 0; k < 8; k++) {
+        if (float(k) >= n) break;
+        float off = a0 + (float(k) + 0.5) * h;
+        vec4 ok = oS;
+        if (abs(off) > 0.01 * h) {
+            vec3 uk = (P + rd * off - uLo$W) / uBox$W;
+            ok = textureLod(uO$W, uk, 0.0);
+            // (p102d: with one look a point, a lone burning cell kept its own heat, which the samples' smooth reading,
+            // and so the picture until now, lowers; and its light, which goes as e to the minus 25,924 K over the
+            // heat, kept far more than its share: small fires came out a quarter too bright and rounder than with
+            // steps a sixth as long, ksp/build/run_s185)
+            float thk = ok.r * uHf$W;
+            if (thk >= linK) {
+                vec4 oc = cubicO$W(uk);
+                ok = linK > 0.0 ? mix(ok, oc, clamp(thk / linK - 1.0, 0.0, 1.0)) : oc;
+            }
+            ok *= lumpK;
+        }
+        float sck = max(ok.r - ok.g, 0.0), sP = max(ok.r - uGeff * sck, 1e-7), x = sP * h, ek = exp(-x);
+        // (where the point's own smoke is too thin to dim it, its light over the distance; (1 - ek) / sP is all
+        // rounding there)
+        E += T * absRGB(ok) * blackbody(hotK(ok)) * (x < 1e-3 ? h * (1.0 - 0.5 * x) : (1.0 - ek) / sP);
+        T *= ek;
+        tau += vec3(ok.r, max(ok.r - uFd * sck, 0.0), sP) * h;
+    }
+    return E;
+}
+void shade$W(vec3 P, vec3 rd, float cosT, float ph, float ds, float a0, vec4 lin, float linK, float lc, inout vec3 L, inout float Tr, inout float TrS, inout float TrP) {
+    if (ds < 1e-5) return;
+    vec3 uvw = (P - uLo$W) / uBox$W;
+    // (uLumpWarp: the lumps as a face moved in and out, not as smoke taken away. Near a dense body's skin the smoke
+    // and its light are read a little way along the skin's normal, inwards where the noise is high: the face is a
+    // height field on the face it had, and a veil is bent, not holed. Carved, smoke the sky shows through was a
+    // sieve of specks whatever was done with the noise: ksp/build/run_s121 to run_s123. Before the test below: a
+    // bulge stands out into air that holds nothing.)
+    float warped = -1.0;
+    if (uLumpWarp > 0.0 && uDetail.x > 0.0 && TrP > uLumpDeep) {
+        vec3 nw = texture(uPN$W, uvw).xyz;
+        float nwl = length(nw);
+        if (nwl > 0.2) {
+            vec4 ta = texture(uTcA$W, uvw), tb = texture(uTcB$W, uvw);
+            ta.xyz /= lc; tb.xyz /= lc;
+            // (uLumpWarpScale: the moved face wants its lumps wide, several cells across, and the noise's finer
+            // octaves are then the smaller lobes on them; at the carving's size it was fuzz, ksp/build/run_s124)
+            float ws = uLumpWarpScale > 0.0 ? uLumpWarpScale : 1.0;
+            warped = bumpy(detailAt(P / lc * ws, vec4(ta.xyz * ws, ta.w), vec4(tb.xyz * ws, tb.w)));
+            uvw += nw / nwl * ((0.5 - warped) * uLumpWarp * uDetail.x * lc * smoothstep(0.2, 0.5, nwl)) / uBox$W;
+            lin = textureLod(uO$W, uvw, 0.0);
+        }
+    }
+    // A sample through which the step loses under uTiny of its light is passed over on one look at the volume. Air a
+    // blast has been in holds smoke a thousand times too thin to see for hundreds of metres round the cloud, and every
+    // step through it was shaded in full (forty lookups) whenever it was over a millionth per metre, which it was for
+    // one spell of ten seconds and was not for the next: 55 ms a picture or 16, the same march either way
+    // (ksp/build/run_s42, the cost maps). Two hundred such steps on a ray are under a twentieth of an optical depth.
+    vec3 selfG = vec3(0.0);                     // (p102b: the light of a stretch marched here, for a sample below that holds nothing)
+    if (uTiny > 0.0 && lin.r * ds < uTiny) {
+        // (p100, uGlowKeep: but the light it makes itself is added, on the one look already made and one at the black
+        // body's table. Hot gas this thin, under uTiny optical depths a step, still adds a hundred cd/m2 a step at
+        // 2,000 K; passed over, each pixel kept the light of only those of its samples that the pixel's own offset
+        // put just over uTiny. Taken for the cause of the sieve of bright pixels over a fire's thinning edges, the
+        // same with any budget (ksp/build/run_s181, gb_specks.jpg); flown in session 182 it was not, the sieve was as
+        // grainy with nothing passed over (its cause: p102, uGlowSub). Kept: such gas does make that light.)
+        // (p102b: with uGlowSub, marched as below; and a stretch that is not this thin all through, a denser cell in
+        // it, is shaded in full)
+        bool keepOn = false;
+        if (uGlowKeep > 0.5 && uGlowSub > 1.5 && glowsNear(lin)) {
+            vec3 tauG;
+            selfG = glowMarch$W(P, rd, a0, ds, 1.0, linK, lin, tauG);
+            if (tauG.x < uTiny) L += TrP * selfG;
+            else keepOn = true;
+        }
+        else if (uGlowKeep > 0.5 && lin.g > 0.0 && lin.a > 0.45 * lin.g) L += TrP * absRGB(lin) * blackbody(hotK(lin)) * ds;
+        if (!keepOn) return;
+    }
+    // The smooth reading (eight looks) is for a dense cloud's face, where the plain one shows the cells as creases in
+    // the light. Smoke under linK optical depths to the cell has no face to crease: one look, the one already made
+    // (and between linK and twice linK, the two blended).
+    vec4 o = lin;
+    float thick = lin.r * uHf$W;
+    if (thick >= linK) {
+        o = cubicO$W(uvw);
+        if (linK > 0.0) o = mix(lin, o, clamp(thick / linK - 1.0, 0.0, 1.0));
+    }
+    if (o.r < 1e-6) { L += TrP * selfG; return; }
+    vec4 oPre = o;                              // (before the lumps: p102b gives their share of the smoke here to its points)
+    vec3 nd = texture(uPN$W, uvw).xyz;          // the surface's normal where a dense cloud's skin is near (the lighting keeps it)
+    float ndl = length(nd);
+    float dug = 0.0;                            // how far in from the body's own face the lumps have dug here, in the volume's units
+    // (uLumpDeep: what a cloud's face shows is made in its first optical depths. Past them the lumps only change how a
+    // sample far inside dims what is already dim, at seven more looks a sample.)
+    if (uDetail.x > 0.0 && uLumpWarp <= 0.0 && TrP > uLumpDeep) {
+        // (the lumps are sized in smoke cells, not metres: a window of coarser cells gets coarser lumps, where
+        // metre-sized ones would be finer than its pixels and show as speckle: a blast's black column did)
+        float zE = uDetail.z / lc;
+        // (a thin veil away from any dense cloud's skin is left as it is by the lumps, erodeF: nothing to look up there)
+        if (ndl > 0.2 || o.r > 0.15 * zE) {
+        float inside = 0.0;                     // (an "if", not a "?:": Direct3D makes a "?:"'s lookup whether it is wanted or not)
+        if (ndl > 0.2) inside = textureLod(uO$W, uvw - nd / ndl * (0.25 * uDetail.y * lc) / uBox$W, 0.0).r;
+        // (uLumpSkip: no more looks where the lumps would change nothing, detail.glsl lumpReach)
+        if (uLumpSkip < 0.5 || lumpReach(o.r, inside, zE, ndl > 0.2) > 0.004) {
+        vec4 ta = texture(uTcA$W, uvw), tb = texture(uTcB$W, uvw);
+        ta.xyz /= lc; tb.xyz /= lc;
+        // Two looks at the lumps within the step, a quarter of it either side, and what the two halves let through
+        // together. Dense smoke is opaque within one step, so with one look a pixel either hit a lump's wall or missed
+        // it, each pixel by its own offset: salt and pepper wherever something dark lay behind a thin white wall.
+        // (In a quarter step, one look: the two would be a twentieth of a cell apart.)
+        vec3 q = P / lc, dq = rd * (0.25 * ds / lc);
+        bool two = ds > 0.45 * uHf$W;
+        // (uLumpFace: on a dense body's skin the noise is looked up where the face is, along the normal: where the smoke
+        // would be half what lies behind it, the sample and the probe taken as a straight ramp, no further than the
+        // probe either way. Along a normal through the ramp it is then one value, and the carving a height field on
+        // the face: bumps fast to the body. Looked up where each sample is, the threshold wandered in depth with the
+        // noise where the ramp is wide, and left blobs hanging free with gaps between, a lattice of dots with the sky
+        // between down a launch column's shadowed side and round a pad fire's column foot: ksp/build/run_s121.)
+        if (uLumpFace > 0.5 && ndl > 0.2) {
+            float reach = 0.25 * uDetail.y;
+            float u = clamp(reach * (0.5 * inside - o.r) / max(inside - o.r, 1e-6 * inside + 1e-9), -reach, reach);
+            q -= nd / ndl * u;
+        }
+        float l0 = detailAt(two ? q - dq : q, ta, tb);
+        // (as deep as the lumps dig where the noise is high, and only as far as the sample is itself inside the body: by
+        // how nearly it holds what lies behind it. A sample at the face is at the face.)
+        // (with uLumpFace a body's inside is not dug into, and its light is read where it is)
+        if (ndl > 0.2) dug = bumpy(l0) * 0.25 * uDetail.y * lc * clamp(o.r / max(inside, 1e-6), 0.0, 1.0)
+                            * (uLumpFace > 0.5 ? lumpSkin(o.r, inside, zE) * (1.0 - lumpCore(o.r, inside)) : 1.0);
+        float through = exp(-o.r * (ndl > 0.2 ? erodeInF(o.r, l0, inside, zE) : erodeF(o.r, l0, zE)) * ds);
+        if (two) {
+            float l1 = detailAt(q + dq, ta, tb);
+            through = 0.5 * (through + exp(-o.r * (ndl > 0.2 ? erodeInF(o.r, l1, inside, zE) : erodeF(o.r, l1, zE)) * ds));
+        }
+        o *= min(-log(max(through, 1e-30)) / (o.r * ds), 2.0);        // (a veil is thicker where a lump is: detail.glsl, erodeF)
+        }
+        }
+    }
+    float st = o.r;
+    if (st < 1e-6) { L += TrP * selfG; return; }
+    vec4 tt = texture(uLv$W, uvw);
+    vec3 sRGB = scatRGB(o);
+    // (uLumpCrease: a crease between two bulges sees less of the sky and the sun than the bulges do)
+    if (warped >= 0.0) sRGB *= 1.0 - uLumpCrease * (1.0 - smoothstep(0.0, 0.5, warped));
+    float sc = max(st - o.g, 0.0);
+    float stS = max(st - uFd * sc, 1e-7), stP = max(st - uGeff * sc, 1e-7);
+    // (p102b, uGlowSub: where the smoke is warm enough that a fire may lie within its step (glowsNear), the light it
+    // makes itself is marched at uGlowSub points over the stretch this sample stands for, each with its own smoke
+    // (glowMarch), and the step dims what lies behind it, and sends back the sun's and the sky's light, by the smoke
+    // those points found, not by this sample's. A fire's light is made where it is hottest, within a fraction of a
+    // cell: its heat is blended from cell to cell, and its black body's light rises a thousandfold from 1,500 K to
+    // 2,500 K. Taken at one point a step from each pixel's own offset it was hit in one pixel and missed in the
+    // next, a sieve of bright pixels over burning patches (ksp/build/run_s183, ge_specks.jpg; gone with steps a third
+    // as long, at 2.8 times the cost). Its light alone taken at four points with this sample's smoke (p102) took the
+    // sieve away but made fires 1.7 times as bright as steps a third as long do (ksp/build/run_s184, gs_specks.jpg,
+    // ref_diff.py): a burning cell's light within a step whose sample stood in thin smoke was not dimmed by the
+    // cell's own soot, and came to more than its black body's. The blend of the heat is kept: blending the light
+    // instead (p101, session 183) made fires twice as wide, and square where a few cells burned.)
+    bool sub = uGlowSub > 1.5 && glowsNear(o);
+    vec3 selfL = vec3(0.0);
+    if (sub) {
+        vec3 tauG;
+        selfL = glowMarch$W(P, rd, a0, ds, o.r / max(oPre.r, 1e-9), linK, o, tauG);
+        sRGB *= tauG.x / (st * ds);
+        st = max(tauG.x / ds, 1e-7); stS = max(tauG.y / ds, 1e-7); stP = max(tauG.z / ds, 1e-7);
+    }
+    // The floor of a hollow the lumps have dug into a dense body is open to the sky as the face round it is: it has
+    // the light of the face, not of the body's inside at that depth. The scattered light is kept cell by cell on the
+    // body as it is before the lumps, and in a dense body it falls to nothing within a cell of the face: read where
+    // the sample stands, every hollow had a black floor, round black pits all over a cloud's lobes, eight metres
+    // deep in cells of 5.5 m (a collapse's dust, ksp/build/run_s105, v_building5). Read as far out along the
+    // face's normal as the lumps have dug in here.
+    vec3 uvwL = uvw;
+    if (dug > 0.0) uvwL = uvw + nd / ndl * dug / uBox$W;
+    vec4 ps = texture(uPS$W, uvwL), pj = texture(uPJ$W, uvwL);
+    ps.rgb = exp(ps.rgb) - 1.0; pj.rgb = exp(pj.rgb) - 1.0;
+    vec3 nn = nd;
+    float nl = ndl;
+    vec3 phi = ps.rgb;
+    if (nl > 0.2) {
+        vec3 n = nn / nl;
+        float mu = max(dot(n, -rd), 0.0), mu0 = dot(n, uSunDir);
+        phi += pj.rgb * min(3.0 * mu * (-log(max(TrP, 1e-9))), ps.a);
+        if (mu0 > 0.05) {
+            vec4 far = texture(uLv$W, uvw + n * (1.5 * uHf$W) / uBox$W);
+            float k = mu / mu0;
+            tt.r = min(tt.r, far.r + k * (-log(max(Tr, 1e-9))));
+            tt.b = min(tt.b, far.b + k * (-log(max(TrS, 1e-9))));
+        }
+    }
+    vec3 beam1 = sRGB * uSunE * ph * exp(-tt.r);
+    vec3 beam2 = sRGB * uSunE * uB2w * hg(cosT, uG2b);
+    vec3 dif = sRGB * (1.0 - uGeff) * phi / (4.0 * PI);
+    float eT = exp(-st * ds), eS = exp(-stS * ds), eP = exp(-stP * ds);
+    if (!sub) selfL = absRGB(o) * blackbody(hotK(o)) * (1.0 - eP) / stP;
+    L += Tr * (beam1 - beam2 * exp(-tt.r)) * (1.0 - eT) / st
+       + TrS * beam2 * exp(-tt.b) * (1.0 - eS) / stS
+       + TrP * (dif * (1.0 - eP) / stP + selfL);
+    Tr *= eT; TrS *= eS; TrP *= eP;
+}
+// Optical depth from a point of the host's scene to the sun through this window (read where the sun's ray enters it).
+float sunDepth$W(vec3 Sp) {
+    float s0, s1;
+    if (!boxAB(Sp, uSunDir, uLo$W, uLo$W + uBox$W, s0, s1)) return 0.0;
+    return texture(uLv$W, (Sp + uSunDir * (s0 + 0.5 * uHf$W) - uLo$W) / uBox$W).r;
+}
+// The stretch of the sun's ray from a point of the scene that lies in this window (metres along it), and the
+// window's optical depth to the sun from s metres along that ray on.
+bool sunSpan$W(vec3 Sp, out float s0, out float s1) { return boxAB(Sp, uSunDir, uLo$W, uLo$W + uBox$W, s0, s1); }
+float sunFrom$W(vec3 Sp, float s) { return texture(uLv$W, (Sp + uSunDir * (s + 0.5 * uHf$W) - uLo$W) / uBox$W).r; }
+#endrepeat
+
+void shadeWin(int w, vec3 P, vec3 rd, float cosT, float ph, float ds, float a0, vec4 lin, float linK, float lc, inout vec3 L, inout float Tr, inout float TrS, inout float TrP) {
+    if (w == 0) shade0(P, rd, cosT, ph, ds, a0, lin, linK, lc, L, Tr, TrS, TrP);
+#repeat W 1..NWIN
+    else if (w == $W) shade$W(P, rd, cosT, ph, ds, a0, lin, linK, lc, L, Tr, TrS, TrP);
+#endrepeat
+}
+// One window's, picked by "if" and never by "?:". Direct3D works out every side of a "?:" (and of an "and") and picks
+// afterwards: written with "?:", each of the two below looked into four windows' volumes on every call, and a march
+// step made four or five such calls, 72 lookups before the 32 its shading makes (ksp/kernel_asm.py shows what a kernel
+// becomes). The same holds wherever a lookup stands: behind an "if" of its own, or it is made every time.
+float edgeWin(int w, vec3 P) {
+    float v = 1.0;
+    if (w == 0) v = edge0(P);
+#repeat W 1..NWIN
+    else if (w == $W) v = edge$W(P);
+#endrepeat
+    return v;
+}
+float clearWin(int w, vec3 P) {
+    float v = 1.0;
+    if (w == 0) v = clear0(P);
+#repeat W 1..NWIN
+    else if (w == $W) v = clear$W(P);
+#endrepeat
+    return v;
+}
+
+// A window's box (low corner, high corner) and whether its floor is a face in the air (1) or the ground (0): uSameDeep
+void boxWin(int w, out vec3 lo, out vec3 hi, out float air) {
+    lo = uLo0; hi = uLo0 + uBox0; air = uFadeLo0.y;
+#repeat W 1..NWIN
+    $ELSE if (w == $W) { lo = uLo$W; hi = uLo$W + uBox$W; air = uFadeLo$W.y; }
+#endrepeat
+}
+// How much deeper a point lies inside window a than inside window b, metres (below 0: shallower), each counted to its
+// nearest face that the other does not share (faces within tol of each other are one face), a floor on the ground not
+// counted: nothing lies beyond it. 1e9 where neither has a face of its own (the same box). (Compared face by face, not
+// blended with a great number: Direct3D's lerp is a + s (b - a), and with 1e9 in it the metres were lost.)
+float deeperWin(int a, int b, vec3 P, float tol) {
+    vec3 la, ha, lb, hb;
+    float ga, gb;
+    boxWin(a, la, ha, ga);
+    boxWin(b, lb, hb, gb);
+    float da = 1e9, db = 1e9;
+    if (abs(la.x - lb.x) > tol) { da = min(da, P.x - la.x); db = min(db, P.x - lb.x); }
+    if (abs(ha.x - hb.x) > tol) { da = min(da, ha.x - P.x); db = min(db, hb.x - P.x); }
+    if (abs(la.y - lb.y) > tol) { if (ga > 0.5) da = min(da, P.y - la.y); if (gb > 0.5) db = min(db, P.y - lb.y); }
+    if (abs(ha.y - hb.y) > tol) { da = min(da, ha.y - P.y); db = min(db, hb.y - P.y); }
+    if (abs(la.z - lb.z) > tol) { da = min(da, P.z - la.z); db = min(db, P.z - lb.z); }
+    if (abs(ha.z - hb.z) > tol) { da = min(da, ha.z - P.z); db = min(db, hb.z - P.z); }
+    if (min(da, db) > 1e8) return 1e9;
+    return da - db;
+}
+
+float sunFromWin(int w, vec3 Sp, float s) {
+    float v = 0.0;
+    if (w == 0) v = sunFrom0(Sp, s);
+#repeat W 1..NWIN
+    else if (w == $W) v = sunFrom$W(Sp, s);
+#endrepeat
+    return v;
+}
+
+float exitWin(int w, vec3 P, vec3 rd) {
+    float v = 0.0;
+    if (w == 0) v = exit0(P, rd);
+#repeat W 1..NWIN
+    else if (w == $W) v = exit$W(P, rd);
+#endrepeat
+    return v;
+}
+
+float coarseSoftWin(int w, vec3 P) {
+    float v = 0.0;
+    if (w == 0) v = coarseSoft0(P);
+#repeat W 1..NWIN
+    else if (w == $W) v = coarseSoft$W(P);
+#endrepeat
+    return v;
+}
+
+float coarseWin(int w, vec3 P) {
+    float v = 0.0;
+    if (w == 0) v = coarse0(P);
+#repeat W 1..NWIN
+    else if (w == $W) v = coarse$W(P);
+#endrepeat
+    return v;
+}
+
+vec4 probeWin(int w, vec3 P) {
+    vec4 v = vec4(0.0);
+    if (w == 0) v = probe0(P);
+#repeat W 1..NWIN
+    else if (w == $W) v = probe$W(P);
+#endrepeat
+    return v;
+}
+
+// (p128) Of the far pass's smoke, the part that lies nearer than t along the ray: its opacity spread evenly from a to b.
+float farPart(float a, float b, float t) {
+    if (t <= a) return 0.0;
+    if (t >= b) return 1.0;
+    return (t - a) / max(b - a, 1e-3);
+}
+// Lay the far pass's picture into this pass's, up to the part oTo of it: the light that part sends the eye, and what
+// it lets through. Its light is taken to lie where its opacity does (a stretch that gives a share of the opacity
+// gives that share of the light). far.rgb is what the far smoke sends the eye through its own nearer parts: a part's
+// own light is its share of that over what those nearer parts let through, and this pass's TrP, which they have
+// dimmed already, takes it the rest of the way. The ray's three transmittances are dimmed alike.
+void farLay(vec4 far, float oTo, inout float oDone, inout vec3 L, inout float Tr, inout float TrS, inout float TrP) {
+    if (oTo <= oDone) return;
+    float k = 1.0 - far.a;
+    float before = max(1.0 - oDone * k, 1e-6), after = max(1.0 - oTo * k, 0.0);
+    L += TrP * far.rgb * ((oTo - oDone) / before);
+    float f = clamp(after / before, 0.0, 1.0);
+    Tr *= f; TrS *= f; TrP *= f;
+    oDone = oTo;
+}
+#if REGS
+// (p181, for tests: REGS) A window's values by its number, read from its own uniforms where wanted. The march held
+// them, and each window's stretch of the ray, in arrays indexed by a number the program works out as it runs (the
+// window a sample is in): such an array is an "indexable temporary" in the compiled program, which a graphics driver
+// may keep in the card's memory rather than its registers. Here every window's stretch has variables of its own.
+float hfOf(int w) {
+    float v = uHf0;
+#repeat W 1..NWIN
+    if (w == $W) v = uHf$W;
+#endrepeat
+    return v;
+}
+float lcOf(int w) {
+    float v = uLc0;
+#repeat W 1..NWIN
+    if (w == $W) v = uLc$W;
+#endrepeat
+    return v;
+}
+float frOf(int w) {
+    float v = uFr0;
+#repeat W 1..NWIN
+    if (w == $W) v = uFr$W;
+#endrepeat
+    return v;
+}
+#endif
+#if LEAN
+// (p182, for tests: LEAN) Of the boxes left to the other pass, the one the ray enters first of those it leaves beyond
+// `from` (it may be inside it there): where the ray enters it and leaves it, a and b; none, 1e30 and -1e30. The march
+// held where it enters and leaves all eight, two arrays of eight read in a loop at every step: here the next one alone,
+// found again each time the march passes one.
+void nextHole(vec3 ro, vec3 rd, float from, out float a, out float b) {
+    a = 1e30; b = -1e30;
+    for (int k = 0; k < MAX_HO; k++) {
+        if (k < uNumHo) {
+            float ha, hb;
+            if (boxAB(ro, rd, uHoA[k].xyz, uHoB[k].xyz, ha, hb) && hb > from && ha < a) { a = ha; b = hb; }
+        }
+    }
+}
+#endif
+#if GLOWIX
+// (p183, for tests: GLOWIX) A fragment's flame as this ray passes it: its light (rgb), and where along the ray (w; 1e30
+// where the ray misses it or meets it only past the scene's surface). The march held the two nearest flames' light from
+// the start, six numbers a pixel through every step; here it holds which they are, and works the light out again where
+// it lays it in.
+vec4 glowHit(int gi, vec3 ro, vec3 rd, float tStop) {
+    vec3 gAx = uGlC[gi].xyz;
+    float gLen = length(gAx);
+    vec3 gC = uGlA[gi].xyz + 0.5 * gAx - ro;
+    float gCt = dot(gC, rd);
+    float gRb = 0.5 * gLen + uGlA[gi].w + 1.6 * (abs(gCt) + 0.5 * gLen + uGlA[gi].w) * uTanHalf / float(uRes.y);
+    if (dot(gC, gC) - gCt * gCt > gRb * gRb) return vec4(0.0, 0.0, 0.0, 1e30);
+    gAx = gLen > 1e-3 ? gAx / gLen : vec3(0.0, 1.0, 0.0);
+    vec3 gW0 = ro - uGlA[gi].xyz;
+    float gB = dot(rd, gAx), gD = dot(gW0, rd), gE = dot(gW0, gAx);
+    float gS = gLen > 1e-3 ? clamp((gE - gB * gD) / max(1.0 - gB * gB, 1e-4), 0.0, gLen) : 0.0;
+    float gK = gLen > 1e-3 ? gS / gLen : 0.0;
+    vec3 gQ = uGlA[gi].xyz + gAx * gS;
+    vec3 oc = gQ - ro;
+    float tc = dot(oc, rd), r = uGlA[gi].w * (1.0 - 0.6 * gK);
+    float re = max(r, 0.8 * tc * 2.0 * uTanHalf / float(uRes.y));
+    float d2 = (dot(oc, oc) - tc * tc) / (re * re);
+    if (!(tc > 0.0 && tc < tStop && d2 < 1.0)) return vec4(0.0, 0.0, 0.0, 1e30);
+    float fall = 1.0 - d2, gTemp = uGlB[gi].x;
+    if (gLen > 1e-3) {
+        vec3 gRad = ro + rd * tc - gQ;
+        float lump = plNoise(gRad * (1.2 / max(r, 0.05)) + gAx * ((gS - uGlB[gi].z * uPlTime) / max(1.4 * uGlA[gi].w, 0.1)) + vec3(uGlC[gi].w));
+        fall *= (1.0 - gK * gK) * mix(1.0, 0.25 + 1.5 * lump, 0.35 + 0.6 * gK);
+        gTemp *= 1.0 - 0.2 * gK;
+    }
+    return vec4(blackbody(gTemp) * (uGlB[gi].y * fall * fall * r * r / (re * re)), tc);
+}
+#endif
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec2 ndc = (vec2(px) + 0.5) / vec2(uRes) * 2.0 - 1.0;
+    vec3 rd = normalize(uCamF + uCamR * ndc.x * uTanHalf * float(uRes.x) / float(uRes.y) + uCamU * ndc.y * uTanHalf);
+    vec3 ro = uCamPos;
+
+    // ---- the host's own scene: where its surface lies along this ray, and how much sun the smoke leaves it ----
+    float tStop = 1e30, sceneShade = 1.0, eyeOut = 1e6;
+    if (uDepthPar.x > 0.5) {
+        float d = texelFetch(uDepth, ivec2((vec2(px) + 0.5) / vec2(uRes) * vec2(uDepthSize)), 0).r;
+        bool rev = uDepthPar.w > 0.5;
+        if (rev ? d > 1e-7 : d < 0.9999999) {
+            float nf = uDepthPar.y * uDepthPar.z, span = uDepthPar.z - uDepthPar.y;
+            float eye = rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span);
+            tStop = eye / max(dot(rd, uCamF), 1e-4);
+            eyeOut = min(eye, 1e6);
+            vec3 Sp = ro + rd * tStop;
+            float tauS = 0.0;                    // overlapping windows hold the same smoke: the deepest, not the sum
+            if (uShadeMode > 0.5) {
+                if (uShadeMode < 1.5) tauS = texelFetch(uShadeIn, px, 0).r;
+            }
+            else if (uSunChain < 0.5) {
+#repeat W NWIN
+            if ($W < uNumWin) tauS = max(tauS, sunDepth$W(Sp));
+#endrepeat
+            } else {
+            // But windows the sun's ray passes through one AFTER another hold different smoke, and theirs is to be
+            // added: a trail's windows stand over each other up the sky, each half over the last, and the ground's
+            // shadow took the deepest one's alone. It changed strength in the frame two of them were made one, or one
+            // was made: the picture's largest jumps in a launch's film (ksp/build/run_s98, v_launch, frame 1481; seen at
+            // the lowest level on 2026-11-25). The windows in the order the ray enters them: one that lies within what
+            // the ray has been through since the last addition holds that same smoke (the deeper counts); one that
+            // reaches further holds more beyond, read from where the ray leaves what it has been through.
+            // (p177b: as many slots as the program's windows, NWIN, and the loops over them no longer)
+            float ss0[NWIN], ss1[NWIN], st[NWIN];
+            int so[NWIN];
+            bool su[NWIN];
+            int ns = 0;
+            for (int k = 0; k < NWIN; k++) { ss0[k] = 1e30; ss1[k] = -1e30; st[k] = 0.0; so[k] = 0; su[k] = true; }
+#repeat W NWIN
+            if ($W < uNumWin) {
+                float a, b;
+                if (sunSpan$W(Sp, a, b)) { ss0[ns] = a; ss1[ns] = b; st[ns] = sunFrom$W(Sp, a); so[ns] = $W; su[ns] = false; ns++; }
+            }
+#endrepeat
+            float acc = 0.0, grp = 0.0, end = -1.0, from = 0.0;
+            for (int n = 0; n < NWIN; n++) {
+                int j = -1;
+                float first = 1e29;
+                for (int k = 0; k < NWIN; k++) if (!su[k] && ss0[k] < first) { first = ss0[k]; j = k; }
+                if (j < 0) break;
+                // (of windows the ray starts in, the one it leaves last first: a window inside an outer window carries
+                // its sun depth on through it (lvjoin.comp), and taken first, finest first as the windows are drawn, the
+                // outer windows' depth beyond its faces was added to it again: Tune.ChainTie, p80)
+                if (uChainTie > 0.5) for (int k = 0; k < NWIN; k++) if (!su[k] && ss0[k] < first + 1e-2 && ss1[k] > ss1[j]) j = k;
+                su[j] = true;
+                if (ss1[j] <= end + 1e-2) { if (ss0[j] >= from - 1e-2) grp = max(grp, st[j]); }
+                else if (ss0[j] < end) { acc += grp; grp = sunFromWin(so[j], Sp, end); from = end; end = ss1[j]; }
+                else { acc += grp; grp = st[j]; from = ss0[j]; end = ss1[j]; }
+            }
+            tauS = acc + grp;
+            }
+            sceneShade = uShadeMode > 1.5 ? 1.0 : uShadowAmb + (1.0 - uShadowAmb) * exp(-tauS);
+        }
+    }
+
+    // ---- where each window and the flames lie along the ray ----
+    // (seven windows a pass, not eight: with the coarse level of each window's smoke volume read for the strides over
+    // empty air, eight windows were 69 textures, and the game's graphics layer runs no shader with more than 64)
+    // (p177b, 2026-12-08: a slot for each of the program's windows, NWIN, and the march's loops over the windows end
+    // there; they ran to eight, the slots past the last window set empty, in every program)
+#if REGS
+    // (p181: a window the ray misses, or meets only beyond the scene's surface, has the stretch 1e30 to -1e30)
+#repeat W NWIN
+    float e0_$W = 1e30, e1_$W = -1e30;
+    if ($W < uNumWin) { float ea, eb; if (boxAB(ro, rd, uCutLo$W, uCutHi$W, ea, eb)) { eb = min(eb, tStop); if (eb > ea) { e0_$W = ea; e1_$W = eb; } } }
+#endrepeat
+#else
+    float e0[NWIN], e1[NWIN], hf[NWIN], lcw[NWIN], fr[NWIN], dk[NWIN];
+    bool hit[NWIN];
+#repeat W NWIN
+    hit[$W] = $W < uNumWin && boxAB(ro, rd, uCutLo$W, uCutHi$W, e0[$W], e1[$W]);
+    hf[$W] = uHf$W; lcw[$W] = uLc$W; fr[$W] = uFr$W; dk[$W] = uDeepOk$W;
+    if (hit[$W]) { e1[$W] = min(e1[$W], tStop); hit[$W] = e1[$W] > e0[$W]; }
+#endrepeat
+#endif
+#if LEAN
+    float hoA = 1e30, hoB = -1e30;              // the next box left to the other pass along the ray (p182)
+    if (uNumHo > 0) nextHole(ro, rd, 0.0, hoA, hoB);
+#else
+    float ho0[8], ho1[8];                       // where the ray is inside each box left to the other pass
+    for (int k = 0; k < 8; k++) {
+        ho0[k] = 1e30; ho1[k] = -1e30;
+        if (k < uNumHo) {
+            float ha, hb;
+            if (boxAB(ro, rd, uHoA[k].xyz, uHoB[k].xyz, ha, hb)) { ho0[k] = ha; ho1[k] = hb; }
+        }
+    }
+#endif
+    float pa = 1e30, pb = -1e30;                // the stretch of the ray that may pass through a flame
+    for (int pi = 0; pi < uNumPl; pi++) {
+        float Lp = uPlB[pi].w, Rs = 0.5 * Lp + 2.0 * plRadius(pi, Lp);
+        vec3 oc = ro - (uPlA[pi].xyz + uPlB[pi].xyz * 0.5 * Lp);
+        float b = dot(oc, rd), cc = dot(oc, oc) - Rs * Rs, disc = b * b - cc;
+        if (disc > 0.0) { float sq = sqrt(disc); if (-b + sq > 0.0) { pa = min(pa, max(-b - sq, 0.0)); pb = max(pb, min(-b + sq, tStop)); } }
+    }
+
+    vec3 L = vec3(0.0);
+    float Tr = 1.0, TrS = 1.0, TrP = 1.0;
+    // the two nearest fragments' flames this ray passes through, and where along it
+#if GLOWIX
+    float gT0 = 1e30, gT1 = 1e30;
+    int gI0 = 0, gI1 = 0;
+    for (int gi = 0; gi < uNumGl; gi++) {
+        float tc = glowHit(gi, ro, rd, tStop).w;
+        if (tc < gT0) { gT1 = gT0; gI1 = gI0; gT0 = tc; gI0 = gi; }
+        else if (tc < gT1) { gT1 = tc; gI1 = gi; }
+    }
+#else
+    float gT0 = 1e30, gT1 = 1e30;
+    vec3 gL0 = vec3(0.0), gL1 = vec3(0.0);
+    for (int gi = 0; gi < uNumGl; gi++) {
+        // (p96: a tongue of flame from its head to its tip, uGlC: the ray's closest approach to that stretch, and the
+        // flame's width there, from the head's to four tenths of it at the tip. With no tip, the ball it was until then.)
+        vec3 gAx = uGlC[gi].xyz;
+        float gLen = length(gAx);
+        // (first whether the ray passes the ball round the whole of it, a pixel's width wider, at all: most rays pass
+        // most flames far off, and this is as cheap as the ball's own test was)
+        vec3 gC = uGlA[gi].xyz + 0.5 * gAx - ro;
+        float gCt = dot(gC, rd);
+        float gRb = 0.5 * gLen + uGlA[gi].w + 1.6 * (abs(gCt) + 0.5 * gLen + uGlA[gi].w) * uTanHalf / float(uRes.y);
+        if (dot(gC, gC) - gCt * gCt > gRb * gRb) continue;
+        gAx = gLen > 1e-3 ? gAx / gLen : vec3(0.0, 1.0, 0.0);
+        vec3 gW0 = ro - uGlA[gi].xyz;
+        float gB = dot(rd, gAx), gD = dot(gW0, rd), gE = dot(gW0, gAx);
+        float gS = gLen > 1e-3 ? clamp((gE - gB * gD) / max(1.0 - gB * gB, 1e-4), 0.0, gLen) : 0.0;
+        float gK = gLen > 1e-3 ? gS / gLen : 0.0;
+        vec3 gQ = uGlA[gi].xyz + gAx * gS;
+        vec3 oc = gQ - ro;
+        float tc = dot(oc, rd), r = uGlA[gi].w * (1.0 - 0.6 * gK);
+        float re = max(r, 0.8 * tc * 2.0 * uTanHalf / float(uRes.y));
+        float d2 = (dot(oc, oc) - tc * tc) / (re * re);
+        if (tc > 0.0 && tc < tStop && d2 < 1.0) {
+            float fall = 1.0 - d2, gTemp = uGlB[gi].x;
+            if (gLen > 1e-3) {
+                // its lumps, carried along it at uGlB.z, more of them towards its tip; and it cools towards its tip
+                vec3 gRad = ro + rd * tc - gQ;
+                float lump = plNoise(gRad * (1.2 / max(r, 0.05)) + gAx * ((gS - uGlB[gi].z * uPlTime) / max(1.4 * uGlA[gi].w, 0.1)) + vec3(uGlC[gi].w));
+                fall *= (1.0 - gK * gK) * mix(1.0, 0.25 + 1.5 * lump, 0.35 + 0.6 * gK);
+                gTemp *= 1.0 - 0.2 * gK;
+            }
+            vec3 Lg = blackbody(gTemp) * (uGlB[gi].y * fall * fall * r * r / (re * re));
+            if (tc < gT0) { gT1 = gT0; gL1 = gL0; gT0 = tc; gL0 = Lg; }
+            else if (tc < gT1) { gT1 = tc; gL1 = Lg; }
+        }
+    }
+#endif
+    float cosT = dot(rd, uSunDir), ph = phase(cosT);
+    // (each pixel's offset along its ray, new each frame. An interleaved-gradient pattern was tried for a night: more
+    // even than this hash, but its own weave showed on every dense cloud's face; a hash reads as film grain.)
+    // (uJit = 0: every pixel starts half a step in, for finding what the pixels' being out of step with each other
+    // costs the graphics card, which works on neighbouring pixels together)
+    float jit = uJit > 0.5 ? hash12(vec2(px) + 0.618 * float(uFrame)) : 0.5;
+    float t = 0.0, tDone = 0.0;                 // tDone: how far along the ray the smoke has been accounted for
+    float fine = 0.0;                           // quarter steps still to take before trying a whole one again
+    bool fresh = true;                          // the next sample starts a new stretch: offset it by the jitter
+    int keep = -1;                              // the window the quarter steps under way are in (uFrames: it need not be the first that holds the point)
+    float nIt = 0.0, nSh = 0.0, nFine = 0.0, nFull = 0.0;      // the pixel's cost, for the host's cost map
+    float hotRun = 0.0;                         // samples still to take at the usual step after one that glowed
+    // (for trying uDeep and uLinK: every other square of the picture without them)
+    bool plain = uSplit > 0.5 && mod(floor(float(px.x) / uSplit) + floor(float(px.y) / uSplit), 2.0) < 0.5;
+    float deepK = plain ? 0.0 : uDeep, linK = plain ? 0.0 : uLinK;
+    // (p128: the far pass's picture, where its smoke lies, and how much of its opacity has been laid in so far)
+#if LEAN
+    // (p182: the pictures themselves are fetched again where they are laid in, not held through the march)
+    float farA = 1e30, farB = 1e30, farDone = 0.0;
+    bool farIn = uHasBehind > 0.5 && uFarDepth > 0.5;
+    if (farIn) {
+        vec4 farAt = texelFetch(uBehindAt, px, 0);
+        if (farAt.r < 1e29) { farA = max(farAt.r - 1.732 * farAt.g, 0.0); farB = farAt.r + 1.732 * farAt.g; }
+    }
+    // (p143: the trails' picture likewise, where this pixel has any)
+    float trA = 1e30, trB = 1e30, trM = 1e30, trDone = 0.0;
+    bool trIn = false;
+    if (uHasTrail > 0.5) {
+        vec4 trAt = texelFetch(uBehindAt, px + ivec2(uTrailX, 0), 0);
+        if (trAt.r < 1e29) {
+            trIn = true; trM = trAt.r;
+            trA = max(trAt.r - 1.732 * trAt.g, 0.0); trB = trAt.r + 1.732 * trAt.g;
+        }
+    }
+#else
+    vec4 farC = vec4(0.0, 0.0, 0.0, 1.0), farAt = vec4(1e30, 0.0, 0.0, 0.0);
+    float farA = 1e30, farB = 1e30, farDone = 0.0;
+    bool farIn = uHasBehind > 0.5 && uFarDepth > 0.5;
+    if (farIn) {
+        farC = texelFetch(uBehind, px, 0); farAt = texelFetch(uBehindAt, px, 0);
+        if (farAt.r < 1e29) { farA = max(farAt.r - 1.732 * farAt.g, 0.0); farB = farAt.r + 1.732 * farAt.g; }
+    }
+    // (p143: the trails' picture likewise, where this pixel has any)
+    vec4 trC = vec4(0.0, 0.0, 0.0, 1.0);
+    float trA = 1e30, trB = 1e30, trM = 1e30, trDone = 0.0;
+    bool trIn = false;
+    if (uHasTrail > 0.5) {
+        ivec2 tp = px + ivec2(uTrailX, 0);
+        vec4 trAt = texelFetch(uBehindAt, tp, 0);
+        if (trAt.r < 1e29) {
+            trIn = true; trC = texelFetch(uBehind, tp, 0); trM = trAt.r;
+            trA = max(trAt.r - 1.732 * trAt.g, 0.0); trB = trAt.r + 1.732 * trAt.g;
+        }
+    }
+#endif
+    // (and in the far pass, its sums: what its samples gave of the pixel's opacity, and that times their depth beyond
+    // the first that gave any, and times its square)
+    float fP = 1.0, fT0 = 0.0, fW = 0.0, fM = 0.0, fM2 = 0.0;
+    for (int i = 0; i < 6000 && max(Tr, TrP) > uStopT; i++) {
+        nIt += 1.0;
+#if GLOWIX
+        if (gT0 <= t) { L += TrP * glowHit(gI0, ro, rd, tStop).rgb; gT0 = gT1; gI0 = gI1; gT1 = 1e30; }
+#else
+        if (gT0 <= t) { L += TrP * gL0; gT0 = gT1; gL0 = gL1; gT1 = 1e30; }
+#endif
+#if LEAN
+        if (farIn && t > farA && farDone < 1.0) farLay(texelFetch(uBehind, px, 0), farPart(farA, farB, t), farDone, L, Tr, TrS, TrP);
+        if (trIn && t > trA && trDone < 1.0) farLay(texelFetch(uBehind, px + ivec2(uTrailX, 0), 0), farPart(trA, trB, t), trDone, L, Tr, TrS, TrP);
+#else
+        if (farIn && t > farA && farDone < 1.0) farLay(farC, farPart(farA, farB, t), farDone, L, Tr, TrS, TrP);
+        if (trIn && t > trA && trDone < 1.0) farLay(trC, farPart(trA, trB, t), trDone, L, Tr, TrS, TrP);
+#endif
+#if LEAN
+        if (t >= hoA) {
+            // (through each box the sample is in, one after another where they overlap)
+            float past = t;
+            for (int k = 0; k < MAX_HO && past >= hoA; k++) { if (past < hoB) past = hoB; nextHole(ro, rd, past, hoA, hoB); }
+            if (past > t) { t = past + 1e-3; fresh = true; continue; }
+        }
+#else
+        if (uNumHo > 0) {
+            float past = t;
+            for (int k = 0; k < 8; k++) if (past >= ho0[k] && past < ho1[k]) past = ho1[k];
+            if (past > t) { t = past + 1e-3; fresh = true; continue; }
+        }
+#endif
+        int own = -1;
+#if REGS
+#repeat W NWIN
+        if (own < 0 && t >= e0_$W && t < e1_$W) own = $W;
+#endrepeat
+        if (uFrames > 0.5 && fine > 0.5 && keep >= 0 && own >= 0) {
+            float ka = e0_0, kb = e1_0;
+#repeat W 1..NWIN
+            if (keep == $W) { ka = e0_$W; kb = e1_$W; }
+#endrepeat
+            if (t >= ka && t < kb) own = keep;
+        }
+#else
+        for (int w = 0; w < NWIN; w++) if (own < 0 && hit[w] && t >= e0[w] && t < e1[w]) own = w;
+        if (uFrames > 0.5 && fine > 0.5 && keep >= 0 && own >= 0) { if (t >= e0[keep] && t < e1[keep]) own = keep; }
+#endif
+        bool flame = t >= pa && t < pb;
+        if (own < 0 && !flame) {
+            // clear air: go to whatever comes next along the ray
+            float nxt = 1e30;
+#if REGS
+#repeat W NWIN
+            if (e1_$W > e0_$W && e0_$W > t) nxt = min(nxt, e0_$W);
+#endrepeat
+#else
+            for (int w = 0; w < NWIN; w++) if (hit[w] && e0[w] > t) nxt = min(nxt, e0[w]);
+#endif
+            if (pa > t && pb > pa) nxt = min(nxt, pa);
+            if (nxt > 1e29) break;
+            t = nxt; fresh = true;
+            continue;
+        }
+        // Empty air inside a window is gone over in strides of four smoke cells: the coarse level's value at a point
+        // is blended from the eight coarse cells about it, so where it is nothing there is no smoke within half a
+        // coarse cell (four smoke cells) any way from here. Before this every ray took all its steps through the whole
+        // of every window it crossed, smoke or none; the box a window's smoke lies in (uCutLo, uCutHi) spared most of
+        // them until a blast's fragments drew thin trails to the far corners of its windows, and the whole screen
+        // marched through a 768 m box of clear air (30 ms a frame, ksp/build/run_s34).
+        // (Nothing, or next to nothing: under uSkip optical depths to the smoke cell at the coarse level. A window a
+        // blast has been in is never quite empty again; smoke a hundred thousand times too thin to see lies all through
+        // it, and a test for exactly nothing never passes there.)
+        // (One look at the coarse level a step, for this and for the giving way below; and in an "if" of its own.)
+        float cz = 1e30;
+        if (own >= 0 && fine < 0.5 && (uSkip > 0.0 || uThin > 0.0)) cz = coarseWin(own, ro + rd * t);
+        float mostV = gBlockMost;                   // (p118: the densest cell of the block of the window that coarse$W
+        int mostW = cz < 1e29 ? own : -1;           // looked at first, and which window that was)
+        // (uFrames: and the first window of each OTHER frame that holds the point. One that holds over twice what this
+        // one does is the one drawn; one that holds nothing shortens the stride below to its own empty block's end.)
+        float toOthers = 1e30;
+        if (uFrames > 0.5 && own >= 0 && fine < 0.5 && uSkip > 0.0) {
+            vec3 Pf = ro + rd * t;
+#if REGS
+            float f1 = frOf(own), f2 = -1.0;
+            int best = own;
+#repeat W NWIN
+            if ($W > own && t >= e0_$W && t < e1_$W && uFr$W != f1 && uFr$W != f2) {
+                float c = coarse$W(Pf);
+                if (c * uHf$W < uSkip) toOthers = min(toOthers, t + exit$W(Pf, rd) + 0.02 * uHf$W);
+                else if (c > 2.0 * cz) { best = $W; cz = c; }
+                f2 = uFr$W;
+            }
+#endrepeat
+#else
+            float f1 = fr[own], f2 = -1.0;
+            int best = own;
+            for (int w = own + 1; w < NWIN; w++) {
+                if (hit[w] && t >= e0[w] && t < e1[w] && fr[w] != f1 && fr[w] != f2) {
+                    float c = coarseWin(w, Pf);
+                    if (c * hf[w] < uSkip) toOthers = min(toOthers, t + exitWin(w, Pf, rd) + 0.02 * hf[w]);
+                    else if (c > 2.0 * cz) { best = w; cz = c; }
+                    f2 = fr[w];
+                }
+            }
+#endif
+            own = best;
+        }
+#if REGS
+        if (own >= 0 && !flame && uSkip > 0.0 && fine < 0.5 && cz * hfOf(own) < uSkip) {
+#else
+        if (own >= 0 && !flame && uSkip > 0.0 && fine < 0.5 && cz * hf[own] < uSkip) {
+#endif
+            // (No further than where the ray next enters a finer window, or a flame. A window's coarse level says what
+            // that window holds, and one just made holds nothing yet: from a camera inside a new trail window of 128 m
+            // cells every stride was 256 m and went over the follower's box, 128 m across, with the flame and the
+            // newest of the trail in it. For a second after such a window was made the trail under the nozzles was
+            // not there, and then came back in dots: ksp/build/run_s81, gap4_launch.)
+            // (to the far side of the block the sample lies in, which is empty; or four smoke cells on, the old way)
+#if REGS
+            float hOs = hfOf(own);
+            float to = t + 4.0 * hOs;
+            if (uBlocks > 0.5) to = t + exitWin(own, ro + rd * t, rd) + 0.02 * hOs;
+#repeat W NWIN
+            if ($W < own && e1_$W > e0_$W && e0_$W > t) to = min(to, e0_$W + 1e-3);
+#endrepeat
+            // (uFrames: nor past where another frame's empty block ends, nor into a window of another frame)
+            if (uFrames > 0.5) {
+                to = min(to, toOthers);
+                float frO = frOf(own);
+#repeat W NWIN
+                if ($W > own && e1_$W > e0_$W && e0_$W > t && uFr$W != frO) to = min(to, e0_$W + 1e-3);
+#endrepeat
+            }
+#else
+            float to = t + 4.0 * hf[own];
+            if (uBlocks > 0.5) to = t + exitWin(own, ro + rd * t, rd) + 0.02 * hf[own];
+            for (int w = 0; w < NWIN; w++) if (w < own && hit[w] && e0[w] > t) to = min(to, e0[w] + 1e-3);
+            // (uFrames: nor past where another frame's empty block ends, nor into a window of another frame)
+            if (uFrames > 0.5) {
+                to = min(to, toOthers);
+                for (int w = 0; w < NWIN; w++) if (w > own && hit[w] && e0[w] > t && fr[w] != fr[own]) to = min(to, e0[w] + 1e-3);
+            }
+#endif
+            if (pa > t && pb > pa) to = min(to, pa + 1e-3);
+            t = to;
+            fresh = true;
+            continue;
+        }
+        // Thin air in a fine window is drawn from the coarser window around it, which holds the same smoke in cells of
+        // twice the size and is marched in steps twice as long (and so on outwards, three windows at most). A fine
+        // window on the ground under a blast is full of haze too thin to see, and every step through it was shaded in
+        // full: 40 ms a frame for one such window and 25 for a second inside it (ksp/build/run_s38). Thin: the mean
+        // over the eight coarse cells about the point is under uThin optical depths to the smoke cell, so the fine
+        // cells go on being used within a few metres of anything dense.
+        float pix = t * 2.0 * uTanHalf / float(uRes.y);        // a pixel's width at this distance, m
+        // The lumps go by the window that holds the point, also where its thin smoke is read from the coarser window
+        // around it: the same smoke, and it must look the same. Read there with that window's own, coarser lumps, a
+        // veil changed its look with whichever window drew it: in the frame a fire's fine window was made inside a
+        // blast's, the veil round the column's foot was at once denser and mottled in that window's box, the picture
+        // changing twelve times as much as in the frames round it (ksp/build/run_s95, L_lowest_pad, frame 1043).
+        // (Where a window gives way because its cells are finer than the picture, the coarser one's lumps are the
+        // ones wanted: lumps under a pixel are speckle.)
+#if REGS
+        float lc0 = lcOf(own);
+#else
+        float lc0 = lcw[max(own, 0)];
+#endif
+        if (own >= 0 && uThin > 0.0 && fine < 0.5) {
+            vec3 Pq = ro + rd * t;
+            int had = own;                      // the window whose coarse level cz is
+            for (int k = 0; k < 3; k++) {
+                int nxt = -1;
+                // (the next size up, not whatever window comes next: on a climb the follower's 8 m window was followed
+                // in the pass by a trail window of 128 m cells, the ray's next step was 48 m long, and it went clean
+                // across a trail 15 m wide and the flame over it: for a second the newest of the trail was not there)
+#if REGS
+                float hOg = hfOf(own);
+#repeat W NWIN
+                if (nxt < 0 && $W > own && t >= e0_$W && t < e1_$W && uHf$W > 1.5 * hOg && uHf$W < 2.5 * hOg) nxt = $W;
+#endrepeat
+                // (and smoke cells finer than uLodK of a pixel at this distance cannot be told from the coarser window's)
+                // (nested, so that the volume is looked at only when there is a coarser window to give way to: Direct3D
+                // works out both sides of an "and")
+                if (nxt >= 0) {
+                    if (hOg < uLodK * pix) { own = nxt; lc0 = lcOf(nxt); }
+                    else {
+                        if (uSoftGive > 0.5 && uBlocks > 0.5) { cz = coarseSoftWin(own, Pq); had = own; }
+                        else if (had != own) { cz = coarseWin(own, Pq); had = own; }
+                        if (cz * hOg < uThin) own = nxt;
+#else
+                for (int w = 0; w < NWIN; w++) if (nxt < 0 && w > own && hit[w] && t >= e0[w] && t < e1[w] && hf[w] > 1.5 * hf[own] && hf[w] < 2.5 * hf[own]) nxt = w;
+                // (and smoke cells finer than uLodK of a pixel at this distance cannot be told from the coarser window's)
+                // (nested, so that the volume is looked at only when there is a coarser window to give way to: Direct3D
+                // works out both sides of an "and")
+                if (nxt >= 0) {
+                    if (hf[own] < uLodK * pix) { own = nxt; lc0 = lcw[nxt]; }
+                    else {
+                        if (uSoftGive > 0.5 && uBlocks > 0.5) { cz = coarseSoftWin(own, Pq); had = own; }
+                        else if (had != own) { cz = coarseWin(own, Pq); had = own; }
+                        if (cz * hf[own] < uThin) own = nxt;
+#endif
+                    }
+                }
+            }
+        }
+        // (and no step is shorter than a pixel is wide at that distance, uPixK pixels: detail finer than the picture's
+        // own grain cannot be seen, from far off least of all)
+#if REGS
+        float ds = own >= 0 ? max(uStepK * hfOf(own), uPixK * pix) : uPlStep;
+#else
+        float ds = own >= 0 ? max(uStepK * hf[own], uPixK * pix) : uPlStep;
+#endif
+        // A ray has a budget of samples shaded in full: past it the steps are twice as long, past twice of it three
+        // times, and so on to four, and no more quarter steps are taken. A ray that has shaded a hundred samples and
+        // is still not spent is in smoke it sees through, a veil of strands as round the foot of a blast's column,
+        // where each strand set it to quarter steps: 400 to 700 samples a pixel over a tenth of the screen, 60 ms a
+        // frame (ksp/build/run_s41). What lies that deep in a veil is seen through everything in front of it.
+        bool spent = uBudget > 0.0 && nFull > uBudget;
+        // (p99, uGlowStep: but not through fire, as for uDeep below. A fire's light is made where it is hottest, in a
+        // quarter of a cell or less, the black body's light rising a thousandfold from 1,500 to 2,500 K; at steps of
+        // two to four times the usual, from each pixel's own offset, one pixel's samples may hit it and its
+        // neighbour's miss it. Taken for the cause of the sieve of bright specks over burning patches in a blast's
+        // first seconds (ksp/build/run_s179, dcc_high_glitter_407.jpg); it was not: session 181 drew the same sieve
+        // with no budget at all (ksp/build/run_s181, gb_specks.jpg), the same thing at the usual step: p102,
+        // uGlowSub. Kept: past its budget a ray still takes a fire at the usual step.)
+        if (uGlowStep > 0.5 && hotRun > 0.5) spent = false;
+        float dsBase = ds, longer = spent ? 1.0 + min(floor(nFull / uBudget), 3.0) : 1.0;
+        // To be tried (uDeep): the steps lengthen with the smoke already in front of the sample, twice as long behind
+        // uDeep optical depths of it, three times behind twice that, four behind three times. What a cloud's face
+        // sends back is made in its first optical depth or two, and is marched as before. Behind that only light
+        // scattered many times comes out, and of white smoke it goes on coming from five times as deep as the eye
+        // can see into it (the reduced extinction, TrP): a ray into steam or a launch's fog marched all of that at
+        // the face's step, a hundred samples and more a pixel, for light that has no detail left in it.
+        // Not through a flame, and not where the smoke itself glows: a fire inside its smoke is small, and seen
+        // through it; there the step is the usual one again for some samples (hotRun).
+        float deepL = 1.0;
+        if (deepK > 0.0 && !flame && hotRun < 0.5 && fine < 0.5) deepL = 1.0 + min(floor(-log(max(Tr, 1e-9)) / deepK), 3.0);
+        longer = max(longer, deepL);
+        // (p117, uThinStep: and in thin smoke, while a step holds under uThinStep optical depths by the coarse level
+        // about the point (cz: nothing dense within half a coarse cell), to at most uThinMost times the usual step.
+        // A ray from a camera standing in a crash's thin soot marched all of it at the usual step: half the pixels
+        // shaded over 30 samples in full, 29 to 31 ms a frame for the picture, ksp/build/run_s196 kso_high.)
+        float thinL = 1.0;
+        // (p118, uBlockMost: by the densest cell in the block the point lies in, which coarse$W looked at just now, and
+        // no further than that block's own end, past which the next block's densest is not known: nothing a long step
+        // passes over is denser than that, and none goes back. p117c's look half way along each long step, through the
+        // seven-way dispatch to the window, cost more than the samples it saved: run_s197, ktb_high. Without
+        // uBlockMost, by the block's mean, as p117 first did.)
+        if (uThinStep > 0.0 && own >= 0 && !flame && hotRun < 0.5 && fine < 0.5 && cz < 1e29) {
+            float tl = clamp(floor(uThinStep / max(cz * ds, 1e-7)), 1.0, max(uThinMost, 1.0));
+            if (tl > 1.5 && uBlockMost > 0.5 && uBlocks > 0.5) {
+                // (the block of the window drawn: the one looked at first, or one looked at since; a window given way to
+                // that was not looked at by blocks, one look)
+                float most = mostV;
+                if (gBlockOf == own) most = gBlockMost;
+                else if (mostW != own) { float czO = coarseWin(own, ro + rd * t); most = max(gBlockMost, czO); }
+                tl = clamp(floor(uThinStep / max(max(most, cz) * ds, 1e-7)), 1.0, tl);
+                // (a new stretch's first sample lies up to a whole step in, and stands for half a step beyond itself:
+                // so the step is no longer than two thirds of the way to the block's end there, and than the way else)
+                if (tl > 1.5) tl = clamp(floor(exitWin(own, ro + rd * t, rd) * (fresh ? 0.6667 : 1.0) / ds), 1.0, tl);
+            }
+            thinL = tl;
+        }
+        longer = max(longer, thinL);
+        if (own >= 0) ds *= longer;
+        if (fresh) { tDone = t; t += jit * ds; fresh = false; fine = 0.0; if (t >= tStop) break; }
+        // (uSameDeep: of the windows of this one's cells and frame that hold the point, the one it lies deepest inside;
+        // with uSameBand, where the next deepest is about as deep, that one too, the two blended below. Here, after the
+        // strides over empty air and the giving way of thin smoke, which go by smoke the two windows hold alike.)
+        int sameAlt = -1;
+        float sameW = 1.0;
+        if (uSameDeep > 0.5 && own >= 0) {
+            vec3 Pd = ro + rd * t;
+            float gap = 1e30;                   // how much deeper the point lies inside own than inside sameAlt, metres
+#if REGS
+#repeat W NWIN
+            if ($W != own && t >= e0_$W && t < e1_$W && uDeepOk$W > 0.5) {
+                float hOd = hfOf(own);
+                if (abs(uHf$W - hOd) < 0.01 * hOd && uFr$W == frOf(own)) {
+                    float g = deeperWin($W, own, Pd, 0.25 * hOd);
+                    if (g < 1e8) {
+                        if (g > 0.0) { sameAlt = own; own = $W; gap = g; }
+                        else if (-g < gap) { sameAlt = $W; gap = -g; }
+                    }
+                }
+            }
+#endrepeat
+            if (sameAlt >= 0) {
+                sameW = uSameBand > 0.0 ? 0.5 + 0.5 * clamp(gap / (uSameBand * hfOf(own)), 0.0, 1.0) : 1.0;
+#else
+            for (int w = 0; w < NWIN; w++) {
+                if (w != own && hit[w] && t >= e0[w] && t < e1[w] && abs(hf[w] - hf[own]) < 0.01 * hf[own] && fr[w] == fr[own] && dk[w] > 0.5) {
+                    float g = deeperWin(w, own, Pd, 0.25 * hf[own]);
+                    if (g < 1e8) {
+                        if (g > 0.0) { sameAlt = own; own = w; gap = g; }
+                        else if (-g < gap) { sameAlt = w; gap = -g; }
+                    }
+                }
+            }
+            if (sameAlt >= 0) {
+                sameW = uSameBand > 0.0 ? 0.5 + 0.5 * clamp(gap / (uSameBand * hf[own]), 0.0, 1.0) : 1.0;
+#endif
+                if (sameW > 0.999) sameAlt = -1;
+            }
+        }
+        vec4 lin = vec4(0.0);                       // one look at the volume here: for the three tests below and for the shading
+        if (own >= 0) lin = probeWin(own, ro + rd * t);
+        // (a long step that lands in what glows goes back to where its stretch began and on at the usual step; p99: the
+        // budget's long steps too)
+        if (own >= 0 && (deepL > 1.5 || (uGlowStep > 0.5 && longer > 1.5)) && glows(lin)) {
+            hotRun = 6.0;
+            t = min(tDone + 0.5 * dsBase, t);
+            continue;
+        }
+        // (p117: and a long step through thin smoke that lands where the smoke is no longer thin, back and on at the
+        // usual step for four samples)
+        if (own >= 0 && thinL > 1.5 && lin.r * dsBase > uThinStep) {
+            hotRun = max(hotRun, 4.0);
+            t = min(tDone + 0.5 * dsBase, t);
+            continue;
+        }
+        // Dense smoke is opaque within one whole step, and the light a cloud's face sends back is made in its first
+        // optical depth or two: taken in one step from wherever the pixel's offset put the sample, the face came out
+        // lighter or darker pixel by pixel (grain, and with an even offset pattern a weave). So where a whole step
+        // would be more than uFineK optical depths, the ray goes back to where its last sample's stretch ended and
+        // goes on in quarter steps, eight at a time; a ray in dense smoke is spent within a few of them.
+        // (p102c, uGlowFine: and so where the smoke is warm enough that a fire may lie within the step, glowsNear. A
+        // fire's light is made where it is hottest, within a fraction of a cell: its heat is blended from cell to
+        // cell, and its black body's light rises a thousandfold from 1,500 K to 2,500 K. Taken at one point a step
+        // from each pixel's own offset it was hit in one pixel and missed in the next, a sieve of bright pixels over
+        // burning patches (ksp/build/run_s183, ge_specks.jpg). Steps a third and a sixth as long draw the same
+        // smooth fire (ksp/build/run_s185, ref_diff.py), the picture the march should come to, at two to four times
+        // the cost all over. Its light alone marched at four points a step (p102b, uGlowSub) was smooth and cheap,
+        // but each point was read with one look, not with the smooth reading and the lumps a sample has, and fires
+        // came out a quarter too bright and rounder. Here only such smoke is marched in quarter steps, each shaded
+        // in full, from the ray's own offset within the first, not all from one depth where a stretch began.)
+        bool denseIn = uFineK > 0.0 && lin.r * ds > uFineK;
+        if (own >= 0 && fine < 0.5 && longer < 1.5 && (denseIn || (uGlowFine > 0.5 && glowsNear(lin)))) {
+            fine = 8.0;
+            keep = own;
+            t = min(tDone + (denseIn ? 0.125 : 0.25 * jit) * ds, t);
+            continue;
+        }
+        // (a quarter step, but none shorter than a pixel is wide: finer than that is finer than the picture)
+        if (fine > 0.5) { ds = max(0.25 * ds, min(ds, uPixK * pix)); fine -= 1.0; nFine += 1.0; }
+        vec3 P = ro + rd * t;
+        if (flame) {
+            for (int pi = 0; pi < uNumPl; pi++) {           // luminous core: two sub-steps of emission and absorption
+                for (int sub = 0; sub < 2; sub++) {
+                    vec2 kt = plumeAt(pi, ro + rd * (t + (float(sub) - 0.5) * 0.5 * ds));
+                    if (kt.x > 1e-5) {
+                        float ep = exp(-kt.x * 0.5 * ds);
+                        L += TrP * blackbody(kt.y) * (1.0 - ep);
+                        Tr *= ep; TrP *= ep; TrS *= ep;
+                    }
+                }
+            }
+        }
+        if (own >= 0) {
+            // What this sample stands for: the ray from where the last one left off to half a step beyond it, and no
+            // further than the window's end or the scene's surface. (Every sample used to stand for a whole step: the
+            // last one before the ground counted smoke that lay under it, or the one before skipped what lay above.)
+#if REGS
+            float e1o = e1_0;
+#repeat W 1..NWIN
+            if (own == $W) e1o = e1_$W;
+#endrepeat
+            float dsE = max(min(t + 0.5 * ds, e1o) - tDone, 0.0);
+#else
+            float dsE = max(min(t + 0.5 * ds, e1[own]) - tDone, 0.0);
+#endif
+            float a0 = tDone - t;               // (p102b: where that stretch begins, from the sample)
+            tDone += dsE;
+            // Near a face where this window ends inside a coarser one, blend into the coarser one: its lighting knows the
+            // smoke on both sides of the face, this window's does not, and the change of cell size is hidden as well.
+            float wf = edgeWin(own, P);
+            int own2 = -1;
+            float lc2 = lc0;
+            // (uSameBand: where another window of these cells is about as deep, the two blended)
+            if (sameAlt >= 0 && sameW < wf) { wf = sameW; own2 = sameAlt; }
+            else if (wf < 0.999) {
+#if REGS
+#repeat W NWIN
+                if (own2 < 0 && $W > own && t >= e0_$W && t < e1_$W) own2 = $W;
+#endrepeat
+                if (own2 >= 0) lc2 = lcOf(own2);
+#else
+                for (int w = own + 1; w < NWIN; w++) if (own2 < 0 && hit[w] && t >= e0[w] && t < e1[w]) own2 = w;
+                if (own2 >= 0) lc2 = lcw[own2];
+#endif
+            }
+            float lit0 = Tr + TrP;
+            float lk = linK > 0.0 && longer > 1.5 ? 1e9 : linK;        // (behind the face: one look everywhere)
+            // (p124, Tune.ClearFade: near a face of the window that no other window holds beyond, its smoke fades into the clear
+            // air there. Until then it was drawn in full right up to that face, and the box showed: a cloud cut flat where it
+            // climbed out of the top of its outermost window, cut straight where it spread out of a side.)
+            float cf = 1.0;
+            if (own2 < 0) cf = clearWin(own, P);
+            // (p170: where the handover has given all of it to the coarser window, or faded it all into the clear air, this
+            // window's own shading is not worked out only to be mixed in at nothing: with the ragged seams the handover can
+            // start several cells in, and session 304's sea blast shaded 10 to 25% more samples in full for it)
+            bool ownNone = own2 < 0 ? cf <= 0.001 : wf <= 0.001;
+            nSh += ownNone ? (own2 < 0 ? 0.0 : 1.0) : (own2 < 0 ? 1.0 : 2.0);
+            // (Round 9i: two call sites of shadeWin, not five; each is inlined whole, and round 9h's fifth grew the
+            // program by a quarter. The first is this window, or the coarser one alone where this one is given nothing;
+            // the second the coarser one where the two are mixed. A lone window is mixed in by cf below 0.999 only.)
+            if (!(own2 < 0 && ownNone)) {
+                vec4 lin2 = lin;
+                if (own2 >= 0) lin2 = probeWin(own2, P);
+                bool alone2 = own2 >= 0 && ownNone;
+                int wA = alone2 ? own2 : own;
+                vec3 La = L;
+                float Ta = Tr, Sa = TrS, Pa = TrP;
+                shadeWin(wA, P, rd, cosT, ph, dsE, a0, alone2 ? lin2 : lin, lk, alone2 ? lc2 : lc0, La, Ta, Sa, Pa);
+                float mA = own2 < 0 && cf < 0.999 ? cf : 1.0;
+                if (own2 >= 0 && !ownNone) {
+                    vec3 Lb = L;
+                    float Tb = Tr, Sb = TrS, Pb = TrP;
+                    shadeWin(own2, P, rd, cosT, ph, dsE, a0, lin2, lk, lc2, Lb, Tb, Sb, Pb);
+                    L = mix(Lb, La, wf); Tr = mix(Tb, Ta, wf); TrS = mix(Sb, Sa, wf); TrP = mix(Pb, Pa, wf);
+                }
+                else if (mA < 1.0) { L = mix(L, La, mA); Tr = mix(Tr, Ta, mA); TrS = mix(TrS, Sa, mA); TrP = mix(TrP, Pa, mA); }
+                else { L = La; Tr = Ta; TrS = Sa; TrP = Pa; }
+            }
+            if (glows(lin)) hotRun = 6.0; else hotRun = max(hotRun - 1.0, 0.0);
+            if (Tr + TrP != lit0) nFull += ownNone || own2 < 0 ? 1.0 : 2.0;        // a sample that held smoke, and was shaded in full
+        }
+        if (uFarOut > 0.5 && TrP < fP) {
+            float dO = fP - TrP;
+            if (fW <= 0.0) fT0 = t;
+            float dt = t - fT0;
+            fW += dO; fM += dO * dt; fM2 += dO * dt * dt; fP = TrP;
+        }
+        t += ds;
+    }
+#if GLOWIX
+    for (int q = 0; q < 2; q++) if (gT0 < 1e29) { L += TrP * glowHit(gI0, ro, rd, tStop).rgb; gT0 = gT1; gI0 = gI1; gT1 = 1e30; }
+#else
+    if (gT0 < 1e29) L += TrP * gL0;
+    if (gT1 < 1e29) L += TrP * gL1;
+#endif
+    // (p128: what is left of the far pass's picture lies beyond all this pass drew; with uFarDepth 0, all of it, as before)
+    // (p143: and what is left of the trails' with it, the nearer of the two first)
+#if LEAN
+    if (farIn || trIn) {
+        vec4 farC = texelFetch(uBehind, px, 0), trC = texelFetch(uBehind, px + ivec2(uTrailX, 0), 0);
+        float farR = farIn ? texelFetch(uBehindAt, px, 0).r : 1e30;
+        if (trIn && (!farIn || trM <= farR)) farLay(trC, 1.0, trDone, L, Tr, TrS, TrP);
+        if (farIn) farLay(farC, 1.0, farDone, L, Tr, TrS, TrP);
+        if (trIn) farLay(trC, 1.0, trDone, L, Tr, TrS, TrP);
+    }
+#else
+    if (trIn && (!farIn || trM <= farAt.r)) farLay(trC, 1.0, trDone, L, Tr, TrS, TrP);
+    if (farIn) farLay(farC, 1.0, farDone, L, Tr, TrS, TrP);
+    if (trIn) farLay(trC, 1.0, trDone, L, Tr, TrS, TrP);
+#endif
+    float through = TrP * sceneShade, front = TrP;
+    if (uHasBehind > 0.5 && !farIn) {
+        vec4 far = texelFetch(uBehind, px, 0);
+        L += TrP * far.rgb;
+        through *= far.a;
+        front *= far.a;
+    }
+    // (p169e, since session 298) The white foam a blast at sea leaves on the water. The shock reaches the sea's surface over
+    // the charge at once and whitens it, wider than the column will be: in the Navy's film of USS Jackson's shock trial a
+    // disc of white sea some two of the column's widths across, the brightest thing in the picture, still there under the
+    // column at its fullest. Laid in the air as a layer of drops (uSpall, react.comp) it was a cell thick, lit where it is
+    // a cell's depth into itself, and drawn a dull beige, gone with its drops by the time the column stood (session 297).
+    // Here it is the sea's face, lit by the sun under the smoke's shadow there and by the sky, under all the smoke in front
+    // of it, in the pass that lays the picture over the scene (not the far one of two). The sea's own plane, not the depth:
+    // where the host's scene lies short of it, something stands in front of the sea there.
+    if (uFoamAt.w > 0.0 && uShadeMode < 1.5) {
+        float dn = dot(rd, uFoamUp.xyz);
+        float ts = dn < -1e-3 ? dot(uFoamAt.xyz - ro, uFoamUp.xyz) / dn : -1.0;
+        if (ts > 0.0 && ts < tStop + 2.0 + 0.01 * ts) {
+            vec3 Sf = ro + rd * ts, d = Sf - uFoamAt.xyz;
+            float across = length(d - dot(d, uFoamUp.xyz) * uFoamUp.xyz);
+            if (across < uFoamAt.w) {
+                // (in patches, its edge ragged: the lump noise on the sea's plane, two sizes)
+                vec3 q = Sf / max(uFoamPatch.x, 1.0) + vec3(uFoamPatch.y, 0.0, 0.37 * uFoamPatch.y);
+                float n1 = textureLod(uNoise, q, 0.0).r, n2 = textureLod(uNoise, 2.7 * q + vec3(0.31, 0.57, 0.11), 0.0).r;
+                float edge = 1.0 - smoothstep(0.55, 1.0, across / uFoamAt.w + 0.25 * (n1 - 0.5));
+                float f = uFoamUp.w * edge * mix(uFoamPatch.z, 1.0, smoothstep(0.3, 0.75, 0.65 * n1 + 0.35 * n2));
+                if (f > 0.0) {
+                    float tauF = 0.0;            // (the smoke's shadow on it: the deepest window's, as the scene's)
+#repeat W NWIN
+                    if ($W < uNumWin) tauF = max(tauF, sunDepth$W(Sf));
+#endrepeat
+                    vec3 Lf = uFoamLit.w / PI * (uSunE * max(dot(uFoamUp.xyz, uSunDir), 0.0) * exp(-tauF) + uFoamLit.xyz);
+                    L += front * f * Lf;
+                    through *= 1.0 - f;
+                }
+            }
+        }
+    }
+    imageStore(oImg, px, vec4(L, through));
+    if (uFarOut > 0.5) {
+        float fMean = fW > 1e-5 ? fM / fW : 0.0;
+        float fSd = fW > 1e-5 ? sqrt(max(fM2 / fW - fMean * fMean, 0.0)) : 0.0;
+        imageStore(oAux, px, vec4(fW > 1e-5 ? fT0 + fMean : 1e30, fSd, fW, 1.0));
+    }
+    else imageStore(oAux, px, vec4(eyeOut, nIt, nSh, nFull));
+}

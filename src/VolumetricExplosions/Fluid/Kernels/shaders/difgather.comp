@@ -1,0 +1,28 @@
+// Light exchanged between smoke surfaces through clear air (radiosity gather by cone tracing).
+// For each smoke cell, five cones around the outward surface normal are marched through the mip chain:
+//   - the part of each cone that reaches clear sky gives the sky-visibility V (alpha);
+//   - the part stopped by other smoke collects that smoke's surface exitance (rgb), read from a mip-mapped
+//     volume of the previous solve's surface exitance.
+// The diffusion boundary then receives  V * (sky + ground)  +  gathered light  as incoming irradiance, so a billow
+// facing a sunlit billow is lit by it, and a closed crevice loses nothing. Iterated (once per frame in real time)
+// this converges to the full inter-reflection between billows.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "scene.glsl"
+uniform float uGeff;
+#include "cone.glsl"
+uniform ivec3 uDN;
+uniform float uOpen;
+layout(rgba16f, binding = 0) uniform writeonly image3D oGA;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec3 P = (vec3(c) + 0.5) * uDH;
+    float lod = log2(float(uDR)) + 1.0;
+    vec3 e = vec3(1.5 * uDH, 0.0, 0.0);
+    vec3 g = vec3(textureLod(uO, (P + e.xyy) / uBox, lod).r - textureLod(uO, (P - e.xyy) / uBox, lod).r,
+                  textureLod(uO, (P + e.yxy) / uBox, lod).r - textureLod(uO, (P - e.yxy) / uBox, lod).r,
+                  textureLod(uO, (P + e.yyx) / uBox, lod).r - textureLod(uO, (P - e.yyx) / uBox, lod).r);
+    float gl = length(g);
+    if (gl < 1e-9 || uOpen < 0.5) { imageStore(oGA, c, vec4(0.0, 0.0, 0.0, 1.0)); return; }
+    imageStore(oGA, c, hemiGather(P, -g / gl, 1.5, 0.0));
+}

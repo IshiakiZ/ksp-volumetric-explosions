@@ -26,8 +26,10 @@ namespace VolumetricArmory
 
         // a fire on a part (BD Armory's FireFX, its own type not public): when it began, how big it burns, when it began to go out
         public static Func<object, float> FireStart, FireScale, FireDying;
-        // a leak (FuelLeakFX, not public): when it began, how long it lasts, when it stopped
-        public static Func<object, float> LeakStart, LeakLife, LeakDying;
+        // a leak (FuelLeakFX, not public): when it began, how long it lasts, when it stopped; (p153) its drainRate (BD Armory's hole's
+        // size, calibre^2 / 200, times BD_TANK_LEAK_RATE: so many units a second from a full 400 unit tank, a bigger one's 400 over
+        // its size, a part as empty as 40 units a tenth of it)
+        public static Func<object, float> LeakStart, LeakLife, LeakDying, LeakRate;
         // a hit (BulletHitFX): when, and of what calibre
         public static Func<object, float> HitStart, HitCaliber;
         // an unguided rocket (PooledRocket): when it was fired, how long it thrusts, its calibre, how it moves (with the frame's own motion)
@@ -42,10 +44,16 @@ namespace VolumetricArmory
         // a missile (MissileLauncher): how far it is through its flight (Idle, Drop, Boost, Cruise, PostThrust), its throttle, its thrusts, what it is
         public static Func<object, int> MissileState, MissileClass;
         public static Func<object, float> MissileThrottle, MissileBoost, MissileCruise, MissileNow;
-        public static Func<object, string> MissileBoostNozzles;
+        // (p139) its homing as its part file says it ("Cruise" for the RBS-15s and the AGM-86B: thrown off by boosters or dropped, then
+        // flown on a small turbojet)
+        public static Func<object, string> MissileBoostNozzles, MissileHoming;
         public static int Torpedo = -1;
         // a gun (ModuleWeapon): when it last fired, its calibre
         public static Func<object, float> GunFired, GunCaliber;
+        // (p149) how fast it fires (rounds a minute), its shell's mass (kg) and speed at the muzzle (m/s), and its barrels' ends (its
+        // fireTransforms: the bullets go along each one's forward)
+        public static Func<object, float> GunRpm, GunShellMass, GunShellSpeed;
+        public static Func<object, Transform[]> GunBarrels;
         // a flare (CMFlare): when it was dropped, how long it burns, how it moves; a smoke screen's canister (CMSmoke): how it moves
         // (not its "alive": BD Armory sets that false as a flare burns out and never true again, so a flare from its pool used a second
         // time is not alive from the first)
@@ -125,6 +133,7 @@ namespace VolumetricArmory
                 LeakStart = Getter.Of<float>(LeakFX, "startTime");
                 LeakLife = Getter.Of<float>(LeakFX, "lifeTime");
                 LeakDying = Getter.Of<float>(LeakFX, "disableTime");
+                LeakRate = Getter.Of<float>(LeakFX, "drainRate");
                 HitStart = Getter.Of<float>(HitFX, "startTime");
                 HitCaliber = Getter.Of<float>(HitFX, "caliber");
                 RocketStart = Getter.Of<float>(Rocket, "startTime");
@@ -138,8 +147,13 @@ namespace VolumetricArmory
                 MissileCruise = Getter.Of<float>(Missile, "cruiseThrust");
                 MissileNow = Getter.Of<float>(Missile, "currentThrust");
                 MissileBoostNozzles = Getter.Of<string>(Missile, "boostExhaustTransformName");
+                MissileHoming = Getter.Of<string>(Missile, "homingType");
                 GunFired = Getter.Of<float>(Weapon, "timeFired");
                 GunCaliber = Getter.Of<float>(Weapon, "caliber");
+                GunRpm = Getter.Of<float>(Weapon, "roundsPerMinute");
+                GunShellMass = Getter.Of<float>(Weapon, "bulletMass");
+                GunShellSpeed = Getter.Of<float>(Weapon, "bulletVelocity");
+                GunBarrels = Getter.Of<Transform[]>(Weapon, "fireTransforms");
                 FlareStart = Getter.Of<float>(Flare, "startTime");
                 FlareLife = Getter.Of<float>(Flare, "lifeTime");
                 FlareGoing = Getter.Of<Vector3>(Flare, "velocity");

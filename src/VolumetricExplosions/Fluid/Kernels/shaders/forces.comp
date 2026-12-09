@@ -1,0 +1,309 @@
+// Body forces on the staggered velocity: buoyancy from true density, emitter momentum, solid faces.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "grid.glsl"
+#include "emit.glsl"
+#include "round.glsl"
+// (p172g: the spray's lobe, for the carry below)
+#include "spray.glsl"
+uniform sampler3D uDyn, uBeta;
+uniform float uGrav;
+uniform float uInlet;       // 1 = air entering through an open side pays the inlet loss (0 = it comes in for nothing)
+uniform vec3 uWindAmb;      // the steady wind outside the window, m/s (that much inflow is the outside air's own motion)
+// How many of this window's cells beyond a face the coarser window's wind is read for the rule below (12). Not at the
+// face itself: the coarser window's cells inside this window are this window's own wind, handed up every frame, and its
+// pressure solve ties the cells just beyond the face to them. Read there, "what the outer window sends in" was this
+// window's own inflow of a frame ago: any downward wisp at the top face was imposed as inflow, could not be taken back,
+// and grew (a gap in every trail under the standing window's top; with no rule at all, 44 thousand m3/s of air
+// pouring down through that face where one tall window has 6, and a flat collar of smoke round the column there).
+// Twelve cells out the coarser window's wind is its own: a rocket's downwash from above still comes in, and air the
+// fine window merely sucks at does not. proto/test_chase.py prints the column and the air crossing each level.
+uniform float uOutFar;
+// (p172g, Tune.SeaCarry) A blast at sea's falling spray carries its air down with it (below): x how fast the air goes as its
+// drops do where its load is whole, 1/s (0 = not at all, as until then); y e^-t/tau of the drops' time and z how fast they
+// fall, m/s (held back by the air, g tau (1 - e^-t/tau); or not, 1 and g t: Window.SetSpray); w the load at which it is
+// whole, g/kg (the most a cell of the blast's own window holds).
+uniform vec4 uSprayCarry;
+// (p173, Tune.SeaParts) A blast at sea's drops flown as parcels (sprayparts.comp), laid in the window's air cells
+// (spraysmooth.comp): the first volume's z their pull on the air, kg/s (their water over their time to come to its speed and
+// the step, m / (tau + dt)), the second's xyz their push, N (that times their velocity after gravity's pull this step). The
+// air takes the drag the drops take back, worked out implicitly with the parcels' own: (v + dt S / M) / (1 + dt K / M), M
+// the air's mass in a cell (uSprayPush.y its inverse; x 1: there are some), which is what the air and its drops come to
+// together when each drop goes as (v + dt g + (dt / tau) u') / (1 + dt / tau): what the one loses the other gains. Where
+// the water is heavier than its air the two go as one: the column carries its air up, the falling water drags it down, and
+// what comes down on the sea runs out along it.
+uniform sampler3D uSprayD0, uSprayD1;
+uniform vec4 uSprayPush;
+// Friction of the eddies the grid cannot hold, on the wind itself (Smagorinsky): nu = uVisc * h * u', with u' = C h |S| from
+// sgs.comp. Without it nothing but the advection's own smoothing slowed a vortex: the stem a blast leaves draws air in
+// along the ground, whatever spin that air has is wound up on the centre line as it converges, and the wind there grew
+// from 45 m/s at 20 s to 150 to 300 m/s at 40 s, fire or no fire, and tore the cloud apart. A real fire whirl is held
+// to tens of metres a second by exactly this friction.
+uniform sampler3D uSgsV;
+uniform float uVisc;        // 0 = none; 0.1 is the usual Smagorinsky figure with sgs.comp's C of 0.3
+uniform float uViscMix;     // and the friction of the eddies that are missing altogether (sgs.comp's g): nu = uViscMix * h * that speed
+uniform float uImpose;      // 1 = where the outer window's wind (read uOutFar cells out) blows in, the face takes it; 0 = the loss only
+// The pressure outside a window that lies in another is the outer window's, not nothing. Each window's own solve
+// has nothing on its open faces (mg.glsl), which is right against still air and wrong against air the outer window
+// has set moving: drawn to a face at speed u it is there at half rho u2 under the still air's pressure, and taken
+// in as if at the still air's it is handed back faster. Round a rocket 600 m up the air went in at the 4 m window's
+// sides, up through its lid, out over it and down outside in a ring that sped itself up to 290 m/s, a push of 200
+// to 400 MN where the engines' is 2.4, and the downdraught under it blew the pad's cloud away, the harder the
+// more steps a second (ksp/build/run_s141, run_s142; ksp/downwash.py). So the slope of the outer window's pressure
+// is put on this window's wind here as the force it is (uOutPres: how much of it, 1 = all), and this window's own
+// solve finds what is left over: the two add up to a pressure that meets the outer window's at the faces.
+uniform float uOutPres;
+uniform sampler3D uOutBeta;      // (uOutP, the outer window's pressure, is grid.glsl's since p172e)
+layout(rgba16f, binding = 0) uniform writeonly image3D oVel;
+uniform float uImposeSide, uImposeUp, uImposeSoft;       // uImpose, for the side faces and for the top and bottom apart
+// (p160b, Tune.NukeTopStill) 1 = the air over the top face is taken as still: nothing comes in there as the coarser
+// window's, and what the window draws in through its top pays the inlet's loss from still air. (Against the coarser
+// window's downward wind, a window could draw air in through its top as fast as that came down for nothing, and the
+// coarser window's downward wind over a nuclear cloud's stem window was that window's own drawing, taken over and
+// handed back: session 256, hr2 at 90 s.)
+uniform float uTopStill;
+// The eddies' mixing of the wind, by mass (uMassMix 1). mix.comp swaps volume between neighbouring cells, and a
+// cell of thin hot gas that swaps a tenth of itself for cold air is a fifth heavier after. Its wind was left as it
+// was and smoothed on its own, weighed by room: so the hot gas grows heavier at the speed it had. (The measurement
+// this was written on was a misreading, the splash under a jet counted with the jet; flown, it changes nothing
+// measured, and Tune.WindMixByMass is 0: ksp/build/run_s149.) With it what is swapped
+// takes its momentum with it: of the share mix.comp swaps (uMixHeat, its uMix) the wind comes out as the momentum
+// of what the cell then holds over its mass, and whatever more friction the eddies have than they have mixing is
+// a stress between the two cells, the same push off the one as on to the other.
+uniform float uMassMix, uMixHeat;
+// The swirl the grid smears, put back (vort.comp, MODE 1: the force at each cell's middle, m/s2; uConfOn 0 = none).
+uniform sampler3D uConf;
+uniform float uConfOn;
+vec3 faceRho(ivec3 q) {
+    float rc = max(texelFetch(uDyn, q, 0).x, 0.02);
+    vec3 rl = vec3(texelFetch(uDyn, max(q - ivec3(1, 0, 0), ivec3(0)), 0).x, texelFetch(uDyn, max(q - ivec3(0, 1, 0), ivec3(0)), 0).x,
+                   texelFetch(uDyn, max(q - ivec3(0, 0, 1), ivec3(0)), 0).x);
+    return 0.5 * (rc + max(rl, vec3(0.02)));
+}
+vec3 mixByMass(ivec3 c, vec3 v, vec4 sg) {
+    ivec3 top = uN - 1;
+    float K = (uVisc * sg.r + uViscMix * sg.g) * uDt / uH, H = uMixHeat * sg.g * uDt / uH;
+    vec3 rf = faceRho(c);
+    vec3 num = vec3(0.0), den = vec3(0.0), more = vec3(0.0), wmore = vec3(0.0);
+    float hs = 0.0;
+    for (int i = 0; i < 6; i++) {
+        ivec3 n = c + ivec3(i == 0 ? 1 : i == 1 ? -1 : 0, i == 2 ? 1 : i == 3 ? -1 : 0, i == 4 ? 1 : i == 5 ? -1 : 0);
+        if (any(lessThan(n, ivec3(0))) || any(greaterThan(n, top))) continue;
+        vec4 sn = texelFetch(uSgsV, n, 0);
+        float kn = min(0.5 * (K + (uVisc * sn.r + uViscMix * sn.g) * uDt / uH), 0.15);
+        float hn = min(0.5 * (H + uMixHeat * sn.g * uDt / uH), 1.0 / 7.0);          // mix.comp's share, pair by pair
+        vec3 rn = faceRho(n), vn = texelFetch(uVel, n, 0).xyz;
+        hs += hn; num += hn * rn * vn; den += hn * rn;
+        vec3 e = max(kn - hn, 0.0) * min(rf, rn) / rf;
+        more += e * (vn - v); wmore += e;
+    }
+    vec3 own = rf * (1.0 - hs), tot = own + den;
+    // (the stress never takes more of the cell's own wind than the swap has left of it)
+    return (own * v + num) / tot + min(vec3(1.0), (own / tot) / max(wmore, vec3(1e-6))) * more;
+}
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uN))) return;
+    vec3 v = texelFetch(uVel, c, 0).xyz;
+    // (p161, uFar) the far face this cell keeps (grid.glsl's farAxis), in w: it is pushed by its own air's weight if it
+    // is the top, and the rules for an open face below are its own; the last cell's low face is then a face inside like
+    // any other. (The sources' pushes, the eddies' friction and the outer window's pressure are left off it: the windows
+    // are set round their sources, and the other two are small at a face or off.)
+    int fa = farAxis(c);
+    float wf = 0.0;
+    if (fa >= 0) wf = texelFetch(uVel, c, 0).w;
+    if (uVisc > 0.0 || uViscMix > 0.0) {
+        vec4 sg = texelFetch(uSgsV, c, 0);
+        if (uMassMix > 0.5) v = mixByMass(c, v, sg);
+        else {
+        float k = min((uVisc * sg.r + uViscMix * sg.g) * uDt / uH, 0.15);          // nu dt / h2
+        ivec3 top = uN - 1;
+        vec3 sum = texelFetch(uVel, clamp(c + ivec3(1, 0, 0), ivec3(0), top), 0).xyz + texelFetch(uVel, clamp(c - ivec3(1, 0, 0), ivec3(0), top), 0).xyz
+                 + texelFetch(uVel, clamp(c + ivec3(0, 1, 0), ivec3(0), top), 0).xyz + texelFetch(uVel, clamp(c - ivec3(0, 1, 0), ivec3(0), top), 0).xyz
+                 + texelFetch(uVel, clamp(c + ivec3(0, 0, 1), ivec3(0), top), 0).xyz + texelFetch(uVel, clamp(c - ivec3(0, 0, 1), ivec3(0), top), 0).xyz;
+        v += k * (sum - 6.0 * v);
+        }
+    }
+    float rho = 0.5 * (texelFetch(uDyn, c, 0).x + texelFetch(uDyn, max(c - ivec3(0, 1, 0), ivec3(0)), 0).x);
+    v.y -= uDt * uGrav * (1.0 - uRhoAmb / rho);
+    if (fa == 1) wf -= uDt * uGrav * (1.0 - uRhoAmb / max(texelFetch(uDyn, c, 0).x, 0.02));
+    // (p172g, Tune.SeaCarry) A blast at sea's falling spray carries its air down with it. Its coarse drops are set where they
+    // are (spray.glsl), and fall through the air at g tau once past their top; but the air they fall through went down only
+    // where the column's fountain drove it (Window.LayFountain, a cone some 30 to 55 m round under a 4,500 kg blast), where
+    // the spray had spread 140 m out: session 311's air there sank at -0.4 to -1.1 m/s as its drops fell at some 20, and
+    // the mist the spray leaves (react.comp) stood on in it as a see-through drum, straight-sided and flat-topped, to the
+    // end. Water as heavy as the air it falls through drags it along: wherever the spray is falling faster than its air,
+    // its air is let down towards the drops' speed (never held back by it, nor pushed up), the faster the more water there
+    // is (uSprayCarry.x where the load is whole), in every window the spray reaches, as it is set there. What comes down
+    // on the sea runs out along it as the base surge, and the mist goes with its air.
+    if (uSprayCarry.x > 0.0 && uSprayAt.w > 0.0) {
+        float sT = uSprayAt.w, sJ, sCol, sL;
+        vec3 sP = (vec3(c) + vec3(0.5, 0.0, 0.5)) * uH;          // (this cell's low face across up, where its v.y lies)
+        vec3 sx = sP - uSprayAt.xyz + 0.5 * uSprayUp.w * sT * sT * uSprayUp.xyz;
+        float sIn = sprayIn(sx, sT, sJ, sCol, sL);
+        if (sIn > 0.0) {
+            float sShape, sRaw = sprayRaw(sx, sT, sIn, sJ, sCol, sL, sShape);
+            // (a drop at x was thrown at x / f, f the spray's time held back, and goes at that times e^-t/tau less its fall)
+            float sWd = dot(sx, uSprayUp.xyz) / sT * uSprayCarry.y - uSprayCarry.z;
+            float sWa = dot(v, uSprayUp.xyz);
+            if (sWd < sWa) {
+                float sK = uSprayCarry.x * min(sRaw / max(uSprayCarry.w, 1e-3), 1.0) * sShape;
+                v += (sWd - sWa) * (1.0 - exp(-sK * uDt)) * uSprayUp.xyz;
+            }
+        }
+    }
+    if (uSprayPush.x > 0.5) {
+        vec4 k0 = texelFetch(uSprayD0, c, 0), m0 = texelFetch(uSprayD1, c, 0);
+        for (int a = 0; a < 3; a++) {
+            ivec3 n = c; n[a] -= 1;
+            vec4 k1 = k0, m1 = m0;
+            if (n[a] >= 0) { k1 = texelFetch(uSprayD0, n, 0); m1 = texelFetch(uSprayD1, n, 0); }
+            float K = 0.5 * max(k0.z + k1.z, 0.0) * uSprayPush.y, Sp = 0.5 * (m0[a] + m1[a]) * uSprayPush.y;
+            v[a] = (v[a] + uDt * Sp) / (1.0 + uDt * K);
+        }
+    }
+    if (uConfOn > 0.5) {
+        vec3 fc = texelFetch(uConf, c, 0).xyz;
+        for (int a = 0; a < 3; a++) {
+            ivec3 n = c; n[a] -= 1;
+            v[a] += uDt * (n[a] >= 0 ? 0.5 * (fc[a] + texelFetch(uConf, n, 0).xyz[a]) : fc[a]);
+        }
+    }
+    if (uOut == 1 && uOutPres > 0.0) {
+        float bc = texelFetch(uBeta, c, 0).r;
+        vec3 oinv = 1.0 / vec3(uOutN);
+        for (int a = 0; a < 3; a++) {
+            ivec3 n = c; n[a] -= 1;
+            float bn = bc;
+            if (n[a] >= 0) bn = texelFetch(uBeta, n, 0).r;
+            if (bc > 0.0 && bn > 0.0) {
+                vec3 po = uOutOff + (vec3(c) + 0.5 - OFF[a]) * uOutScale;       // this face, in the outer window's cells
+                vec3 hi = po + OFF[a], lo = po - OFF[a];                         // half an outer cell each way along a
+                // (not across the outer window's ground or its solids: what they hold for a pressure is nothing)
+                float bh = texelFetch(uOutBeta, clamp(ivec3(floor(hi)), ivec3(0), uOutN - 1), 0).r;
+                float bl = texelFetch(uOutBeta, clamp(ivec3(floor(lo)), ivec3(0), uOutN - 1), 0).r;
+                if (bh > 0.0 && bl > 0.0) {
+                    float slope = (texture(uOutP, hi * oinv).r - texture(uOutP, lo * oinv).r) * uOutScale / uH;
+                    v[a] -= uOutPres * uDt * (2.0 * bc * bn / (bc + bn)) * slope;
+                }
+            }
+        }
+    }
+    for (int a = 0; a < 3; a++) {
+        vec3 P = (vec3(c) + 0.5 - OFF[a]) * uH;
+        float grown = 1.0;      // the mass this face's gas has grown to in this step, by the made sources so far
+        for (int i = 0; i < uNumEm; i++) {
+            vec3 ev; float w = emWeight(i, P, ev);
+            // (a speed below -9e5 marks a source that changes what the gas carries and leaves its wind alone)
+            // (A source with a rate under 0 makes its gas, react.comp: -uEmPar.z w cubic metres of it a second to
+            // the cubic metre on the wind's own cells, moving at the jet's speed. The wind there is the momentum of
+            // the two over their mass: so the push given is the made gas's own, the engine's, whatever passes through.)
+            if (w > 0.0 && uEmPar[i].z < 0.0 && uEmPar[i].x > -9e5) {
+                float e = -uEmPar[i].z * uDt * w;            // (S dt, as in react.comp, and not compounded)
+                float th = uRhoAmb * uTAmb / (uTAmb + uEmA[i].x) / faceRho(c)[a];
+                // (against the mass the gas here has grown to by the made sources before this one, as in react.comp)
+                v[a] = mix(v[a], ev[a] + uEmNz[i].x * emNoise(i, P)[a], th * e / (grown + th * e));
+                grown += th * e;
+            }
+            else if (w > 0.0 && uEmPar[i].x > -9e5) v[a] = mix(v[a], ev[a] + uEmNz[i].x * emNoise(i, P)[a], 1.0 - exp(-uEmPar[i].z * uDt * w));
+            // (And one below -1.5e6 a source that stirs the air and does not hold it: the wind takes the change in the
+            // stirring since the step before, and keeps whatever else it had. A ball that sets the wind inside itself
+            // is a ball no wind goes through. The dust bursts of a wreck's pieces landing were such balls, three cells
+            // in radius at the least: 50 m at the lowest level, two of them at the middle of a pad blast and to one
+            // side of it while the fireball was growing, and all it drove out left by the other side, 139 m/s along
+            // the ground: the "random offshoot of smoke" of the owner's film of 2026-11-25. ksp/build/run_s82.)
+            else if (w > 0.0 && uEmPar[i].x < -1.5e6) v[a] += w * uEmNz[i].x * (emNoise(i, P)[a] - emNoiseAt(i, P, uTime - uDt)[a]);
+        }
+        ivec3 n = c; n[a] -= 1;
+        bool solid = texelFetch(uBeta, c, 0).r <= 0.0 || (n[a] >= 0 && texelFetch(uBeta, n, 0).r <= 0.0);
+        if (solid) v[a] = 0.0;
+    }
+    if (fa >= 0 && texelFetch(uBeta, c, 0).r <= 0.0) wf = 0.0;
+    if (c.y == 0 && uGround == 1) v.y = 0.0;
+    // Air that comes IN through an open side was at rest outside and has to be set moving: by Bernoulli's law that
+    // takes a pressure drop of half rho u^2 at the opening. An open side without it lets a jet in for nothing: once a
+    // rocket's downwash reached the top of the standing window it kept pouring in after the rocket had gone, at up
+    // to 4,759 m/s in one flight, and blew the pad's cloud away in four seconds. The loss is applied as the
+    // deceleration it is, over the one cell at the wall (implicitly, so any step length is stable). Outflow is left
+    // alone, and slow entrainment keeps the speed the pressure inside can really draw: u = sqrt(2 dp / rho).
+    if (uInlet > 0.5) {
+        for (int a = 0; a < 3; a++) {
+            bool low = c[a] == 0 && !(a == 1 && uGround == 1), high = c[a] == uN[a] - 1;
+            // (p161: where this cell keeps the far face along a, the rules below are that face's, read as far beyond it
+            // as the low faces' are beyond them; its own low face is then inside)
+            bool far = high && fa == a;
+            if (low || high) {
+                float va = v[a];
+                if (far) va = wf;
+                // (the air outside: the steady wind, or what the coarser window around this one has there)
+                vec3 pr = vec3(c) + 0.5 - OFF[a] + (low ? -1.0 : 1.0) * 2.0 * max(uOutFar, 1.0) * OFF[a];
+                if (far) pr += 2.0 * OFF[a];
+                float outside = uWindAmb[a];
+                if (uOut == 1) {
+                    // (p172e, uOutTotal: as much of it as its total pressure brings to a face at the still air's; an
+                    // in-draught the outer window made towards this one counts as still air, and pays the inlet loss)
+                    if (uOutTotal > 0.5) { vec3 u = velOuter(pr); outside = mix(uWindAmb[a], u[a], outerKeep(pr, u)); }
+                    else outside = velOuter1(a, pr);
+                }
+                // (Of an outer window's wind only the part that blows IN counts as the air outside moving. Its wind is read
+                // well beyond the face, and when a blast's hot cap was climbing there at 20 m/s, air leaving this face
+                // more slowly counted as coming in against it and was "slowed" towards the cap's speed, which the outer
+                // window then took over: a blast window's wind ran away to 400 m/s once its cap had passed the top.)
+                if (uOut == 1) outside = low ? max(outside, 0.0) : min(outside, 0.0);
+                if (a == 1 && high && uTopStill > 0.5) outside = 0.0;
+                float rel = va - outside;
+                float inward = low && rel > 0.0 ? rel : high && rel < 0.0 ? -rel : 0.0;
+                // What the outer window sends in comes in: where its wind blows into this window, this face has it.
+                // (Reading the outer window in the advection only keeps an inflow going that is already there; it
+                // cannot start one, and a trail coming down on a window whose top was still piled up on it.)
+                // (But not against this window's own wind where that leaves through the face faster than the outer
+                // window's comes in: a hot column rising through the top goes on through. Whatever came down round a
+                // column, however little, was put on the whole of the top, the column's own cells with the rest, and
+                // capped it: its smoke spread out under the top in a flat disc, the "level where the smoke billows out
+                // like a separate chunk" of every film of 2026-11-25; ksp/build/run_s78, lid_lowest_launch.)
+                bool takes = uOut == 1 && uImpose > 0.5 && (a == 1 ? uImposeUp : uImposeSide) > 0.5 && (low ? outside > 0.0 : outside < 0.0);
+                if (takes && (low ? va < -outside : va > -outside)) takes = false;
+                // (uImposeSoft: not as a wind given, but as the push of the incoming air's own speed. Given, the face was
+                // a fan: every step it had the outer window's speed again, whatever the window under it could pass, and
+                // what could not go down went sideways under the top and out again round the fan. Six seconds after a
+                // rocket had left the pad's window, 41 thousand m3/s came down through its top and 19 thousand got
+                // half-way to the ground; the rest went back up in a ring of columns round the downwash, clean cold air
+                // at 5 to 9 m/s, which drew the pad cloud's top up into spikes (ksp/build/run_s148, m60 at 24 s;
+                // run_s149, n60_up: the film has none at 17.5 s and a ring of them at 19 s, the rocket having left at
+                // 18). Air arriving at speed u on air going at v pushes on it with half rho (u - v)2, Bernoulli's
+                // law, the same as the loss just below read the other way: so the face goes towards the outer
+                // window's speed as fast as that push drives it, and what is under it can push back.)
+                // (uImposeSoft 2, a trial: by the incoming air's TOTAL pressure. The window's own solve holds this face
+                // at the still air's pressure, in the frame of the ground; air that arrives from far off at u has half
+                // rho u2 more than that to give and has given up half rho v2 of it when it passes the face at v. So
+                // the push is half (u2 - v2) over the cell, not half (u - v)2, which dies away as the square of
+                // what is still missing: with that the pad window's top let 23 t of air a second through of the 41 a
+                // launch's trail brought down on it in 3.5 m cells, and the rest spread out over the face, a shelf
+                // round the column; ksp/build/run_s157, ksp/build/topface_look.py. The loss below is the same law
+                // for air drawn in from still air, u = 0.)
+                if (takes && uImposeSoft > 1.5) {
+                    float ui = abs(outside), vi = max(low ? va : -va, 0.0);
+                    float kk = 0.5 * (ui + vi) * uDt / uH;
+                    va = (va + kk * outside) / (1.0 + kk);
+                }
+                else if (takes) va = uImposeSoft > 0.0 ? outside + rel / (1.0 + 0.5 * uImposeSoft * abs(rel) * uDt / uH) : outside;
+                else if (inward > 0.0) va = outside + rel / (1.0 + 0.5 * inward * uDt / uH);
+                if (far) wf = va;
+                else v[a] = va;
+            }
+        }
+    }
+    // The top of the window is a lid: it lets out what this cell's own wind carries up, and lets in only what the
+    // coarser window sends down (read uOutFar cells up, as above). Open like the sides, it let the rising column draw
+    // air down through it all round itself, and that air spread the column's smoke into a flat collar under the top:
+    // the "level where the smoke billows out like a separate chunk" of every film of 2026-11-25. The wind through
+    // the top face is not stored (each component lies on its cells' low faces): it is kept in w for the divergence.
+    float vtop = 0.0;
+    if (c.y == uN.y - 1) {
+        float sent = 0.0;
+        if (uOut == 1 && uImpose > 0.5) sent = min(velOuter(vec3(c) + 0.5 - OFF[1] + 2.0 * max(uOutFar, 1.0) * OFF[1])[1], 0.0);
+        vtop = max(v.y, sent);
+    }
+    // (p161: with the far faces kept, uFar 1, there is no lid, and the top layer's w is its far face's)
+    if (fa >= 0) vtop = wf;
+    imageStore(oVel, c, toHalfWind(vec4(v, vtop), c, 22));
+}

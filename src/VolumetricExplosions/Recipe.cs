@@ -11,6 +11,22 @@ namespace VolumetricExplosions
         public static int Layer;                 // the layer the game's own explosions are drawn on
         static Mesh flatQuad;
 
+        /// <summary>
+        /// (Since 2026-11-23.) What the game's picture of motion, which its smoothing between frames goes by (Scatterer's and TUFX's
+        /// temporal antialiasing, TUFX's motion blur), is told of a thing this mod draws in the scene that has no motion of its own:
+        /// a smoke's shadow box, a burn mark's box, the scorch. The camera's motion alone, which Unity takes from the depth of what
+        /// is behind the thing, as for any ground that stands still.
+        ///
+        /// Until now ForceNoMotion, taken (2026-11-03, see Site.TuneShadow) for "nothing of its own". It is not that: Unity draws
+        /// such a thing's outline into the picture as standing still ON THE SCREEN, over whatever is behind it. With the camera
+        /// still that is so; with the camera moving, the smoothing took every pixel inside a shadow's box, a mark's box or the
+        /// scorch that lay behind them for standing still and pulled it from where it was a frame before, so that the far
+        /// trees, the hills and the sky inside a box round the smoke were smeared and broken up while the ground in front of it
+        /// was not (ksp-volumetric-explosions issue 4: "inside a rectangle round the explosion the picture goes noisy and
+        /// smeared while you're moving"; with Scatterer's antialiasing turned off, better). Settings.TestMotion 1: as until now.
+        /// </summary>
+        public static MotionVectorGenerationMode OwnMotion => Settings.TestMotion == 1f ? MotionVectorGenerationMode.ForceNoMotion : MotionVectorGenerationMode.Camera;
+
         /// <param name="strength">0 for the weakest slot (a thud) to 1 for the strongest.</param>
         /// <param name="stockEffect">The effect being replaced; the way its sound is set up is kept.</param>
         public static GameObject Build(Transform shelf, float strength, GameObject stockEffect)

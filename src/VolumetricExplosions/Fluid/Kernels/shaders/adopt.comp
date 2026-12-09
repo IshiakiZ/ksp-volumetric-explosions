@@ -1,0 +1,54 @@
+// A new window takes over what another window holds where it covers it, whatever the two windows' cell sizes or
+// frames: each of its cells reads the other volume at its own centre (so it is a sampling, not an exact hand-over;
+// used once, when a blast's own window replaces the windows that were there).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uDN;          // this (receiving) volume's size
+uniform vec3 uScale, uMove; // the other volume's texture coordinates = (cell + 0.5) * uScale + uMove
+// 1 = each cell takes the value of the other volume's cell it lies in, as it stands, and not a blend of that cell and
+// its neighbours. For a finer window made inside a coarser one on the same grid lines: the coarser one takes the mean
+// of each of its cells' finer cells back every frame, and only this way is that mean what it held before. (Blended,
+// the coarser window's smoke was smoothed over the whole of the new window in the frame it was made: a pop ten times
+// the film's usual change, ksp/build/run_s34 pad34 frame 982.)
+uniform float uNearest;
+uniform sampler3D uDst0, uSrc0;
+layout(rgba16f, binding = 0) uniform writeonly image3D o0;
+#if PAIR == 1
+uniform sampler3D uDst1, uSrc1;
+layout(rgba16f, binding = 1) uniform writeonly image3D o1;
+#else
+// (p161, Tune.FarFaces; the wind) 1 = this window keeps the wind through its far faces in w (grid.glsl's farAxis):
+// each is read from the other volume as the faces inside are, a cell on.
+uniform int uDstFar;
+int farOf(ivec3 c, ivec3 n, int on) {
+    int f = -1;
+    if (on == 1) {
+        if (c.y == n.y - 1) f = 1;
+        else if (c.x == n.x - 1) f = 0;
+        else if (c.z == n.z - 1) f = 2;
+    }
+    return f;
+}
+const ivec3 UNIT[3] = ivec3[3](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(0, 0, 1));
+#endif
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec3 uvw = (vec3(c) + 0.5) * uScale + uMove;
+    if (uNearest > 0.5) { vec3 n = vec3(textureSize(uSrc0, 0)); uvw = (floor(uvw * n) + 0.5) / n; }
+    bool both = all(greaterThan(uvw, vec3(0.0))) && all(lessThan(uvw, vec3(1.0)));
+#if PAIR == 1
+    imageStore(o0, c, both ? textureLod(uSrc0, uvw, 0.0) : texelFetch(uDst0, c, 0));
+    imageStore(o1, c, both ? textureLod(uSrc1, uvw, 0.0) : texelFetch(uDst1, c, 0));
+#else
+    vec4 r = texelFetch(uDst0, c, 0);
+    if (both) r = textureLod(uSrc0, uvw, 0.0);
+    int fd = farOf(c, uDN, uDstFar);
+    if (fd >= 0) {
+        vec3 uf = (vec3(c + UNIT[fd]) + 0.5) * uScale + uMove;
+        if (uNearest > 0.5) { vec3 n = vec3(textureSize(uSrc0, 0)); uf = (floor(uf * n) + 0.5) / n; }
+        if (all(greaterThan(uf, vec3(0.0))) && all(lessThan(uf, vec3(1.0)))) r.w = textureLod(uSrc0, uf, 0.0)[fd];
+        else if (both) r.w = r[fd];
+    }
+    imageStore(o0, c, r);
+#endif
+}

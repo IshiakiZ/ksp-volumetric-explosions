@@ -1,0 +1,142 @@
+"""Pack the simulated air's kernels (the programs in shaders/ beside this file) as Direct3D 11 shaders in a Unity 2019.4
+asset bundle, src/VolumetricExplosions/Shaders/kernels-windows.bundle, which the build copies into the mod's PluginData.
+
+    python -I src/VolumetricExplosions/Fluid/Kernels/pack.py "<a copy of the game to read a shader's pattern from>"
+
+Each kernel is written once, as a compute program over volumes (shaders/*.comp, with what they share in shaders/*.glsl),
+and kgen.py turns it into a pixel program that draws the 2-D atlas of an output volume, reading its input volumes as
+atlases too: the game's Unity runs no compute shaders worth the name on every system it is played on, and has no 3-D
+render targets that can be written in slices cheaply. Here the pixel programs are compiled with Windows' own
+d3dcompiler_47.dll and packed with this workspace's packer (tools/shaderpack/make_bundle.py and tools/unityshaders),
+which builds a Shader object on the pattern of one of the game's own: so a copy of the game is read (never written).
+
+Each kernel becomes a shader "SmokeLab/<kernel>" with one pass: a full-screen triangle (no mesh needed). Uniform names
+are the kernel's own, with "_f" appended to integer ones (Unity materials carry floats); array parameters are rows of
+the texture "kParams" (kgen.PARAM_ROWS). A compiled program is kept by the hash of its source (in the build folder
+named below, outside the repository), so only what changed is compiled again: the picture pass alone takes about eight
+minutes on this workspace's PC (since p128, 2026-12-05: its program some 8.5 MB; a loop over boxes in its march
+more than doubled that, which is why the far pass's guard of the clear-air fade is decided in View.cs instead; since p177,
+2026-12-08, it is packed again for two to five windows, view_nwin2 to view_nwin5, a minute or few each).
+
+Whoever changes a kernel packs the bundle and commits it with the source, as with every shader here. Only Direct3D 11
+so far: where the game draws with anything else the mod makes its fire and smoke as it did before (see ../Lab.cs).
+"""
+import os, sys, json, time, hashlib, tempfile
+sys.dont_write_bytecode = True      # (no __pycache__ beside the sources)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
+TOOLS = os.path.join(ROOT, "tools")
+sys.path.insert(0, os.path.join(TOOLS, "shaderpack"))
+sys.path.insert(0, os.path.join(TOOLS, "unityshaders"))
+sys.path.insert(0, HERE)
+import kgen                # noqa: E402
+import make_bundle         # noqa: E402
+import windows as W        # noqa: E402
+import d3d11               # noqa: E402
+
+OUT = os.path.join(ROOT, "src", "VolumetricExplosions", "Shaders")
+BUILD = os.path.join(tempfile.gettempdir(), "ksp-smokelab-kernels")
+STUB = os.path.join(BUILD, "stub.glsl")           # the packer reads a shader's text only for its vertex inputs: none here
+FLAGS = W.D3DCOMPILE_SKIP_OPTIMIZATION | W.D3DCOMPILE_PREFER_FLOW_CONTROL
+# (Unoptimised with branches kept: measured on this workspace's PC, the driver optimises anyway and the compiler's own
+#  optimising only made a large program slower; it also keeps the cone gathers from taking a minute each.)
+
+KERNELS = [(n, d, "sim") for n, d, _ in kgen.SIM_KERNELS] + [(n, d, "light") for n, d, _ in kgen.LIGHT_KERNELS] + [("mipdown.comp", {}, "util")]
+HAND = [("spraysplat", (1.0, 1.0))]               # (p173) written for Direct3D by hand (shaders/<name>.hlsl: vert and frag), and how each blends
+
+
+def key_of(name, defs):
+    return "sl_" + name.replace(".comp", "") + "".join(f"_{k.lower()}{v}" for k, v in defs.items() if k not in ("SGS", "LSZ"))
+
+
+def main(ksp):
+    os.makedirs(BUILD, exist_ok=True)
+    open(STUB, "w").write("// no vertex inputs\n")
+    compiler = W.Compiler()
+    print("compiler:", compiler.path, compiler.version)
+    # (p180: the values the release programs have packed in, for the engine to hold what it sets on them against)
+    n_rel, wrote = kgen.write_release_cs(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ReleaseValues.cs"))
+    print("ReleaseValues.cs: %d values packed into the release programs%s" % (n_rel, " (written again)" if wrote else ""), flush=True)
+    programs, manifest, which_ones = {}, {}, []
+    vs_src = "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(float((id << 1) & 2) * 2.0 - 1.0, float(id & 2) * 2.0 - 1.0, 0.0, 1.0); }\n"
+    vs, said = compiler(vs_src.encode(), "fullscreen.hlsl", "vert", "vs_4_0")
+    assert vs, said
+    for n, (name, defs, group) in enumerate(KERNELS):
+        key = key_of(name, defs)
+        src, info = kgen.generate(name, defs, "hlsl_frag")
+        if info.get("baked"):
+            print("  %s: %d values packed in as constants (%s); in the bake but not values of the program: %s; left values (kgen.UNBAKED): %s" % (
+                key[3:], len(info["baked"][0]), ", ".join(info["baked"][0]), ", ".join(info["baked"][1]) or "none", ", ".join(info["baked"][2]) or "none"), flush=True)
+        open(os.path.join(BUILD, key + ".hlsl"), "w", newline="\n").write(src)
+        t0 = time.perf_counter()
+        kept = os.path.join(BUILD, hashlib.sha256((compiler.version + src).encode()).hexdigest()[:24] + ".dxbc")
+        if os.path.exists(kept):
+            ps = open(kept, "rb").read()
+        else:
+            ps, said = compiler(src.encode(), key + ".hlsl", "frag", "ps_4_0", FLAGS)
+            if not ps:
+                raise SystemExit(f"{key}: does not compile:\n{said}")
+            open(kept, "wb").write(ps)
+        buffers, bindings = W.reflect(ps)
+        globals_ = [(v["name"], v["cols"], v["class"] == 3) for b in buffers if b["name"] == "$Globals" for v in b["values"] if v["used"]]
+        textures = [(b["name"], W.SHAPE[b["shape"]]) for b in bindings if b["kind"] == W.TEXTURE]
+        shader_name = "SmokeLab/" + key[3:]
+        make_bundle.SHADERS[key] = {
+            "name": shader_name, "path": "assets/smokelab/%s.shader" % key[3:], "id": 7407199000000000001 + n, "program": 2087650001 + n,
+            "code": STUB, "fragment": globals_, "vertex": [], "textures": textures, "given": 0,
+            "blend": (1.0, 0.0), "cull": 0.0, "ztest": 8.0, "zwrite": 0.0,
+        }
+        programs[key] = {"vs": (vs, "4_0"), "ps": (ps, "4_0")}
+        which_ones.append(key)
+        manifest[shader_name] = dict(kernel=name, defines=defs, group=group, outputs=info["outputs"], inputs3d=info["inputs3d"],
+                                     inputs2d=info["inputs2d"], mipped=info["mipped"], flat=info["flat"], params=info.get("params", []),
+                                     floats=[g[0] for g in globals_], textures=[t[0] for t in textures])
+        print("  %-28s pixel program %7d bytes, %2d values, %2d textures  (%.1f s)" % (key[3:], len(d3d11.strip(ps)), len(globals_), len(textures), time.perf_counter() - t0), flush=True)
+    # (p173) Passes written for Direct3D by hand, with vertex programs of their own: a blast at sea's drops laid into a window's
+    # air cells as points, each put where its cell lies in the atlas (shaders/spraysplat.hlsl), added up where they fall.
+    for j, (name, blend) in enumerate(HAND):
+        key = "sl_" + name
+        src = open(os.path.join(HERE, "shaders", name + ".hlsl"), encoding="utf-8").read()
+        code = {}
+        for stage, entry, profile in (("vs", "vert", "vs_4_0"), ("ps", "frag", "ps_4_0")):
+            kept = os.path.join(BUILD, hashlib.sha256((compiler.version + profile + src).encode()).hexdigest()[:24] + ".dxbc")
+            if os.path.exists(kept):
+                code[stage] = open(kept, "rb").read()
+            else:
+                code[stage], said = compiler(src.encode(), name + ".hlsl", entry, profile, FLAGS)
+                if not code[stage]:
+                    raise SystemExit(f"{key} ({stage}): does not compile:\n{said}")
+                open(kept, "wb").write(code[stage])
+        refl = {stage: W.reflect(code[stage]) for stage in code}
+        glob = {stage: [(v["name"], v["cols"], v["class"] == 3) for b in refl[stage][0] if b["name"] == "$Globals" for v in b["values"] if v["used"]] for stage in code}
+        textures = []
+        for stage in ("vs", "ps"):
+            for b in refl[stage][1]:
+                if b["kind"] == W.TEXTURE and b["name"] not in [t[0] for t in textures]:
+                    textures.append((b["name"], W.SHAPE[b["shape"]]))
+        n = len(KERNELS) + j
+        shader_name = "SmokeLab/" + name
+        make_bundle.SHADERS[key] = {
+            "name": shader_name, "path": "assets/smokelab/%s.shader" % name, "id": 7407199000000000001 + n, "program": 2087650001 + n,
+            "code": STUB, "fragment": glob["ps"], "vertex": glob["vs"], "textures": textures, "given": 0,
+            "blend": blend, "cull": 0.0, "ztest": 8.0, "zwrite": 0.0,
+        }
+        programs[key] = {"vs": (code["vs"], "4_0"), "ps": (code["ps"], "4_0")}
+        which_ones.append(key)
+        manifest[shader_name] = dict(kernel=name + ".hlsl", defines={}, group="hand", outputs=[], inputs3d=[], inputs2d=[t[0] for t in textures], mipped=[],
+                                     flat=False, params=[], floats=[g[0] for g in glob["vs"] + glob["ps"]], textures=[t[0] for t in textures])
+        print("  %-28s vertex program %6d bytes, pixel %6d, %2d values, %2d textures, blend %s" % (name, len(d3d11.strip(code["vs"])), len(d3d11.strip(code["ps"])),
+                                                                                                 len(glob["vs"]) + len(glob["ps"]), len(textures), blend), flush=True)
+    path = os.path.join(OUT, "kernels-windows.bundle")
+    data = W.write_bundle(path, which_ones, programs, ksp)
+    found = W.check(path, which_ones)
+    # (what each kernel reads and writes, for whoever works on them: kept beside the compiled programs, not in the repository)
+    json.dump(dict(param_rows=kgen.PARAM_ROWS, mips=kgen.MIPS, shaders=manifest), open(os.path.join(BUILD, "kernels.json"), "w"), indent=1)
+    print("wrote %s: %d bytes, %d shaders, read back and checked (%s)" % (path, len(data), len(found), ", ".join(sorted(set(p for v in found.values() for p in v)))))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    main(sys.argv[1])

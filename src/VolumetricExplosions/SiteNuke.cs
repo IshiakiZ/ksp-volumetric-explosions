@@ -49,6 +49,7 @@ namespace VolumetricExplosions
             public float dirt;                  // how much dust its afterwinds draw up: 1 on the ground, 0 from five of its radii up
             public float groundReach;           // how far out along the ground its front lifts dust (where it still squeezes the air by some 4 kPa)
             public bool stem, skirt;            // whether it has a patch for each
+            public bool LightOnly;              // (p154) its cloud, stem and skirt are the simulated air's (Lab.Nuke): its cap lays only its flash, light and front
             public Color ground;                // the colour of what it raises
             public Vector3d world, groundWorld, groundNormal, velocity;
             // ---- in the axes its patches share
@@ -63,6 +64,8 @@ namespace VolumetricExplosions
             public float w, wPeak, tStop, lift;
             public bool stopped;
             public float zStop, bStop, tStopSeen;    // (as worked out ahead, at its start)
+            public Vector3 skipFrom, skipTo;         // its cap's middle before and after the time this frame skips (see SiteWarp.cs),
+            public float skipWider = 1f, skipTaller = 1f, footFrom, footTo;     // how much wider and taller it is after, and where its foot was and is
             float[] n2;                         // the air's stability (its buoyancy frequency, squared) every 500 m above where it went off
             int frameDone = -1;
 
@@ -242,11 +245,24 @@ namespace VolumetricExplosions
                 lift = 0.1f * a * level;
             }
 
-            /// <summary>Once a frame, by the first of its patches to step.</summary>
-            public void Advance(float dt)
+            /// <summary>Once a frame, by the first of its patches to step. (skip: what the step skips first, on rails: see SiteWarp.cs.)</summary>
+            public void Advance(float dt, float skip)
             {
                 if (Time.frameCount == frameDone || dt <= 0f) return;
                 frameDone = Time.frameCount;
+                if (skip > 0f)
+                {
+                    skipFrom = new Vector3(x, y, z); footFrom = y - 0.65f * av;
+                    float wideWas = ah, tallWas = av;
+                    // (ten seconds at a time, the most Rise takes in steps short enough; it is over by a quarter of an hour)
+                    for (float left = Mathf.Min(skip, 900f); left > 0f; left -= 10f) Rise(Mathf.Min(left, 10f));
+                    Shape();
+                    x += driftX * skip; z += driftZ * skip;
+                    y = at.y + (float)zc + lift;
+                    skipTo = new Vector3(x, y, z); footTo = y - 0.65f * av;
+                    skipWider = wideWas > 0f ? ah / wideWas : 1f;
+                    skipTaller = tallWas > 0f ? av / tallWas : 1f;
+                }
                 float ahWas = ah, avWas = av, yWas = y;
                 Rise(dt);
                 Shape();
@@ -356,7 +372,7 @@ namespace VolumetricExplosions
             {
                 case NukeCap:
                 {
-                    nukeTarget = n.vacuum ? (int)Mathf.Clamp(600f * q, 200f, 900f) : (int)Mathf.Clamp(4500f * q, 1500f, 6000f);
+                    nukeTarget = n.LightOnly ? 0 : n.vacuum ? (int)Mathf.Clamp(600f * q, 200f, 900f) : (int)Mathf.Clamp(4500f * q, 1500f, 6000f);
                     fireballR = n.Rmax; fireballAt = time; fireballC = n.at;
                     // The flash and the light: its heat comes out as a pulse that peaks at t_max and has mostly come by ten times that
                     // (G&D 7.84 to 7.87); the fireball glows on until it is out. (See the pulse in Lamps.) Its flash is as wide as
@@ -434,7 +450,8 @@ namespace VolumetricExplosions
         void NukeStep(float dt)
         {
             Nuclear n = nuke;
-            n.Advance(dt);
+            n.Advance(dt, skip);
+            if (skip > 0f) { capWas = n.skipFrom; capNow = n.skipTo; capWider = n.skipWider; capTaller = n.skipTaller; capFootWas = n.footFrom; capFootNow = n.footTo; }
             if (nukeRole == NukeCap) NukeCapStep(dt);
             else if (nukeRole == NukeStem) NukeStemStep(dt);
             if (nukeRole != NukeCap) NukeLampFollows();

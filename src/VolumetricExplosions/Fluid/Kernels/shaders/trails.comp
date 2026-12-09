@@ -1,0 +1,481 @@
+// p143 (2026-12-06): BD Armory's missile trails, drawn by this engine (Tubes.cs). A trail is a chain of segments, the
+// smoke of each a Gaussian tube: extinction sigma0 exp(-d^2 / 2 r^2) at d from its axis, sigma0 = tau0 / (r sqrt(2 pi)),
+// cut off by the planes at its ends (each shared with the segment beside it, so that where two meet nothing is counted
+// twice). A pixel looks at the segments the processor binned under its tile of the picture, nearest first:
+//   - where its ray passes within four radii of the axis, between the end planes and short of the scene, the optical
+//     depth along it is an erf (the tube's size taken as at the ray's nearest to the axis);
+//   - the ray's light from there is sampled at even shares of that stretch's opacity (the erf's inverse places them),
+//     so that every sample carries as much of the picture as any other and the transmittance is exact;
+//   - at each, the sun's once-scattered light exactly (the phase function, times the sun's transmittance through the tube
+//     to the point: an erf again), and the rest of the light (the sun's scattered more than once, the sky's, the
+//     ground's) from the light picture trailprep.comp drew for the segment's two nodes, by the point's distance from the
+//     axis and angle round it, from the sun's side and from the up side, mixed by where along the segment it is.
+// The picture: light in rgb, what it lets through in a. Its second picture: where along each ray its smoke lies, for
+// view.comp to lay it in there among the windows' smoke (r the mean of the depths the samples lie at, weighted by the
+// opacity each gave the pixel, g their spread, b the opacity in all; r 1e30 where there is none: p128's way, uStats 1);
+// or, drawn alone over the game's picture, the scene's depth for composite.comp (uStats 0).
+// p143b (2026-12-06): a smooth Gaussian tube is a grey pipe (ksp/build/run_s231, ua1 against the old engine's ua0). A real
+// trail is a rope of rounded puffs with crisp cauliflower edges. So the tube's smoke is cut off at a lumpy face: a
+// surface kappa radii out (2.2 while the trail is young: the Gaussian there is a tenth of its middle, and a ray grazing
+// the face goes from clear to milky within a few pixels, as a real trail's edge does; kappa grows as the trail ages and
+// its edge blurs), pushed in and out by a height map of rounded lumps on rounded lumps laid on the trail by its arc
+// length along and the way round its axis, and the whole tube swollen and pinched along its length by the same map
+// (beads). The map is looked up where the ray meets the cylinder the face reaches out to at most (or where it passes
+// nearest the axis if it misses that), and a lump swells the tube there, its middle as dense (uFill), so that a lump
+// standing out is a puff and not the tube's faint outskirts; its lumps are laid along the trail in its radii (so they
+// grow as it widens), in two layers cross-faded as the smoke ages (they re-form once each time its age doubles: a
+// trail's eddies turn over in a time like its age). Along a ray the smoke is a Gaussian tube still (its depth an erf),
+// and its light the smooth tube's at each sample's place: where a lump stands out its face is lit as a point that far out
+// is (brighter toward the sun), where a crease cuts in, as one that deep.
+// p143c (2026-12-06): and turned by the face's own slopes there (uRelief): a lump's side toward the sun brighter, its far
+// side darker, so that the inside of the trail is a rope of billows and not a smooth grey (session 232).
+// p143d (2026-12-06): round lumps. The map is read round the trail on the cylinder 1.5 face radii out, so a turn of it is
+// 3 pi face radii there; with six lumps round to six along a tile of 15 of the tube's radii, the lumps were 1.4 to 2.2
+// times as high as long seen side-on, and a level trail's creases stood up like curtains (session 233, ksp/build/run_s233/
+// young_zoom4.png; proto/out/x_round_cmp.png). The map now has 8 lumps round to every 6 along (Tubes.MakePuffs), and its
+// tile along is in the face's radii (kappa times the tube's, each layer's kappa at the middle of its life, so that a layer's
+// lumps stay put), set by Tubes.Draw so that they are as long as they are high where a side-on view looks.
+// p143e (2026-12-06): the map's octaves faded as their lumps shrink in the picture. The face's slopes (p143c) weigh every
+// octave alike (an octave's slope is its height over its length), so the finest lumps, two pixels long from 400 m, lit the
+// trail as a grain of pixels (session 234's xs1: 4.5% of its pixels, against 0.6% with no slopes). The map holds its three
+// octaves apart (r, g, b), and each is weighed by how long its lumps are in the picture there: along the trail, as short
+// as the ray's slant to it makes them; round, as they are (the outline is the lumps seen side-on there, not slanted):
+// whole from uOct.y pixels, gone to its mean by uOct.x, for the face's shape and the beads; z and w for the slopes. (The
+// map's mips read at the pixel's footprint blurred the young trail's crisp lumps from 120 m as well: a mip softens every
+// octave from a texel a pixel, where these keep each whole until it is too small to show; proto/out/near_mip3_cmp.png;
+// the fades against them: near_oct_cmp.png, far_oct_cmp.png.)
+// p152 (2026-12-06): the tubes' shadows on the host's scene (Tune.TubeShadow): the sun's optical depth from the scene's
+// surface through the segments whose shadows the processor binned over the pixel, folded into what the picture lets through.
+// p151 (2026-12-06): a still fire's column (Tubes.FeedColumn) widens far faster than a trail (its plume's spread, a tenth
+// of a metre a metre of rise), so its lumps' widening K comes with each of its segments (as less than nothing in the place
+// of its albedo, which is soot's, uOmegaSoot), and its lumps keep a column's width as they rise.
+// p151b (2026-12-06): soot's light and let-through reckoned by colour (uSootF: its extinction in red and blue over green's,
+// about 1/lambda, so the sky through thin soot goes brownish grey, not the grey pipe's blue: session 245): the samples are
+// placed by green's opacity as before, and each takes each colour's share of the light between its two ends; the picture's
+// alpha is green's let-through, and drawn alone the red's and the blue's go to composite.comp in the second picture's g and b.
+// A column's face stays as crisp as a young trail's however old its soot (uColEdge 0: a plume is turbulent all the way up).
+// p151c (2026-12-06): the lumps are laid round each segment's axis from the ways across its two ends (texels 8 and 9, which
+// Tubes.cs carries along the trail and keeps), not from the up, whose square to an axis standing nearly upright spun round
+// with the least tilt: a young column's lumps were a starburst of streaks (ksp/build/run_s246).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uDepth;              // the host's depth buffer
+uniform ivec2 uDepthSize;
+uniform vec4 uDepthPar;                // x 1 = use it, y near plane, z far plane (metres), w 1 = reversed (1 at the near plane)
+uniform ivec2 uRes;                    // the picture's size
+uniform int uOffX;                     // where it starts in what is drawn into (0, or the far pass's picture's width)
+uniform vec3 uCamR, uCamU, uCamF;      // the camera's axes in the game's world (positions are from the camera)
+uniform float uTanHalf;
+uniform vec3 uSunDir;                  // toward the sun
+uniform float uG1, uG2, uGMix, uOmega; // the white smoke's phase function and albedo, as the table was made with
+uniform float uOmegaSoot;              // (p151) soot's albedo (its table's), for a still fire's column
+uniform vec3 uSootF, uSootW;           // (p151b) soot's extinction and albedo by colour over green's (1, 1, 1: grey)
+uniform float uColEdge;                // (p151b) a column's face's kappa: 0 a young trail's however old, 1 as a trail's
+uniform sampler2D uSeg;                // per segment a row: A and its radius, B and its radius, (tau0 at A, at B, A's node,
+                                       // B's node), the end plane at A, at B (unit normals, along the trail), the sun's
+                                       // irradiance at the segment, the way up there
+uniform sampler2D uTiles;              // per tile of the picture: (its first entry in uList, how many, and its coarse tile's: p147c)
+uniform sampler2D uList;               // segment numbers, 1024 a row, each tile's nearest first
+uniform sampler2D uLight;              // the nodes' light (trailprep.comp: blocks of 34 x 18, 30 a row)
+uniform vec2 uLightSize;               // its size, texels
+uniform int uTile, uMost, uSamples;    // the tiles' size (pixels), the most segments a pixel looks at, samples a segment
+uniform float uTauCut;                 // (p147b) the optical depth under which a segment's pixel is left alone (Tune.TubeTauCut; 1e-4 until then)
+uniform float uStats;
+uniform sampler2D uShadowTiles;        // (p152) per tile of uShadowTile pixels: (its first entry in uList, how many) of the
+uniform int uShadowTile;               // segments whose shadows on the ground fall under it (Tubes.Prepare)
+uniform float uShadow, uShadowAmb;     // (p152) 1 = the tubes' shadows on the host's scene; the part of its light not the sun's
+uniform sampler2D uPuffs;              // p143b: rounded lumps on rounded lumps, a height map 0 to 1, tileable both ways (Tubes.Puffs:
+                                       // its first lumps a sixth of its tile along and an eighth of it round); p143e: its three
+                                       // octaves apart, in r, g and b (the map: their sum, less its mean uLump.z the sum of theirs)
+uniform vec4 uLump;                    // x the lumps' strength (0 with y 0: a smooth tube, as before p143b), y the beads', z the map's
+                                       // mean, w the lumps' tile along the trail, in the face's radii (p143d; the tube's before)
+uniform vec4 uLump2;                   // x the beads' tile along, radii; y the trails' spread K (m^2/s); z the age of the first layer (s);
+                                       // w the most the lumps or the beads widen (or narrow) the tube
+uniform vec4 uEdge;                    // the face: x kappa (radii) where the trail is young, y the age it begins to blur at (s), z the
+                                       // age it is blurred by, w kappa then
+uniform float uAround;                 // the lumps' tiles round the trail (whole, for the map to meet itself)
+uniform float uPix;                    // pixels a radian, near the middle of the picture
+uniform vec2 uRelief;                  // (p143c) x how much the face's own slopes turn its light (0: none, the smooth tube's light);
+                                       // y the step its slopes are taken over, of a tile of the map along (as long round)
+uniform vec4 uOct;                     // (p143e) an octave of the map whole where its lumps are y pixels long or more, faded to its
+                                       // mean by x pixels, in the face's shape and the beads; z and w in the face's slopes (x >= y:
+                                       // never faded)
+uniform vec4 uOctM;                    // (p143e) xyz the octaves' means; w the first octave's lumps a tile along (each next's twice as many)
+uniform float uFill;                   // how far the face's lumps swell the smoke inside them: 0 they only move the cut (a lump
+                                       // standing out is the tube's faint outskirts: a sliver); 1 a lump is the tube swollen
+                                       // there, its middle as dense (a puff)
+layout(rgba32f, binding = 0) uniform writeonly image2D oImg;
+layout(rgba32f, binding = 1) uniform writeonly image2D oAux;
+const float PI = 3.14159265;
+float hg(float c, float g) { float d = 1.0 + g * g - 2.0 * g * c; return (1.0 - g * g) / (4.0 * PI * d * sqrt(d)); }
+float phase(float c) { return mix(hg(c, uG1), hg(c, uG2), uGMix); }
+// erf (Abramowitz and Stegun 7.1.26: within 1.5e-7) and its inverse (Giles 2010's single precision one)
+float kErf(float x) {
+    float a = abs(x), t = 1.0 / (1.0 + 0.3275911 * a);
+    float y = 1.0 - ((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-a * a);
+    return x < 0.0 ? -y : y;
+}
+float kErfInv(float x) {
+    float w = -log((1.0 - x) * (1.0 + x)), p;
+    if (w < 5.0) {
+        w = w - 2.5;
+        p = 2.81022636e-08; p = 3.43273939e-07 + p * w; p = -3.5233877e-06 + p * w; p = -4.39150654e-06 + p * w;
+        p = 0.00021858087 + p * w; p = -0.00125372503 + p * w; p = -0.00417768164 + p * w; p = 0.246640727 + p * w; p = 1.50140941 + p * w;
+    } else {
+        w = sqrt(w) - 3.0;
+        p = -0.000200214257; p = 0.000100950558 + p * w; p = 0.00134934322 + p * w; p = -0.00367342844 + p * w;
+        p = 0.00573950773 + p * w; p = -0.0076224613 + p * w; p = 0.00943887047 + p * w; p = 1.00167406 + p * w; p = 2.83297682 + p * w;
+    }
+    return p * x;
+}
+// A node's light toward the camera at a point of its cross-section: kind 0 the sun's (by the angle from the sun's side),
+// 1 the sky's and the ground's (from the up side). rho in radii, al in radians round the axis, 0 to 2 pi.
+vec3 lit(float node, float kind, float rho, float al) {
+    float by = floor((node + 0.5) / 30.0), bx = node - 30.0 * by;
+    float fa = al * (8.0 / PI) - 0.5;
+    if (fa < 0.0) fa += 16.0;
+    float fr = clamp(rho * 4.0 - 0.5, 0.0, 17.0);
+    return texture(uLight, vec2(bx * 34.0 + kind * 17.0 + fa + 0.5, by * 18.0 + fr + 0.5) / uLightSize).rgb;
+}
+// p143b: where in the lumps' map a layer's lumps are taken from (by its number and its trail's)
+vec3 seedOf(float n) { return fract(sin(vec3(n * 12.9898 + 0.31, n * 78.233 + 1.37, n * 37.719 + 2.71)) * 43758.5453); }
+
+// (p152) The optical depth along the sun's way from Q (from the camera) through segment s's smooth tube, between its end
+// planes: as the view's rays are reckoned in main (no lumps).
+float sunThrough(int s, vec3 Q) {
+    vec4 s0 = texelFetch(uSeg, ivec2(0, s), 0), s1 = texelFetch(uSeg, ivec2(1, s), 0);
+    vec3 A = s0.xyz - Q, B = s1.xyz - Q, AB = B - A;
+    float len = max(length(AB), 1e-3);
+    vec3 ax = AB / len, rd = uSunDir;
+    float rmax = 4.0 * max(s0.w, s1.w);
+    vec3 rdp = rd - dot(rd, ax) * ax, wp = -A + dot(A, ax) * ax;
+    float a2 = dot(rdp, rdp);
+    if (a2 < 1e-8) return 0.0;                 // (the sun's way down the tube's axis: left out)
+    float wr = dot(wp, rdp), tc = -wr / a2, b2 = max(dot(wp, wp) - wr * wr / a2, 0.0);
+    if (b2 >= rmax * rmax) return 0.0;
+    float hw = sqrt((rmax * rmax - b2) / a2), t0 = tc - hw, t1 = tc + hw;
+    vec3 nA = texelFetch(uSeg, ivec2(3, s), 0).xyz, nB = texelFetch(uSeg, ivec2(4, s), 0).xyz;
+    float dn = dot(rd, nA), cA = dot(A, nA);
+    if (abs(dn) < 1e-7) { if (cA > 0.0) return 0.0; }
+    else if (dn > 0.0) t0 = max(t0, cA / dn);
+    else t1 = min(t1, cA / dn);
+    dn = dot(rd, nB);
+    float cB = dot(B, nB);
+    if (abs(dn) < 1e-7) { if (cB < 0.0) return 0.0; }
+    else if (dn > 0.0) t1 = min(t1, cB / dn);
+    else t0 = max(t0, cB / dn);
+    t0 = max(t0, 0.0);
+    if (t1 <= t0) return 0.0;
+    vec4 s2 = texelFetch(uSeg, ivec2(2, s), 0);
+    float u = clamp(dot(rd * clamp(tc, t0, t1) - A, ax) / len, 0.0, 1.0);
+    float r = mix(s0.w, s1.w, u), tau0 = mix(s2.x, s2.y, u);
+    float g0 = tau0 / (r * 2.5066283) * exp(-0.5 * b2 / (r * r));
+    float kk = sqrt(a2) / (1.4142136 * r);
+    return g0 * 1.2533141 * r / sqrt(a2) * (kErf(kk * (t1 - tc)) - kErf(kk * (t0 - tc)));
+}
+// (p147c) the segment number at entry e of uList (1024 a row)
+int listAt(int e) {
+    float ef = float(e);
+    float lrow = floor((ef + 0.5) / 1024.0);
+    return int(texelFetch(uList, ivec2(int(ef - lrow * 1024.0), int(lrow)), 0).r + 0.5);
+}
+// A point's place on its trail (P from the camera; s7: the segment's ends' ages and laid radii; arc: their arc lengths):
+// x its arc length, y its age, z the radius it was laid with, w the way round the axis (radians). Its place between the
+// end planes gives the axis point it is measured from, and turns the frame round the axis from one node's to the other's,
+// so that the lumps run on unbroken from segment to segment. (By the way round alone, not by the point's own distance from
+// the axis: the face is a surface, so many radii out at each place on it. Looked up at each point's own distance, a 3-D
+// noise made the outline a fur of pixels, each grazing ray finding its own lump; and the windows' noise, a field of cones,
+// made a row of thorns: proto/out/trail_lumps_cmp1.png, cmp2.png. The map is domes.)
+// (p151c) the frame round the axis from the ways across the segment's two ends carry (Tubes.cs, Node.Xw: along the trail
+// from node to node and kept by each node, not from the up, which spins round an axis standing nearly upright: a young
+// column's starburst of streaks, ksp/build/run_s246), mixed by where along the segment the point is
+vec4 trailAt(vec3 P, vec3 A, vec3 B, vec3 nA, vec3 nB, vec3 xA, vec3 xB, vec4 s7, vec2 arc) {
+    float dA = dot(P - A, nA), dB = dot(B - P, nB);
+    float u = clamp(dA / max(dA + dB, 1e-4), -1.0, 2.0), uc = clamp(u, 0.0, 1.0);
+    vec3 tn = normalize(mix(nA, nB, uc));
+    vec3 xr = mix(xA, xB, uc);
+    vec3 xh = xr - dot(xr, tn) * tn;
+    float x2 = dot(xh, xh);
+    xh = x2 > 1e-6 ? xh * inversesqrt(x2) : normalize(cross(tn, abs(tn.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+    vec3 yh = cross(tn, xh);
+    vec3 c = P - (A + u * (B - A));
+    float cx = dot(c, xh), cy = dot(c, yh);
+    return vec4(mix(arc.x, arc.y, u), max(mix(s7.x, s7.y, uc), 0.0), mix(s7.z, s7.w, uc), abs(cx) + abs(cy) > 1e-9 ? atan(cy, cx) : 0.0);
+}
+// The lumps' map at a place on the trail (trailAt), through its two layers: along by the arc length over so many of the
+// layer's radii a tile (the face's: kappa times the tube's), round by the way round (around tiles the whole circle; 0: the
+// same all round). Each layer takes its lumps' length along from the radius at the middle of its life (the face's, p143d:
+// face true; the beads' the tube's) and keeps it (so that its lumps stay where the smoke is) until its weight is nothing
+// and it starts afresh with other lumps; the mix's contrast is one layer's.
+float gKapOld = 0.0;                   // (p151b) this segment's old kappa (a column's its young one, uColEdge)
+float kappaAt(float age) { return mix(uEdge.x, gKapOld, smoothstep(uEdge.y, uEdge.z, age)); }
+// (p143e: pxm pixels a metre along the trail in the picture there; fade the octaves' fades, uOct.xy or zw)
+vec3 octW(float px0, vec2 e) { return e.x < e.y ? smoothstep(vec3(e.x), vec3(e.y), px0 * vec3(1.0, 0.5, 0.25)) : vec3(1.0); }
+// (p151: K the trail's widening, uLump2.y, or a still fire's column's own)
+float mapAt(vec4 q, float tile, float around, float seed, bool face, float pxm, vec2 fade, float K) {
+    float a0 = uLump2.z, r0 = q.z;
+    float p = log2(max(q.y, a0) / a0);
+    float ka = floor(p), kb = floor(p + 0.5);
+    float wa = 1.0 - abs(2.0 * (p - ka) - 1.0), wb = 1.0 - wa;
+    float ga = a0 * exp2(ka + 0.5), gb = a0 * exp2(kb);
+    float Ra = sqrt(r0 * r0 + 2.0 * K * ga), Rb = sqrt(r0 * r0 + 2.0 * K * gb);
+    if (face) { Ra *= kappaAt(ga); Rb *= kappaAt(gb); }
+    vec3 oa = seedOf(seed + 2.0 * ka), ob = seedOf(seed + 2.0 * kb + 1.0);
+    float v = q.w * (around / 6.2831853);
+    float za = dot(texture(uPuffs, vec2(q.x / (Ra * tile) + oa.x, around > 0.0 ? v + oa.y : oa.z)).rgb - uOctM.xyz, octW(Ra * tile / uOctM.w * pxm, fade));
+    float zb = dot(texture(uPuffs, vec2(q.x / (Rb * tile) + ob.x, around > 0.0 ? v + ob.y : ob.z)).rgb - uOctM.xyz, octW(Rb * tile / uOctM.w * pxm, fade));
+    return uLump.z + mix(za, zb, wb) * inversesqrt(wa * wa + wb * wb);
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) - ivec2(uOffX, 0);
+    if (px.x < 0 || any(greaterThanEqual(px, uRes))) return;
+    vec2 ndc = (vec2(px) + 0.5) / vec2(uRes) * 2.0 - 1.0;
+    vec3 rd = normalize(uCamF + uCamR * ndc.x * uTanHalf * float(uRes.x) / float(uRes.y) + uCamU * ndc.y * uTanHalf);
+    // the host's own scene: where its surface lies along this ray
+    float tStop = 1e30, eyeOut = 1e6;
+    if (uDepthPar.x > 0.5) {
+        float d = texelFetch(uDepth, ivec2((vec2(px) + 0.5) / vec2(uRes) * vec2(uDepthSize)), 0).r;
+        bool rev = uDepthPar.w > 0.5;
+        if (rev ? d > 1e-7 : d < 0.9999999) {
+            float nf = uDepthPar.y * uDepthPar.z, span = uDepthPar.z - uDepthPar.y;
+            float eye = rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span);
+            tStop = eye / max(dot(rd, uCamF), 1e-4);
+            eyeOut = min(eye, 1e6);
+        }
+    }
+    float ph = phase(dot(rd, uSunDir));
+    vec3 L = vec3(0.0);
+    float T = 1.0;
+    vec3 Tc = vec3(1.0);                   // (p151b) the let-through by colour (T is its green)
+    float fT0 = 0.0, fW = 0.0, fM = 0.0, fM2 = 0.0;
+    vec4 tl = texelFetch(uTiles, ivec2(floor((vec2(px) + 0.5) / float(uTile))), 0);
+    // (p147c) two lists: the fine tile's (x, y: where it begins and how many) and its coarse tile's (z, w: the wide segments,
+    // binned by tiles some times as wide), each nearest first; read together, the smaller number first (the segments are
+    // numbered nearest first)
+    int first = int(tl.x + 0.5), many = min(int(tl.y + 0.5), uMost);
+    int firstC = int(tl.z + 0.5), manyC = min(int(tl.w + 0.5), uMost);
+    int kF = 0, kC = 0;
+    int sF = many > 0 ? listAt(first) : 1 << 30, sC = manyC > 0 ? listAt(firstC) : 1 << 30;
+    float N = float(uSamples);
+    for (int k = 0; k < many + manyC; k++) {
+        if (max(max(Tc.r, Tc.g), Tc.b) < 0.002) break;
+        int s;
+        if (sF <= sC) { s = sF; kF++; sF = kF < many ? listAt(first + kF) : 1 << 30; }
+        else { s = sC; kC++; sC = kC < manyC ? listAt(firstC + kC) : 1 << 30; }
+        vec4 s0 = texelFetch(uSeg, ivec2(0, s), 0), s1 = texelFetch(uSeg, ivec2(1, s), 0);
+        vec3 A = s0.xyz, AB = s1.xyz - s0.xyz;
+        float len = max(length(AB), 1e-3);
+        vec3 ax = AB / len;
+        bool lumpy = uLump.x + uLump.y > 0.0;
+        float Wm = lumpy ? uLump2.w * uLump2.w : 1.0;  // the most the beads and the lumps together widen it
+        float rmax = 4.0 * max(s0.w, s1.w) * Wm;
+        // the ray against the cylinder of four radii round the axis's line (the camera at the origin; four of the widest a
+        // ray may find it, with the lumps)
+        float bb = dot(rd, ax);
+        vec3 rdp = rd - bb * ax;
+        vec3 wp = -A + dot(A, ax) * ax;
+        float a2 = dot(rdp, rdp);
+        float t0 = 0.0, t1 = 1e30, tc = 0.0, b2;
+        if (a2 > 1e-8) {
+            float wr = dot(wp, rdp);
+            tc = -wr / a2;
+            b2 = max(dot(wp, wp) - wr * wr / a2, 0.0);
+            if (b2 >= rmax * rmax) continue;
+            float hw = sqrt((rmax * rmax - b2) / a2);
+            t0 = tc - hw; t1 = tc + hw;
+        } else {
+            b2 = dot(wp, wp);
+            if (b2 >= rmax * rmax) continue;
+        }
+        // between the end planes: inside where (P - A).nA >= 0 and (P - B).nB <= 0
+        vec4 s3 = texelFetch(uSeg, ivec2(3, s), 0), s4 = texelFetch(uSeg, ivec2(4, s), 0);
+        vec3 nA = s3.xyz, nB = s4.xyz;
+        float dn = dot(rd, nA), cA = dot(A, nA);
+        if (abs(dn) < 1e-7) { if (cA > 0.0) continue; }
+        else if (dn > 0.0) t0 = max(t0, cA / dn);
+        else t1 = min(t1, cA / dn);
+        dn = dot(rd, nB);
+        float cB = dot(s1.xyz, nB);
+        if (abs(dn) < 1e-7) { if (cB < 0.0) continue; }
+        else if (dn > 0.0) t1 = min(t1, cB / dn);
+        else t0 = max(t0, cB / dn);
+        t0 = max(t0, 0.0); t1 = min(t1, tStop);
+        if (t1 <= t0) continue;
+        // the tube's size along this stretch: as at the ray's nearest to its axis
+        vec4 s2 = texelFetch(uSeg, ivec2(2, s), 0);
+        float u = clamp(dot(rd * clamp(tc, t0, t1) - A, ax) / len, 0.0, 1.0);
+        float r = mix(s0.w, s1.w, u), tau0 = mix(s2.x, s2.y, u);
+        // (with the lumps: a ray that could not see it however wide it found it looks no further)
+        if (lumpy && tau0 * Wm * exp(-0.5 * b2 / (r * r * Wm * Wm)) < uTauCut) continue;
+        vec4 s5 = texelFetch(uSeg, ivec2(5, s), 0);
+        vec4 s6 = texelFetch(uSeg, ivec2(6, s), 0);
+        vec3 Esun = s5.rgb, up = s6.xyz;
+        float om = s6.w > 0.0 ? s6.w : uOmega;      // (p146) its albedo: a burning thing's soot's, or the white smoke's
+        // (p151) a still fire's column: its lumps widen by its own law, -s6.w (r^2 = r0^2 + 2 K t), its albedo soot's
+        float Kseg = uLump2.y;
+        if (s6.w < 0.0) { Kseg = -s6.w; om = uOmegaSoot; }
+        // (p151b) soot's share of its extinction (a column's all soot; a burning thing's trail or a hit's puff by its albedo,
+        // between the white smoke's and soot's), its extinction and albedo by colour, and its face's old kappa
+        float sh = s6.w < 0.0 ? 1.0 : s6.w > 0.0 ? clamp((uOmega - s6.w) / max(uOmega - uOmegaSoot, 1e-4), 0.0, 1.0) : 0.0;
+        vec3 fx = mix(vec3(1.0), uSootF, sh), omc = om * mix(vec3(1.0), uSootW, sh);
+        bool spec = sh > 0.0 && (fx.r != 1.0 || fx.b != 1.0);
+        gKapOld = s6.w < 0.0 ? mix(uEdge.x, uEdge.w, uColEdge) : uEdge.w;
+        float wF = 1.0, relS = 1.0, relU = 1.0;
+        if (lumpy && a2 > 1e-8) {
+            // (p143b) the beads and the face, looked up where the ray passes nearest the axis (the beads) and where it meets
+            // the face (the lumps), on the segment's whole line: so that the two segments a ray passes through at a joint
+            // look them up at one place
+            vec4 s7 = texelFetch(uSeg, ivec2(7, s), 0);
+            vec3 xA = texelFetch(uSeg, ivec2(8, s), 0).xyz, xB = texelFetch(uSeg, ivec2(9, s), 0).xyz;      // (p151c)
+            vec2 arc = vec2(s3.w, s4.w);
+            float tn0 = max(tc, 0.0), W = uLump2.w;
+            vec4 q = trailAt(rd * tn0, A, s1.xyz, nA, nB, xA, xB, s7, arc);
+            // (none finer than a few pixels: lumps the picture cannot hold come out as grain that shimmers as the camera
+            // moves; nor a face crisper than that, for the same reason)
+            // (pxr: a sixth of a radius, in pixels; the first lumps are a sixth of their tile along)
+            float kap = kappaAt(q.y);
+            float pxr = sqrt(q.z * q.z + 2.0 * Kseg * q.y) / max(tn0, 1e-3) * uPix / 6.0;
+            float seen = smoothstep(1.5, 4.0, pxr * uLump.w * kap);
+            float fF = uLump.x * seen, fB = uLump.y * smoothstep(1.5, 4.0, pxr * uLump2.x);
+            if (fB > 1e-3) r *= clamp(exp(2.0 * fB * (mapAt(q, uLump2.x, 0.0, s5.w + 101.0, false, sqrt(a2) * uPix / max(tn0, 1e-3), uOct.xy, Kseg) - uLump.z)), 1.0 / W, W);
+            float R = r * mix(4.0, kap, seen);
+            if (fF > 1e-3) {
+                // (read where the ray meets the cylinder the face reaches out to at most: on the face's own radius the
+                // place it is read at swings round fast as a ray nears grazing, and the outline breaks into slivers with
+                // the sky between them and the trail)
+                float Rq = R * W;
+                float tf = b2 < Rq * Rq ? tc - sqrt((Rq * Rq - b2) / a2) : tc;
+                vec4 qf = trailAt(rd * max(tf, 0.0), A, s1.xyz, nA, nB, xA, xB, s7, arc);
+                float pxm = sqrt(a2) * uPix / max(tf, 1e-3);
+                float m0 = mapAt(qf, uLump.w, uAround, s5.w, true, pxm, uOct.xy, Kseg);
+                wF = clamp(exp(2.0 * fF * (m0 - uLump.z)), 1.0 / W, W);
+                R *= wF;
+                if (uRelief.x > 0.0) {
+                    // (p143c) the face's own slopes in the light: its normal, the radial way tipped by how its radius
+                    // R(s, theta) = R0 w rises along the trail and round it (the map's slopes, taken over a step), the
+                    // sun's light (once scattered and more) on it as much brighter as it faces the sun more than the
+                    // smooth tube does there, the sky's as it faces up more. Without it a lumpy tube is a cut-out: crisp
+                    // lumps round a smooth grey inside (ksp/build/run_s232/zoom_12.jpg); with the step a tenth of the
+                    // smallest lumps' a rope of popcorn, with crease shadows dirty blots (proto/out/trail_lumps_t_cmp.png,
+                    // u_cmp.png).
+                    vec3 Pf = rd * max(tf, 0.0);
+                    float fa = dot(Pf - A, nA), fb = dot(s1.xyz - Pf, nB);
+                    float uf = clamp(fa / max(fa + fb, 1e-4), 0.0, 1.0);
+                    vec3 tnf = normalize(mix(nA, nB, uf)), xrf = mix(xA, xB, uf);
+                    vec3 xf = xrf - dot(xrf, tnf) * tnf;                     // (p151c: trailAt's frame)
+                    float xf2 = dot(xf, xf);
+                    xf = xf2 > 1e-6 ? xf * inversesqrt(xf2) : normalize(cross(tnf, abs(tnf.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+                    vec3 er = cos(qf.w) * xf + sin(qf.w) * cross(tnf, xf);
+                    vec3 et = cross(tnf, er);
+                    // (p143d: the two steps as long as each other where the map is read: round lumps, the same step)
+                    float hs = uRelief.y * r * kap * uLump.w, ht = hs / Rq;
+                    vec4 qs = qf, qt = qf;
+                    qs.x += hs; qt.w += ht;
+                    // (p143e: the slopes from octaves faded sooner than the shape's: a slope makes the most of the finest)
+                    float m1 = uOct.z != uOct.x || uOct.w != uOct.y ? mapAt(qf, uLump.w, uAround, s5.w, true, pxm, uOct.zw, Kseg) : m0;
+                    float gS = 2.0 * fF * (mapAt(qs, uLump.w, uAround, s5.w, true, pxm, uOct.zw, Kseg) - m1) / hs;
+                    float gT = 2.0 * fF * (mapAt(qt, uLump.w, uAround, s5.w, true, pxm, uOct.zw, Kseg) - m1) / ht;
+                    vec3 nf = normalize(er - R * gS * tnf - gT * et);
+                    relS = clamp(1.0 + uRelief.x * (dot(nf, uSunDir) - dot(er, uSunDir)), 0.2, 2.0);
+                    relU = clamp(1.0 + 0.5 * uRelief.x * (dot(nf, up) - dot(er, up)), 0.5, 1.5);
+                }
+            }
+            if (b2 >= R * R) continue;
+            float hc = sqrt((R * R - b2) / a2);
+            t0 = max(t0, tc - hc); t1 = min(t1, tc + hc);
+            if (t1 <= t0) continue;
+        }
+        // (the beads keep the smoke a metre of trail holds; a lump of the face swells the tube there, its middle as dense)
+        float sig0 = tau0 / (r * 2.5066283);
+        float rf = r * mix(1.0, wF, uFill);
+        float g0 = sig0 * exp(-0.5 * b2 / (rf * rf));
+        float tau, amp = 0.0, kk = 0.0, e0 = 0.0;
+        if (a2 > 1e-8) {
+            kk = sqrt(a2) / (1.4142136 * rf);
+            amp = g0 * 1.2533141 * rf / sqrt(a2);
+            e0 = kErf(kk * (t0 - tc));
+            tau = amp * (kErf(kk * (t1 - tc)) - e0);
+        } else tau = g0 * (t1 - t0);
+        float rs = r, sig0s = sig0;
+        if (tau < uTauCut) continue;
+        float opac = 1.0 - exp(-tau);
+        // the frames its light is laid out in round the axis: from the sun's side, and from the up side
+        vec3 sp = uSunDir - dot(uSunDir, ax) * ax;
+        float sin2 = dot(sp, sp);
+        vec3 zs = dot(uSunDir, ax) >= 0.0 ? ax : -ax;
+        vec3 xs = sin2 > 1e-6 ? sp * inversesqrt(sin2) : normalize(cross(zs, abs(zs.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+        vec3 ys = cross(zs, xs);
+        float sins = sqrt(max(sin2, 0.0025)), sin2c = sins * sins;
+        vec3 ue = up - dot(up, ax) * ax;
+        float ue2 = dot(ue, ue);
+        vec3 ze = dot(up, ax) >= 0.0 ? ax : -ax;
+        vec3 xe = ue2 > 1e-6 ? ue * inversesqrt(ue2) : normalize(cross(ze, abs(ze.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+        vec3 ye = cross(ze, xe);
+        float sunK = sig0s * (rs / sins) * 1.2533141;
+        for (int j = 0; j < uSamples; j++) {
+            // the sample at the middle of its share of the stretch's opacity
+            float tj = -log(1.0 - (float(j) + 0.5) / N * opac);
+            float t = a2 > 1e-8 ? tc + kErfInv(clamp(e0 + tj / amp, -0.999999, 0.999999)) / kk : t0 + tj / g0;
+            t = clamp(t, t0, t1);
+            vec3 P = rd * t - A;
+            float along = dot(P, ax);
+            vec3 perp = P - along * ax;
+            float uj = clamp(along / len, 0.0, 1.0);
+            float rho = length(perp) / rs;
+            // the sun's depth to here through the (smooth) tube: an erf (the sun's way leaves the tube by its side)
+            float xp = dot(perp, sp);
+            float b2s = max(dot(perp, perp) - xp * xp / sin2c, 0.0);
+            float tauS = sunK * exp(-0.5 * b2s / (rs * rs)) * (1.0 + kErf(-xp / sin2c * sins / (1.4142136 * rs)));
+            float als = atan(dot(perp, ys), dot(perp, xs));
+            if (als < 0.0) als += 2.0 * PI;
+            float ale = atan(dot(perp, ye), dot(perp, xe));
+            if (ale < 0.0) ale += 2.0 * PI;
+            vec3 Ss = mix(lit(s2.z, 0.0, rho, als), lit(s2.w, 0.0, rho, als), uj);
+            vec3 Su = mix(lit(s2.z, 1.0, rho, ale), lit(s2.w, 1.0, rho, ale), uj);
+            float dO = T * opac / N;
+            // (p143c: the sun's light by the face's slope there, fully once scattered, 0.6 of the way more than once; the
+            // sky's and the ground's by how much more it faces up)
+            if (spec) {
+                // (p151b) each colour's share of the light between the sample's two ends (green's let-through there eA, eB),
+                // and the sun's way to it by colour
+                float eA = 1.0 - float(j) / N * opac, eB = max(1.0 - float(j + 1) / N * opac, 0.0);
+                vec3 dOc = Tc * (pow(vec3(eA), fx) - pow(vec3(eB), fx));
+                L += dOc * omc * (ph * Esun * exp(-tauS * fx) * relS + Ss * mix(1.0, relS, 0.6) + Su * relU);
+            }
+            else L += Tc * (opac / N) * omc * (ph * Esun * exp(-tauS) * relS + Ss * mix(1.0, relS, 0.6) + Su * relU);
+            if (uStats > 0.5) {
+                if (fW <= 0.0) fT0 = t;
+                float dt = t - fT0;
+                fW += dO; fM += dO * dt; fM2 += dO * dt * dt;
+            }
+        }
+        Tc *= spec ? pow(vec3(1.0 - opac), fx) : vec3(1.0 - opac);
+        T = Tc.g;
+    }
+    // (p152) the tubes' shadow on the host's scene: the sun's optical depth from its surface here through the tubes whose
+    // shadows were binned over this pixel, and the scene's light let through as the windows' shadow lets it (view.comp's
+    // sceneShade), folded into what the picture lets through of it
+    if (uShadow > 0.5 && tStop < 1e29) {
+        vec3 Q = rd * tStop;
+        vec4 st = texelFetch(uShadowTiles, ivec2(floor((vec2(px) + 0.5) / float(uShadowTile))), 0);
+        int sf = int(st.x + 0.5), sn = min(int(st.y + 0.5), uMost);
+        vec3 tauSun = vec3(0.0);
+        for (int k = 0; k < sn; k++) {
+            int ss = listAt(sf + k);
+            float ts = sunThrough(ss, Q);
+            if (ts <= 0.0) continue;
+            // (p151b: by colour, as the light above: a thin soot's shadow reddish brown)
+            float w6 = texelFetch(uSeg, ivec2(6, ss), 0).w;
+            float shs = w6 < 0.0 ? 1.0 : w6 > 0.0 ? clamp((uOmega - w6) / max(uOmega - uOmegaSoot, 1e-4), 0.0, 1.0) : 0.0;
+            tauSun += ts * mix(vec3(1.0), uSootF, shs);
+        }
+        Tc *= uShadowAmb + (1.0 - uShadowAmb) * exp(-tauSun);
+        T = Tc.g;
+    }
+    imageStore(oImg, px, vec4(L, T));
+    if (uStats > 0.5) {
+        float fMean = fW > 1e-5 ? fM / fW : 0.0;
+        float fSd = fW > 1e-5 ? sqrt(max(fM2 / fW - fMean * fMean, 0.0)) : 0.0;
+        imageStore(oAux, px, vec4(fW > 1e-5 ? fT0 + fMean : 1e30, fSd, fW, 1.0));
+    }
+    else imageStore(oAux, px, vec4(eyeOut, Tc.r, Tc.b, 0.0));    // (p151b: the red's and the blue's let-through, for composite.comp)
+}

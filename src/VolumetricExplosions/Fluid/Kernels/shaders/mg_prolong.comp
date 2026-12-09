@@ -1,0 +1,10 @@
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uLN;            // fine level size
+uniform sampler3D uP, uPc, uBeta;
+layout(r32f, binding = 0) uniform writeonly image3D oP;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uLN))) return;
+    float p = texelFetch(uP, c, 0).r + texture(uPc, (vec3(c) + 0.5) / vec3(uLN)).r;
+    imageStore(oP, c, vec4(texelFetch(uBeta, c, 0).r > 0.0 ? p : 0.0));
+}

@@ -52,10 +52,40 @@ uniform vec4 _ShockSky;      // rgb: the sky's light (the same), w: for the firs
 uniform vec4 _ShockFire;     // rgb: the fire's light, as it lights the smoke a fireball's radius from it (the same), w: for the first front, a nuclear explosion's: how far over where it went off its head's middle now stands, metres (0: its fire is where it went off)
 uniform sampler2D _VolScene; // the picture so far
 uniform sampler2D _CameraDepthTexture;
+// (Since 2026-11-23: the explosions' own smoke in front, as sprite.glsl reads it. The smoke is see-through and is not in the
+// picture of depths: what stood behind a cloud near the camera was taken for what the pixel showed, and where that lay beyond
+// the shell the cloud was bent with it, by as much as the ground or the buildings behind it each were. As a front passed the
+// camera the cloud came apart along their outlines for a frame or two: ksp-volumetric-explosions issue 3's films of 2026-11-23,
+// ve3_near at 5.83 s. Now only the light come through the smoke from beyond the shell is bent, and the cloud a big blast leaves
+// behind its front is hidden by the smoke in front of it. _ShockSmoke.x 0 (Settings.TestShockSmoke 1): as until then.)
+uniform vec4 _ShockSmoke;    // x: 1 to go by the smoke in front (Air.Shocks)
+uniform vec4 _VolCamera;     // (Air.ForCamera) w: what the smoke's depths are kept times (this camera's)
+uniform vec4 _VolFrontOn;    // (Layers) x: 1 if its picture of the smoke in front was drawn for this camera this frame
+uniform sampler2D _VolFront;      // (Layers) the nearest patch's: how much it hides, where its smoke lies on the whole, how widely; and how much the rest hide
+uniform sampler2D _VolFront1;     // (Layers) the rest's: where their smoke lies on the whole, how widely
 in vec2 vs_TEXCOORD0;
 out vec4 SV_Target0;
 
 float shade;
+vec4 smokeNear;              // (this pixel's smoke in front, as _VolFront has it: nothing where x and w are 0)
+vec2 smokeRest;
+
+// How much of smoke that lies at `d` on the whole, spread `w` along the ray, lies in front of `z` (all times the camera's scale): as sprite.glsl.
+float before(float z, float d, float w, float least)
+{
+    return 1.0 / (1.0 + exp(-clamp(1.702 * (z - d) / sqrt(w * w + least * least), -30.0, 30.0)));
+}
+
+// How much of what lies `metres` off along this pixel's line of sight shows through the explosions' smoke in front of it (1: all of it, where there is none).
+float through(float metres)
+{
+    if (smokeNear.x <= 0.0 && smokeNear.w <= 0.0) return 1.0;
+    float scale = max(_VolCamera.w, 1e-6);
+    float z = metres * scale;
+    // (never sharper than a few tenths of a metre, more further off: as sprite.glsl)
+    float least = (0.3 + 0.004 * metres) * scale;
+    return (1.0 - smokeNear.x * before(z, smokeNear.y, smokeNear.z, least)) * (1.0 - smokeNear.w * before(z, smokeRest.x, smokeRest.y, least));
+}
 
 // Across a front, from one width inside it (-1) to one width outside (1): nothing right at it, the picture
 // drawn towards it from both sides, and nothing again a width away. (4.68: so that the most is 1.)
@@ -91,8 +121,9 @@ vec2 front(vec4 c, vec4 p, vec4 g, vec3 rd, float scene)
         {
             // (pushed further than a part of its own width, the picture would fold over on itself)
             float most = min(p.x, 0.2 * wide / (along * span)) * part * ripple(d);
-            // Not what stands in front of the shell, nor (for a moment, as the front passes the camera) what is beside the camera.
-            most *= smoothstep(along - wide, along + wide, scene) * smoothstep(0.0, wide, along);
+            // Not what stands in front of the shell, nor (for a moment, as the front passes the camera) what is beside the camera;
+            // and of what lies beyond it, only as much as shows through the smoke in front of it.
+            most *= smoothstep(along - wide, along + wide, scene) * smoothstep(0.0, wide, along) * through(along);
             vec2 out2 = -vec2(dot(off, _ShockRight.xyz) / _ShockRight.w, dot(off, _ShockUp.xyz) / _ShockUp.w);
             float len = length(out2);
             if (len > 1e-4)
@@ -121,6 +152,7 @@ vec2 front(vec4 c, vec4 p, vec4 g, vec3 rd, float scene)
                 float metres = min(g.w * far * span, 0.2 * wide) * part * ripple(d);
                 // Only where what is seen there really is the ground (or as good as), if that can be told.
                 if (_ShockDepth.z > 0.5) metres *= 1.0 - smoothstep(0.04 * far + 0.5, 0.12 * far + 2.0, abs(scene - far));
+                metres *= through(far);
                 moved += screenOf(rd * far + h / r * metres) - screenOf(rd * far);
                 shade += p.w * metres / max(g.w * far * span, 1e-5);
             }
@@ -257,6 +289,8 @@ void vapour(vec4 c, vec4 v, vec4 g, vec3 rd, float scene, float capUp, float ste
             // thin bubble, brighter at its rim where the line of sight goes through more of it.)
             float hides = 1.0 - exp(-0.0005 * size * ends * (1.0 - exp(-0.5 * wet)) * lumpy * dt);
             if (dot(p, rd) > 0.0) hides *= 1.0 - smoke;
+            // (and hidden by as much of the explosions' smoke as lies in front of it: see through)
+            hides *= through(0.5 * (a + b));
             // Lit by the sun more on its sunward side (the cloud is thin: the far side still has some), and by the sky; and by
             // the fire inside it, far more where the fire is seen through it (small drops throw most of the light that meets
             // them on ahead: the shell between the eye and the fire glows with it).
@@ -282,6 +316,16 @@ void main()
         if (abs(depth - _ShockDepth.w) > 1e-5) scene = 1.0 / (_ShockDepth.x * depth + _ShockDepth.y) / max(dot(rd, _ShockAhead.xyz), 1e-3);
     }
     shade = 0.0;
+    smokeNear = vec4(0.0);
+    smokeRest = vec2(0.0);
+    if (_VolFrontOn.x > 0.5 && _ShockSmoke.x > 0.5)
+    {
+        // (the picture of the smoke in front is half the screen's size each way: see Layers.FrontPass)
+        ivec2 most = textureSize(_VolFront, 0) - 1;
+        ivec2 half_ = min(ivec2(gl_FragCoord.xy) / 2, most);
+        smokeNear = texelFetch(_VolFront, half_, 0);
+        smokeRest = texelFetch(_VolFront1, half_, 0).xy;
+    }
     vec2 moved = front(_ShockC0, _ShockP0, _ShockG0, rd, scene) + front(_ShockC1, _ShockP1, _ShockG1, rd, scene)
                + front(_ShockC2, _ShockP2, _ShockG2, rd, scene) + front(_ShockC3, _ShockP3, _ShockG3, rd, scene);
     moved += at * (0.5 * (0.3 + 0.35 * dot(at, at)) * _ShockPulse.x);

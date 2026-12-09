@@ -1,0 +1,38 @@
+// Optical depth from every cell towards the sun, by doubling instead of marching.
+// Along the sun's direction take samples one cell apart on the sun's dominant axis. Let S_k(x) be the optical depth of
+// the 2^k samples that start at x. Then S_k(x) = S_(k-1)(x) + S_(k-1)(x + 2^(k-1) samples): each pass doubles the
+// reach, so the whole window takes log2(cells) passes of two lookups, where a march takes a hundred lookups per cell.
+// The far half is read by interpolation, so far smoke casts a slightly softer shadow than near smoke: a penumbra,
+// much as the marched version's widening cone gave.
+// r: true depth; g: similarity-reduced (forward scattering counted as none); b: delta-Eddington scaled.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uLV;          // light volume size, cells
+uniform vec3 uOff;          // STAGE 0: one sample's step, in cells. STAGE 1: this pass's reach, in cells.
+#if STAGE == 0
+uniform sampler3D uO;       // extinction, absorption
+uniform float uLen;         // metres of path per sample
+uniform float uGeff, uFd;
+vec3 coef(vec3 uvw) {
+    if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec3(0.0);
+    vec2 o = textureLod(uO, uvw, 0.0).rg;
+    float sc = max(o.r - o.g, 0.0);
+    return vec3(o.r, o.r - uGeff * sc, o.r - uFd * sc);
+}
+#else
+uniform sampler3D uT;       // the sums so far
+#endif
+layout(rgba16f, binding = 0) uniform writeonly image3D oTau;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uLV))) return;
+    vec3 n = vec3(uLV);
+#if STAGE == 0
+    // the first two samples, at the middles of their stretches of path (half a step and one and a half steps out)
+    vec3 s = (coef((vec3(c) + 0.5 + 0.5 * uOff) / n) + coef((vec3(c) + 0.5 + 1.5 * uOff) / n)) * uLen;
+    imageStore(oTau, c, vec4(s, 0.0));
+#else
+    vec3 uvw = (vec3(c) + 0.5 + uOff) / n;
+    vec3 far = any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0))) ? vec3(0.0) : textureLod(uT, uvw, 0.0).rgb;
+    imageStore(oTau, c, vec4(texelFetch(uT, c, 0).rgb + far, 0.0));
+#endif
+}

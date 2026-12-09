@@ -1,0 +1,36 @@
+// A gauge, no part of a step (Tune.Budget, 2026-12-08): the white smoke the sources that make their gas would lay in
+// this wind cell if it were open, when it is solid. react.comp gives a solid cell a copy of the open cell over it and
+// returns before the sources, so what a source's shape holds under the land is never made; but the books' "told"
+// (FluidSim.Step, BGiven) is each source's whole made gas. In session 359's launch in one window the ground's cells held
+// 9 to 13% of told, and the open air as much less: this tells whether the sources' cones reaching into the land (a
+// pad's trench, the deck under a jet) are where it went. In budget.comp's units (the white per kilogram times the gas's
+// density as a share of the air's, summed over the smoke cells): x the white, y the gas.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "emit.glsl"
+uniform ivec3 uN;
+uniform int uR;
+uniform float uH, uDt, uTAmb;
+uniform sampler3D uSolid;
+layout(rgba32f, binding = 0) uniform writeonly image3D oSum;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uN))) return;
+    if (texelFetch(uSolid, c, 0).r < 0.5) return;
+    float white = 0.0, gas = 0.0;
+    float fine = uH / float(uR);
+    for (int k = 0; k < uR; k++) for (int j = 0; j < uR; j++) for (int i = 0; i < uR; i++) {
+        vec3 P = (vec3(c * uR + ivec3(i, j, k)) + 0.5) * fine;          // as react.comp's P, in the window's metres
+        for (int e = 0; e < uNumEm; e++) {
+            float rate = uEmPar[e].z;
+            if (!(rate < 0.0) || rate < -1e9) continue;                  // made gas only, as BGiven counts it
+            vec3 v;
+            float w = emWeight(e, P, v);
+            if (w <= 0.0) continue;
+            float room = uEmPar[e].w * w * uDt;                          // react.comp: e = vol w dt, the cell's room made
+            float dens = uTAmb / (uTAmb + uEmA[e].x);                    // the made gas's density, a share of the air's
+            white += room * dens * uEmB[e].y;
+            gas += room * dens;
+        }
+    }
+    imageStore(oSum, c, vec4(white, gas, 0.0, 0.0));
+}

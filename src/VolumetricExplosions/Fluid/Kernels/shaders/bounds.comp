@@ -1,0 +1,30 @@
+// Where a window's smoke is. From a coarse level of the optical volume (16 cells a side at most), the densest smoke in
+// each slab across x, across y and across z: sixteen texels in a row, which the host reads back now and then to know
+// the box the smoke lies in. The picture pass then marches the window only inside that box: a trail's windows are a
+// kilometre and more across and all but empty, and stepping every ray through all of each doubled the frame's time.
+// (p154b) Sixteen more texels after them: the same across x and across z, counting only the cells from the y slab uFloor
+// up. A nuclear cloud's windows ask it (Lighting.BoundsFloor): the dust its front lifts lies on the ground out to most of
+// a kilometre and fills a fine window's floor from side to side at once, and the cloud over it must not be judged to
+// have reached the window's sides by it.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler3D uSrc;
+uniform ivec3 uSrcN;
+uniform int uFloor;
+layout(rgba16f, binding = 0) uniform writeonly image3D oB;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (c.y > 0 || c.z > 0 || c.x >= 32) return;
+    int s = c.x < 16 ? c.x : c.x - 16;
+    int f = c.x < 16 ? 0 : uFloor;
+    vec3 m = vec3(0.0);
+    for (int j = 0; j < 16; j++) {
+        for (int k = 0; k < 16; k++) {
+            ivec3 a = min(ivec3(s, j, k), uSrcN - 1), b = min(ivec3(j, s, k), uSrcN - 1), d = min(ivec3(j, k, s), uSrcN - 1);
+            float inA = s < uSrcN.x && j < uSrcN.y && k < uSrcN.z && j >= f ? 1.0 : 0.0;
+            float inB = j < uSrcN.x && s < uSrcN.y && k < uSrcN.z ? 1.0 : 0.0;
+            float inD = j < uSrcN.x && k < uSrcN.y && s < uSrcN.z && k >= f ? 1.0 : 0.0;
+            m = max(m, vec3(inA * texelFetch(uSrc, a, 0).r, inB * texelFetch(uSrc, b, 0).r, inD * texelFetch(uSrc, d, 0).r));
+        }
+    }
+    imageStore(oB, c, vec4(m, 0.0));
+}

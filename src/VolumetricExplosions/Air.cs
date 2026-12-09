@@ -67,6 +67,7 @@ namespace VolumetricExplosions
         internal List<Site> Sites => sites;        // (for the development build's readouts: see Layers.Whole)
 #endif
         readonly List<Scorch> marks = new List<Scorch>();
+        readonly List<Foam> foams = new List<Foam>();               // (p169e) the white water blasts at sea leave on it
         readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
         int placedFrame = -1, steppedFrame = -1, warheadsFrame = -1;
         bool complained;
@@ -80,6 +81,8 @@ namespace VolumetricExplosions
             Camera.onPreRender += ForCamera;
             Camera.onPostRender += AfterDrawing;
             StartCoroutine(AfterEachFrame());
+            // (since 2026-11-24: the simulated air, which makes the fire and smoke of blasts and the smoke of engines where it can run: see Fluid/Lab.cs)
+            Lab.Begin(gameObject);
         }
 
         // ---- the first explosion's first-time work, done ahead (2026-10-18)
@@ -381,6 +384,7 @@ namespace VolumetricExplosions
         void OnDestroy()
         {
             try { Paint.Back(); } catch (Exception) { }
+            Lab.End();
             Razing.Forget();
             Razing.Loud();
             sunShadow.Dispose();
@@ -410,6 +414,8 @@ namespace VolumetricExplosions
             Spares.Drop();
             foreach (Scorch m in marks) m.Dispose();
             marks.Clear();
+            foreach (Foam f in foams) f.Dispose();
+            foams.Clear();
             if (Instance == this) { Instance = null; Alive = 0; }
         }
 
@@ -438,6 +444,9 @@ namespace VolumetricExplosions
                         Plan plan = Plan.Make((Vector3d)blast.transform.position, blast.strength);
                         plan.warm = WarmingNow;
                         LastPlan = plan.label ?? "";
+                        // (its fire, its smoke and its dust the simulated air's to make, where that takes it: this patch then lays
+                        // only what that has none of, its sparks, its pieces, its shock front and its mark: see Site.Burst)
+                        plan.fluid = Lab.Blast(plan);
                         Site at = SiteFor(plan);
                         at.Explode(plan);
                         if (warming) { warmSite = at; warmBlasts.Add(blast); }
@@ -464,6 +473,7 @@ namespace VolumetricExplosions
         {
             Plan plan = Plan.Make(world, 0f);
             LastPlan = plan.label ?? "";
+            plan.fluid = Lab.Blast(plan);
             Site at = SiteFor(plan);
             at.Explode(plan);
         }
@@ -497,6 +507,9 @@ namespace VolumetricExplosions
                 Site.Nuclear n = Site.Nuclear.Make(plan, kilotons, over);
                 // (its blast, half its yield, told to the buildings of the space centre: 1.8 times as a burst on the ground)
                 Razing.Blast((Vector3)world, n.tnt * Mathf.Lerp(1f, 1.8f, Mathf.Clamp01(n.couple)), body.atmosphere ? (float)(FlightGlobals.getStaticPressure(world, body) * 1000.0) : 0f, 340f);
+                // ((p154) its cloud, its stem and its skirt simulated in the air where that can take them, Lab.Nuke: the patches
+                // here then lay only its flash, its light, its front and the cloud of condensation behind that)
+                n.LightOnly = Lab.Nuke(plan, n);
                 if (Staying() >= Most) LetOneGo(n);
                 var cap = Site.Make(plan);
                 sites.Add(cap);
@@ -516,8 +529,8 @@ namespace VolumetricExplosions
                 if (n.groundKnown && !n.water && !n.vacuum && n.couple > 0.05f)
                     Mark(new Plan { body = body, world = n.groundWorld, up = plan.up, surfacePoint = n.groundWorld, surfaceNormal = n.groundNormal, radius = n.Rmax },
                          n.Rmax * Mathf.Lerp(4f, 6.5f, n.couple), Mathf.Lerp(0.45f, 1f, n.couple));
-                if (n.skirt) Due(n, plan, Site.NukeSkirt, Time.time);
-                if (n.stem) Due(n, plan, Site.NukeStem, Time.time + 0.25f);
+                if (n.skirt && !n.LightOnly) Due(n, plan, Site.NukeSkirt, Time.time);
+                if (n.stem && !n.LightOnly) Due(n, plan, Site.NukeStem, Time.time + 0.25f);
                 return true;
             }
             catch (Exception ex)
@@ -622,7 +635,7 @@ namespace VolumetricExplosions
                 if (s.Riding) { flames++; continue; }               // (the flames of ships are counted by themselves: see MostFlames)
                 if (s.Leaving || s.Merging) continue;
                 staying++;
-                if (s.Vented && s.Unfed > 1f && (oldest == null || s.Unfed > oldest.Unfed)) oldest = s;
+                if (s.Vented && s.Unfed > 1f && !s.Climbing && (oldest == null || s.Unfed > oldest.Unfed)) oldest = s;
                 if (s.Cloudy && (cloud == null || s.Count < cloud.Count)) cloud = s;
             }
             if (staying < Most) return;
@@ -644,12 +657,14 @@ namespace VolumetricExplosions
 
         /// <summary>
         /// (LetOneGo: which of two patches to let go at once, the first rather than the second.) One thinning away already; else one
+        /// whose launch's cloud is not still climbing (since 2026-11-23, see Site.Climbing); else one
         /// that is not a nuclear explosion's (its cloud stands for minutes, and is the biggest thing in the sky); else the older nuclear
         /// explosion's; else the emptier, as before.
         /// </summary>
         static bool Rather(Site s, Site than)
         {
             if (s.Leaving != than.Leaving) return s.Leaving;
+            if (s.Climbing != than.Climbing) return !s.Climbing;
             if (s.IsNuke != than.IsNuke) return !s.IsNuke;
             if (s.IsNuke && s.NukeAge != than.NukeAge) return s.NukeAge > than.NukeAge;
             return s.Count < than.Count;
@@ -676,7 +691,7 @@ namespace VolumetricExplosions
             foreach (Site s in sites)
             {
                 if (n >= mergeable.Length) break;
-                if (s.Riding || s.Leaving || s.Merging || s.Merges || s.Cloudy || !s.Vented || s.Unfed < 3f || s.body != body) continue;
+                if (s.Riding || s.Leaving || s.Merging || s.Merges || s.Cloudy || s.Climbing || !s.Vented || s.Unfed < 3f || s.body != body) continue;
                 if (!s.Extent(out mergeAt[n], out mergeWide[n])) continue;
                 mergeable[n++] = s;
             }
@@ -795,8 +810,11 @@ namespace VolumetricExplosions
             float trench = 0f;
             if (exhaust.amount > 0.001f && exhaust.running > 0.02f && Pads.All.Count > 0 && Settings.TestYoung < 2f)
             {
-                trench = Pads.Into(exhaust, out Pad pad);
-                if (pad != null && trench > 0.01f) pad.Feed(exhaust, trench, Site.SmokeMade(exhaust, (float)exhaust.going.magnitude, SmokeQuality, out _, out _));
+                trench = Pads.Into(exhaust, out Pad pad, out float spill);
+                float padSmoke = pad != null && (trench > 0.01f || spill > 0.01f) ? Site.SmokeMade(exhaust, (float)exhaust.going.magnitude, SmokeQuality, out _, out _) : 0f;
+                // (and what of it lands on the deck round the grate, missing it, raises steam off the deck, since 2026-11-23: see Pad.Lands)
+                if (pad != null && spill > 0.01f) pad.Lands(exhaust, spill, padSmoke);
+                if (pad != null && trench > 0.01f) pad.Feed(exhaust, trench, padSmoke);
                 else
                 {
                     trench = 0f;
@@ -805,6 +823,10 @@ namespace VolumetricExplosions
                 }
             }
             bool flame = exhaust.fire > 0.01f && exhaust.rides != null && TakeFlame(exhaust);
+            // (an engine's flame drawn here: the simulated air then draws none of its own for it, see Fluid/Lab.cs)
+            // (p120b, with Tune.HostFires: only a flame said with no smoke, Engine Flames' own; a burning leak's or a wreck's flame
+            // that Fragmentation says took the air's engine flames, and their light, out of its picture while it burned)
+            if (flame && exhaust.kind != ExhaustKind.Plasma && (SmokeLab.Tune.HostFires < 0.5f || exhaust.amount <= 0.001f)) Lab.Flamed();
             bool smoke = false;
             if (exhaust.amount > 0.001f)
             {
@@ -908,11 +930,11 @@ namespace VolumetricExplosions
                 Site.Handoff first = s.Handing[0];
                 Vector3d at = body.position + body.BodyFrame.LocalToWorld(first.at.xzy).xzy;
                 Site to = s.TrailSite;
-                if (to == null || to.Leaving || !sites.Contains(to) || !to.Keeps(body, at))
+                if (to == null || to.Leaving || !sites.Contains(to) || !to.Keeps(body, at, s))
                 {
                     to = null;
                     for (int m = sites.Count - 1; m >= 0 && to == null; m--)
-                        if (!sites[m].Riding && sites[m].Keeps(body, at)) to = sites[m];
+                        if (!sites[m].Riding && sites[m].Keeps(body, at, s)) to = sites[m];
                     if (to == null)
                     {
                         Plan plan = Plan.Where(at);
@@ -1192,6 +1214,17 @@ namespace VolumetricExplosions
         }
 
         /// <summary>
+        /// (p169e, Tune.SeaFoam) The white water a blast in the sea or at its surface leaves on it, so far round (m), white by
+        /// <paramref name="comes"/> seconds (as the water it threw up comes down), lit as the day is (<paramref name="day"/>, 0 to 1).
+        /// </summary>
+        internal void Foam(Plan plan, float radius, float comes, float day)
+        {
+            if (plan == null || plan.body == null || Assets.Scorch == null || !(radius > 0.5f)) return;
+            if (foams.Count >= 12) { foams[0].Dispose(); foams.RemoveAt(0); }
+            foams.Add(new Foam(plan, radius, comes, day));
+        }
+
+        /// <summary>
         /// The lamps of the scene that may light smoke at night (see Site.TuneScene): its point lights and spotlights,
         /// but not those on ships (an engine's own light on its smoke is its fire's, see Site.VentLamp) and not ours.
         /// Looked for twice a second while there is smoke.
@@ -1229,9 +1262,17 @@ namespace VolumetricExplosions
             steppedFrame = Time.frameCount;
             float dt = Time.deltaTime;
             if (dt <= 0f) return;
+            Warp.Look();                // (how fast the game's clock runs: each patch steps by that, see SiteWarp.cs)
             clock.Restart();
 #if DEV
             if (Time.unscaledDeltaTime > 0.03f) LongFrame();
+            if (Time.unscaledDeltaTime > 0.3f) stallTrace = 4;
+            // (and for the six frames after a ship is loaded or let go: the grey frame of `cloud6` came as the crew car was let go, the frame no longer than its neighbours)
+            if (HighLogic.LoadedSceneIsFlight)
+            {
+                int loaded = FlightGlobals.VesselsLoaded.Count;
+                if (loaded != vesselsLoadedDev) { if (vesselsLoadedDev >= 0) stallTrace = 6; vesselsLoadedDev = loaded; }
+            }
             frameCollections = GC.CollectionCount(0);
             frameHeld = GC.GetTotalMemory(false);
 #endif
@@ -1309,6 +1350,9 @@ namespace VolumetricExplosions
 #endif
             Merging(dt);
             Deliver();
+            // (and the simulated air's frame, now that everything that feeds it has been said: the other mods' engines and small
+            // things when they were asked, above, and this mod's own burning pieces as the patches stepped: see Fluid/Lab.cs)
+            Lab.Step();
 #if DEV
             Mark(4);
 #endif
@@ -1347,7 +1391,9 @@ namespace VolumetricExplosions
             }
             long lap = System.Diagnostics.Stopwatch.GetTimestamp();
             for (int n = marks.Count - 1; n >= 0; n--)
-                if (!marks[n].Step(dt)) { marks[n].Dispose(); marks.RemoveAt(n); }
+                if (!marks[n].Step(dt * Warp.Rate)) { marks[n].Dispose(); marks.RemoveAt(n); }
+            for (int n = foams.Count - 1; n >= 0; n--)
+                if (!foams[n].Step(dt * Warp.Rate)) { foams[n].Dispose(); foams.RemoveAt(n); }
             Lap(15, ref lap);
             LastMs = (float)clock.Elapsed.TotalMilliseconds;
 #if DEV
@@ -1422,6 +1468,7 @@ namespace VolumetricExplosions
             long lap = System.Diagnostics.Stopwatch.GetTimestamp();
             foreach (Site s in sites) s.Place();
             foreach (Scorch m in marks) m.Place();
+            foreach (Foam f in foams) f.Place();
 #if DEV
             // (2026-11-16: where each patch and the camera stand against the ground at each frame's drawing, for a patch that shifts by what the craft is carried on)
             if (PlacesOn)
@@ -1447,6 +1494,20 @@ namespace VolumetricExplosions
             else layers.Off();
             Shake();
             Shocks();
+#if DEV
+            if (stallTrace > 0)
+            {
+                stallTrace--;
+                CelestialBody tb = FlightGlobals.currentMainBody;
+                var t = new System.Text.StringBuilder("[VolumetricExplosions] (dev) after a long frame: frame " + Time.frameCount + ", " + (Time.unscaledDeltaTime * 1000f).ToString("F0") + " ms on the wall, "
+                                                      + (Time.time - Time.fixedTime).ToString("F4") + " s past the step");
+                if (tb != null) t.Append(", camera " + Height(tb, eyeAt) + " m up");
+                t.Append(", the weather's sun " + Shader.GetGlobalVector("_WeatherShadowSun").ToString("F2") + " faded " + Shader.GetGlobalVector("_WeatherShadowFade").ToString("F2"));
+                t.Append("; the sun's-eye picture " + sunShadow.Trace());
+                foreach (Site s in sites) if (s.Count > 0) t.Append("\n    " + s.LightTrace() + (tb != null ? ", box " + Height(tb, s.BoxCentre) + " m up" : ""));
+                Debug.Log(t.ToString());
+            }
+#endif
             Lap(14, ref lap);
         }
 
@@ -1531,7 +1592,7 @@ namespace VolumetricExplosions
         }
 
         /// <summary>A shock front as it is drawn: a ball of this radius about this place, pushing the picture so far (in heights of the screen) where it is seen edge-on.</summary>
-        public struct Front { public Vector3 middle, up; public float radius, push; public bool ground; public Vector4 cloud; public Vector3 sun, sunLight, sky, fire; public float capUp, stem; }      // (cloud: see Site.Condense; 0, it leaves none)
+        public struct Front { public Vector3 middle, up; public float radius, push, thick; public bool ground, angle; public Vector4 cloud; public Vector3 sun, sunLight, sky, fire; public float capUp, stem; }      // (cloud: see Site.Condense; 0, it leaves none)
 
         CommandBuffer shockCommands;
         Camera shockCamera;
@@ -1614,10 +1675,16 @@ namespace VolumetricExplosions
                 }
                 shockMaterial.SetVector(frontMiddle[n], With(f.middle, f.radius));
                 // A front is a seventh as wide as it has spread, but never looks narrower than an eighth of the screen's height: it has to be seen.
-                shockMaterial.SetVector(frontPush[n], new Vector4(f.push, Mathf.Clamp(0.14f * f.radius, 2.5f, 20f), 0.12f, Mathf.Min(0.07f, 4f * f.push)));
-                shockMaterial.SetVector(frontGround[n], With(f.up, f.ground ? 1.2f * f.push : 0f));
+                // (p133, Tune.ShockReal: a front's push is the angle it bends light by, which spans that share of the screen's height; as
+                // wide as the front is thick, three pixels at the least.)
+                float push = f.angle ? f.push / (2f * tall) : f.push;
+                shockMaterial.SetVector(frontPush[n], new Vector4(push, f.angle ? f.thick : Mathf.Clamp(0.14f * f.radius, 2.5f, 20f),
+                                                                 f.angle ? 3f / Mathf.Max(1, camera.pixelHeight) : 0.12f, Mathf.Min(0.07f, 4f * push)));
+                shockMaterial.SetVector(frontGround[n], With(f.up, f.ground ? 1.2f * push : 0f));
             }
             shockMaterial.SetVector("_ShockPulse", new Vector4(pulse, 0.04f, 0f, 0f));
+            // (Since 2026-11-23 the bending goes by the smoke in front, as Layers draws it for this camera: see shock.glsl. Settings.TestShockSmoke 1: as until then.)
+            shockMaterial.SetVector("_ShockSmoke", new Vector4(Settings.TestShockSmoke == 1f ? 0f : 1f, 0f, 0f, 0f));
 
             shockCommands.Clear();
             shockCommands.Blit(BuiltinRenderTextureType.CameraTarget, picture);
@@ -1676,6 +1743,34 @@ namespace VolumetricExplosions
             }
             string said = moved + " of " + px.Length + " dots say something moved";
             if (moved > 0) said += ": between " + (x0 / (float)w).ToString("F2") + ", " + (y0 / (float)h).ToString("F2") + " and " + (x1 / (float)w).ToString("F2") + ", " + (y1 / (float)h).ToString("F2") + " of the picture (from its lower left); by " + (most * cam.pixelWidth).ToString("F2") + " pixels at the most, " + (sum / moved * cam.pixelWidth).ToString("F2") + " on the whole (" + (sumX / moved * cam.pixelWidth).ToString("F2") + " across and " + (sumY / moved * cam.pixelHeight).ToString("F2") + " up, on the whole)";
+            // ("save NAME": and the picture itself, to look at, as NAME.png in the bridge's pictures folder: grey as far as each dot
+            // says its pixel moved, from black for none to white for 32 pixels of the screen or more, evenly in the doubling; red
+            // where it says nothing moved at all, which with the camera moving should be only the sky straight ahead or behind.
+            // Since 2026-11-23, for issue 4: see Recipe.OwnMotion.)
+            if (arg != null && arg.StartsWith("save"))
+            {
+                var shown = new Texture2D(w, h, TextureFormat.RGB24, false);
+                var dots = new Color32[px.Length];
+                for (int i = 0; i < px.Length; i++)
+                {
+                    float m = Mathf.Sqrt(px[i].r * px[i].r + px[i].g * px[i].g);
+                    byte b = (byte)(255f * Mathf.Clamp01(Mathf.Log(1f + m * cam.pixelWidth, 2f) / 5.044f));
+                    dots[i] = m < 2e-4f ? new Color32(200, 0, 0, 255) : new Color32(b, b, b, 255);
+                }
+                shown.SetPixels32(dots);
+                shown.Apply();
+                var name = new System.Text.StringBuilder();
+                foreach (char ch in arg.Length > 5 ? arg.Substring(5) : "motion") if (char.IsLetterOrDigit(ch) || ch == '-' || ch == '_') name.Append(ch);
+                // (in ~/.ksp-ai-bridge as the bridge's own files are, as KeystoneCosts' Trace does: the runtime's "Personal" folder,
+                // which the other pictures here go to, is Documents on Windows, on the PC inside OneDrive)
+                string home = System.Environment.GetEnvironmentVariable(Application.platform == RuntimePlatform.WindowsPlayer ? "USERPROFILE" : "HOME");
+                if (string.IsNullOrEmpty(home)) home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.Personal);
+                string file = System.IO.Path.Combine(home, ".ksp-ai-bridge/pictures/" + (name.Length > 0 ? name.ToString() : "motion") + ".png");
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file));
+                System.IO.File.WriteAllBytes(file, shown.EncodeToPNG());
+                Destroy(shown);
+                said += "; saved " + file;
+            }
             // (and where each patch's box lies on the screen, to set beside it)
             if (Instance != null)
                 foreach (Site s in Instance.sites)
@@ -1944,6 +2039,176 @@ namespace VolumetricExplosions
             return said.Append(" | the sun's-eye camera: ").Append(Instance != null ? Instance.sunShadow.Parts() : "not running").ToString();
         }
         public static string SunBlock(string arg) => Instance != null ? Instance.sunShadow.Block(arg) : "not running";
+        /// <summary>(Development build: every renderer that throws the sun's shadow within the given metres of the craft (default 600), or
+        /// larger than 200 m anywhere, written to ~/.ksp-ai-bridge/pictures/casters-NAME.txt: its path, layer, kind, bounds and whether
+        /// a camera sees it. For comparing the scene before and after something.)</summary>
+        public static string Casters(string name)
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            Vector3 at = v != null ? v.transform.position : Vector3.zero;
+            var lines = new List<string>();
+            int all = 0;
+            foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            {
+                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy || r.shadowCastingMode == ShadowCastingMode.Off) continue;
+                all++;
+                Bounds b = r.bounds;
+                if ((b.center - at).magnitude - b.extents.magnitude > 600f && b.size.magnitude < 200f) continue;
+                string path = r.name;
+                for (Transform t = r.transform.parent; t != null; t = t.parent) path = t.name + "/" + path;
+                Material m = r.sharedMaterial;
+                lines.Add(path + " | layer " + r.gameObject.layer + " | " + r.GetType().Name + " " + r.shadowCastingMode + " | centre " + (b.center - at).ToString("F0") + " size " + b.size.ToString("F0")
+                          + " | seen " + r.isVisible + " | " + (m != null ? m.shader.name : "no material"));
+            }
+            lines.Sort(System.StringComparer.Ordinal);
+            string file = System.IO.Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.Personal), ".ksp-ai-bridge/pictures/casters-" + name + ".txt");
+            System.IO.File.WriteAllLines(file, lines.ToArray());
+            return lines.Count + " near casters of " + all + " (" + file + ")";
+        }
+
+        /// <summary>(Development build: "TAG x y [x y ...]": for each pixel of the flight camera's picture (from its top left), the
+        /// ground it shows, and from there toward the sun every collider and every shadow-throwing renderer's bounds in the way;
+        /// with the camera, the sun and the shadow settings, appended to ~/.ksp-ai-bridge/pictures/whatshades-TAG.txt.)</summary>
+        public static string WhatShades(string arg)
+        {
+            string[] w = arg.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : Camera.main;
+            Light sun = Sun.Instance != null ? Sun.Instance.sunLight : null;
+            if (cam == null || sun == null || w.Length < 3) return "no camera or sun, or no pixel";
+            Vessel v = FlightGlobals.ActiveVessel;
+            Vector3 origin = v != null ? v.transform.position : Vector3.zero;
+            Vector3 toSun = -sun.transform.forward;
+            var o = new System.Text.StringBuilder();
+            o.Append("frame ").Append(Time.frameCount).Append(" camera ").Append(cam.name).Append(" at ").Append((cam.transform.position - origin).ToString("F1")).Append(" looking ").Append(cam.transform.forward.ToString("F3"))
+             .Append(" fov ").Append(cam.fieldOfView.ToString("F1")).Append(" near ").Append(cam.nearClipPlane).Append(" far ").Append(cam.farClipPlane).Append(" pixels ").Append(cam.pixelWidth).Append("x").Append(cam.pixelHeight)
+             .Append("; to the sun ").Append(toSun.ToString("F4")).Append(" (").Append((Mathf.Asin(Vector3.Dot(toSun, (cam.transform.position - FlightGlobals.currentMainBody.position).normalized)) * Mathf.Rad2Deg).ToString("F1")).Append(" deg up)")
+             .Append("; shadows ").Append(QualitySettings.shadowProjection).Append(" ").Append(QualitySettings.shadowDistance).Append(" m split ").Append(QualitySettings.shadowCascade4Split.ToString("F4"))
+             .Append(" bias ").Append(sun.shadowBias).Append(" normal ").Append(sun.shadowNormalBias).Append(" near plane ").Append(sun.shadowNearPlane).Append('\n');
+            for (int k = 1; k + 1 < w.Length; k += 2)
+            {
+                float x = float.Parse(w[k], System.Globalization.CultureInfo.InvariantCulture), y = float.Parse(w[k + 1], System.Globalization.CultureInfo.InvariantCulture);
+                Ray ray = cam.ScreenPointToRay(new Vector3(x * cam.pixelWidth / 1920f, cam.pixelHeight - y * cam.pixelHeight / 1080f, 0f));
+                RaycastHit[] hits = Physics.RaycastAll(ray, 30000f, ~0, QueryTriggerInteraction.Ignore);
+                System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+                o.Append("pixel ").Append(x).Append(",").Append(y).Append(": ");
+                if (hits.Length == 0) { o.Append("no ground\n"); continue; }
+                RaycastHit g = hits[0];
+                Vector3 p = g.point;
+                o.Append("ground ").Append(PathOf(g.collider.transform)).Append(" layer ").Append(g.collider.gameObject.layer).Append(" at ").Append((p - origin).ToString("F1")).Append(", ").Append(g.distance.ToString("F1"))
+                 .Append(" m from the camera, ").Append(Vector3.Dot(p - cam.transform.position, cam.transform.forward).ToString("F1")).Append(" m deep\n");
+                foreach (RaycastHit h in Physics.RaycastAll(p + toSun * 0.05f, toSun, 30000f, ~0, QueryTriggerInteraction.Collide))
+                    o.Append("    sunward collider ").Append(PathOf(h.collider.transform)).Append(" layer ").Append(h.collider.gameObject.layer).Append(" at ").Append(h.distance.ToString("F1")).Append(" m").Append(h.collider.isTrigger ? " (trigger)" : "").Append('\n');
+                var sunRay = new Ray(p + toSun * 0.05f, toSun);
+                foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+                {
+                    if (r == null || !r.enabled || !r.gameObject.activeInHierarchy || r.shadowCastingMode == ShadowCastingMode.Off) continue;
+                    if (!r.bounds.IntersectRay(sunRay, out float along)) continue;
+                    o.Append("    sunward renderer ").Append(PathOf(r.transform)).Append(" layer ").Append(r.gameObject.layer).Append(" ").Append(r.GetType().Name).Append(" at ").Append(along.ToString("F1"))
+                     .Append(" m, bounds ").Append(r.bounds.size.ToString("F0")).Append(" seen ").Append(r.isVisible).Append('\n');
+                }
+            }
+            string file = System.IO.Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.Personal), ".ksp-ai-bridge/pictures/whatshades-" + w[0] + ".txt");
+            System.IO.File.AppendAllText(file, o.ToString());
+            return o.ToString();
+        }
+        static readonly Dictionary<Renderer, ShadowCastingMode> castingWas = new Dictionary<Renderer, ShadowCastingMode>();
+        static readonly Dictionary<Renderer, bool> receivingWas = new Dictionary<Renderer, bool>();
+        static Vector3 heldSplit = new Vector3(-1f, 0f, 0f);
+        static void HoldSplit(Camera c) { if (heldSplit.x >= 0f) QualitySettings.shadowCascade4Split = heldSplit; }
+        /// <summary>(Development build, for trying the game's own shadows:
+        /// * "stable" or "close": the bands' fit;
+        /// * "bias X", "normal X": the sun's depth and normal bias (the game sets the normal bias again every frame);
+        /// * "nearoffset X": how far the bands' near plane is drawn back toward the sun (Unity's, 3 by default), against the
+        ///   stretching of long triangles in front of it;
+        /// * "split A B C": the bands' splits held so from every camera's cull (the game sets them every frame), "split off" let go;
+        /// * "terrain off [NAME | near R | far R]": the planet's ground patches throw no shadow: all of them, only the one whose name
+        ///   has NAME in it with its finer patches (a patch's children add a digit to its name), or those whose bounds come within
+        ///   R metres of the craft, or not; "terrain on": every one switched off given
+        ///   back, those in the game's pool too;
+        /// * "ksc off|on": the space centre's ground models the same;
+        /// * "terrain recv off|on", "ksc recv off|on": the ground patches, or the space centre's ground models, take no shadow
+        ///   (receive none), or as they were: which of them a shadow lies on.)</summary>
+        public static string GameShadows(string arg)
+        {
+            string[] w = (arg ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            Light sun = Sun.Instance != null ? Sun.Instance.sunLight : null;
+            int changed = 0;
+            float F(int i) => float.Parse(w[i], System.Globalization.CultureInfo.InvariantCulture);
+            if (w.Length > 0 && w[0] == "stable") QualitySettings.shadowProjection = ShadowProjection.StableFit;
+            if (w.Length > 0 && w[0] == "close") QualitySettings.shadowProjection = ShadowProjection.CloseFit;
+            if (w.Length > 1 && w[0] == "bias" && sun != null) sun.shadowBias = F(1);
+            if (w.Length > 1 && w[0] == "normal" && sun != null) sun.shadowNormalBias = F(1);
+            if (w.Length > 1 && w[0] == "nearoffset") QualitySettings.shadowNearPlaneOffset = F(1);
+            if (w.Length > 1 && w[0] == "split")
+            {
+                Camera.onPreCull -= HoldSplit;
+                heldSplit.x = -1f;
+                if (w[1] != "off" && w.Length > 3) { heldSplit = new Vector3(F(1), F(2), F(3)); Camera.onPreCull += HoldSplit; }
+            }
+            if (w.Length > 2 && (w[0] == "terrain" || w[0] == "ksc") && w[1] == "recv")
+            {
+                if (w[2] == "on")
+                {
+                    foreach (var k in receivingWas) if (k.Key != null) { k.Key.receiveShadows = k.Value; changed++; }
+                    receivingWas.Clear();
+                }
+                else
+                    foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+                    {
+                        if (r == null) continue;
+                        string path = PathOf(r.transform);
+                        if (!(w[0] == "terrain" ? path.Contains("PQStorage") : path.Contains("/KSC/") && (path.Contains("ground") || path.Contains("Ground")))) continue;
+                        if (!receivingWas.ContainsKey(r)) receivingWas[r] = r.receiveShadows;
+                        r.receiveShadows = false;
+                        changed++;
+                    }
+            }
+            if (w.Length > 1 && (w[0] == "terrain" || w[0] == "ksc") && w[1] == "on")
+            {
+                foreach (var k in castingWas) if (k.Key != null) { k.Key.shadowCastingMode = k.Value; changed++; }
+                castingWas.Clear();
+            }
+            if (w.Length > 1 && (w[0] == "terrain" || w[0] == "ksc") && w[1] == "off")
+            {
+                Vessel v = FlightGlobals.ActiveVessel;
+                Vector3 at = v != null ? v.transform.position : Vector3.zero;
+                bool byReach = w.Length > 3 && (w[2] == "near" || w[2] == "far");
+                foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+                {
+                    if (r == null) continue;
+                    string path = PathOf(r.transform);
+                    bool mine = w[0] == "terrain" ? path.Contains("PQStorage") : path.Contains("/KSC/") && (path.Contains("ground") || path.Contains("Ground"));
+                    if (!mine) continue;
+                    if (byReach) { if ((Mathf.Sqrt(r.bounds.SqrDistance(at)) < F(3)) != (w[2] == "near")) continue; }
+                    else if (w.Length > 2 && !r.name.Contains(w[2])) continue;
+                    if (!castingWas.ContainsKey(r)) castingWas[r] = r.shadowCastingMode;
+                    r.shadowCastingMode = ShadowCastingMode.Off;
+                    changed++;
+                }
+            }
+            return "the game's shadows " + QualitySettings.shadowProjection + ", bias " + (sun != null ? sun.shadowBias.ToString() : "?") + ", normal " + (sun != null ? sun.shadowNormalBias.ToString() : "?")
+                + ", near plane offset " + QualitySettings.shadowNearPlaneOffset + ", split " + QualitySettings.shadowCascade4Split.ToString("F4") + (heldSplit.x >= 0f ? " (held)" : "") + "; renderers changed " + changed;
+        }
+        static string PathOf(Transform t) { string s = t.name; for (Transform u = t.parent; u != null; u = u.parent) s = u.name + "/" + s; return s; }
+
+        /// <summary>(Development build: every handler on the cameras' three global steps, in the order they run, and how many sun's-eye
+        /// cameras there are: a copy of a mod left running after a development reload shows twice.)</summary>
+        public static string Hooks()
+        {
+            var said = new System.Text.StringBuilder();
+            void List(string step, System.Delegate d)
+            {
+                said.Append(step).Append(':');
+                if (d != null) foreach (System.Delegate h in d.GetInvocationList()) said.Append(' ').Append(h.Method.DeclaringType != null ? h.Method.DeclaringType.FullName : "?").Append('.').Append(h.Method.Name).Append(h.Target == null ? "(static)" : "#" + (h.Target.GetHashCode() % 1000)).Append(';');
+                said.Append(" | ");
+            }
+            List("onPreCull", Camera.onPreCull);
+            List("onPreRender", Camera.onPreRender);
+            List("onPostRender", Camera.onPostRender);
+            int eyes = 0;
+            foreach (Camera c in Resources.FindObjectsOfTypeAll<Camera>()) if (c.name.StartsWith("VolumetricExplosions the sun's view")) eyes++;
+            return said.Append("sun's-eye cameras: ").Append(eyes).Append("; Addons: ").Append(UnityEngine.Object.FindObjectsOfType<Addon>().Length).ToString();
+        }
 #if DEV
         /// <summary>(Development build: how high each patch's bits stand over the ground, in bands, the earth of an explosive's jets apart: see Site.Heights.)</summary>
         public static string Heights(string _)
@@ -1962,6 +2227,11 @@ namespace VolumetricExplosions
             return said.ToString();
         }
         public static bool PlacesOn;
+        // (2026-11-23: the smoke went grey for one frame, its shadow on the ground nearly gone, the frame after the game stood still
+        // for 0.7 s as the crew car beside the pad was let go, the rocket 2.25 km off (rs_cloud_long, frame 713, in `cloud4` and
+        // `cloud5` alike). For the four frames after any frame of over 0.3 s: what each patch's light was made of, and what the
+        // sun's-eye picture held, into the log.)
+        int stallTrace, vesselsLoadedDev = -1;
         static readonly List<string> PlacesLog = new List<string>();
         static string Height(CelestialBody b, Vector3 world) { Vector3d r = b.GetRelSurfacePosition((Vector3d)world); return (r.magnitude - b.Radius).ToString("F3"); }
         /// <summary>(Development build, 2026-11-16: "on" begins keeping, for each frame's drawing, how high over the sea the camera and each patch's root and box stand; anything else says the last forty frames kept.)</summary>
@@ -2083,6 +2353,46 @@ namespace VolumetricExplosions
 #endif
 #endif
 
+        /// <summary>(The sun as the smoke takes it: the game's sun lamp (Sun.Instance's, which Kopernicus sets afresh every frame
+        /// from its own curve), the scene's other sunlike lamps, the sky's light, and what each patch made of them. Added on
+        /// 2026-11-23 when the pad's cloud stood blown out white beside Parallax Continued, on Kopernicus.)</summary>
+        public static string SunNow()
+        {
+            var say = new System.Text.StringBuilder();
+            Sun s = Sun.Instance;
+            Light lamp = s != null ? s.GetComponent<Light>() : null;
+            say.Append("Sun.Instance ").Append(s == null ? "none" : s.GetType().FullName + " '" + s.name + "'");
+            if (lamp != null) say.Append(": colour ").Append(lamp.color.ToString()).Append(", intensity ").Append(lamp.intensity.ToString("G4"))
+                                 .Append(lamp.enabled ? "" : " (off)").Append(", shadows ").Append(lamp.shadowStrength.ToString("F2"));
+            foreach (Light l in UnityEngine.Object.FindObjectsOfType<Light>())
+                if (l != null && l.type == LightType.Directional && l != lamp)
+                    say.Append("\n  directional '").Append(l.name).Append("' (").Append(l.transform.root.name).Append("): ").Append(l.color.ToString())
+                       .Append(" x ").Append(l.intensity.ToString("G4")).Append(l.isActiveAndEnabled ? "" : " (off)").Append(", layers ").Append(l.cullingMask);
+            say.Append("\nthe sky's light (RenderSettings.ambientLight) ").Append(RenderSettings.ambientLight.ToString()).Append(", mode ").Append(RenderSettings.ambientMode);
+            if (Instance != null) for (int i = 0; i < Instance.sites.Count; i++) say.Append("\npatch ").Append(i).Append(": ").Append(Instance.sites[i].SunSays());
+            return say.ToString();
+        }
+
+        /// <summary>(Every SpaceCenter in the scene, live or not, and what each made of where it stands: its body, latitude and
+        /// longitude, and whether it is the game's own (SpaceCenter.Instance, which a vessel's recovery measures its distance
+        /// from). Added on 2026-11-23: on Kopernicus, with Warm Start handing over the expansions' files unpacked, the game's log
+        /// had a NullReferenceException in SpaceCenter.Start while it loaded, a SpaceCenter waking with no body above it.)</summary>
+        public static string KscNow()
+        {
+            var say = new System.Text.StringBuilder("SpaceCenter.Instance: " + (SpaceCenter.Instance == null ? "none" : "'" + SpaceCenter.Instance.name + "'"));
+            foreach (SpaceCenter c in Resources.FindObjectsOfTypeAll<SpaceCenter>())
+            {
+                if (c == null) continue;
+                string path = c.name;
+                for (Transform t = c.transform.parent; t != null; t = t.parent) path = t.name + "/" + path;
+                say.Append("\n").Append(c == SpaceCenter.Instance ? "* " : "  ").Append(path).Append(c.gameObject.scene.IsValid() ? "" : " (not in a scene)")
+                   .Append(c.isActiveAndEnabled ? "" : " (asleep)").Append(": body ").Append(c.cb == null ? "NONE" : c.cb.bodyName)
+                   .Append(", at ").Append(c.Latitude.ToString("F4")).Append(", ").Append(c.Longitude.ToString("F4"))
+                   .Append(", ").Append(c.SpaceCenterTransform == null ? "no transform kept" : "transform kept");
+            }
+            return say.ToString();
+        }
+
         /// <summary>(The lamps of the scene that may light smoke, as last looked for.)</summary>
         public static string LightsNow()
         {
@@ -2115,7 +2425,7 @@ namespace VolumetricExplosions
         public static string YoungLogged(string _)
         {
             string said = Young();
-            Addon.Log("(dev) the patches at frame " + Time.frameCount + ", " + Time.time.ToString("F3") + " s:\n" + said);
+            Addon.Log("(dev) the patches at frame " + Time.frameCount + ", " + Time.time.ToString("F3") + " s (carrying: " + Layers.CarrySays + "):\n" + said);
             return said;
         }
 
@@ -2315,6 +2625,7 @@ namespace VolumetricExplosions
         public readonly bool space;
         Vector3d originB, eastB, upB, northB;          // fixed to the body
         public Vector3d rel, velocity;                 // in space: offset from the ship being flown, and velocity, in the scene's axes
+        Vector3d apart;                                // (and that velocity beside the ship's, as it last was off rails: see Coast)
         public Vector3d origin, east, up, north;       // where all that is in the scene this frame
         public Transform rides;                        // what it goes along with, if anything (see the second way of making one)
         Vector3 ridesAt;                               // where on that its middle is, in that thing's own axes
@@ -2366,6 +2677,7 @@ namespace VolumetricExplosions
                 Vessel ship = FlightGlobals.ActiveVessel;
                 rel = ship != null ? world - ship.CoMD : Vector3d.zero;
                 velocity = orbitalVelocity;
+                if (ship != null) apart = velocity - ship.obt_velocity;
             }
             else
             {
@@ -2399,14 +2711,26 @@ namespace VolumetricExplosions
             north = body.BodyFrame.LocalToWorld(northB.xzy).xzy;
         }
 
-        /// <summary>In space the patch coasts along its own orbit beside the ship.</summary>
-        public void Coast(float dt)
+        /// <summary>
+        /// In space the patch coasts along its own orbit beside the ship. (On rails the game takes the ship round its orbit at the
+        /// warp's rate, and its velocity turns as fast, while until 2026-11-30 the patch fell for no longer than Unity's clock ran:
+        /// after a second at 100x, low over Kerbin, the two would be some 750 m/s apart by that alone, and a cloud that hung beside
+        /// the ship would be gone. Both fall together: on rails it goes on as it was going beside the ship. Worked out, not filmed.)
+        /// </summary>
+        public void Coast(float dt, float skip)
         {
             if (!space) return;
             Vessel ship = FlightGlobals.ActiveVessel;
             if (ship == null) return;
+            if (Warp.Rate > 1f)
+            {
+                velocity = ship.obt_velocity + apart;
+                rel += apart * (dt + skip);
+                return;
+            }
             velocity += FlightGlobals.getGeeForceAtPosition(origin, body) * dt;
-            rel += (velocity - ship.obt_velocity) * dt;
+            apart = velocity - ship.obt_velocity;
+            rel += apart * dt;
         }
 
         public void Apply(Transform t)
@@ -2548,8 +2872,10 @@ namespace VolumetricExplosions
                 box.transform.localScale = new Vector3(2f * radius * longer, wide ? Mathf.Clamp(0.25f * radius, 5f, 120f) : Mathf.Clamp(0.5f * radius, 1.2f, 5f), 2f * radius);
                 box.AddComponent<MeshFilter>().sharedMesh = Assets.Cube;
                 var renderer = box.AddComponent<MeshRenderer>();
-                // (a mark drawn on the ground has no motion of its own for the game's smoothing to take: see Site.TuneShadow)
-                renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+                // (a mark drawn on the ground has no motion of its own for the game's smoothing to take: the camera's alone, see
+                // Recipe.OwnMotion; this box's outline, said to stand still on the screen until 2026-11-23, smeared the ground in it
+                // while the camera moved)
+                renderer.motionVectorGenerationMode = Recipe.OwnMotion;
                 thrown = new Material(Assets.Mark) { renderQueue = 2460 };
                 thrown.SetTexture("_MarkTex", picture);
                 thrown.SetTexture("_MarkEmbers", glowing);
@@ -2609,7 +2935,7 @@ namespace VolumetricExplosions
             var renderer = on.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = material;
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;      // (see Site.TuneShadow)
+            renderer.motionVectorGenerationMode = Recipe.OwnMotion;      // (see Recipe.OwnMotion)
             renderer.receiveShadows = false;
             return sheet;
         }
@@ -2658,6 +2984,184 @@ namespace VolumetricExplosions
             if (thrown != null) UnityEngine.Object.Destroy(thrown);
             if (mesh != null) UnityEngine.Object.Destroy(mesh);
             if (hot != null) UnityEngine.Object.Destroy(hot);
+        }
+    }
+
+    /// <summary>
+    /// (p169e, Tune.SeaFoam) The white water a blast in the sea or at its surface leaves on it: in the Navy's photographs of its shock
+    /// trials a disc of white foam on the sea round the column's foot, wider than the column, which the falling water spreads and
+    /// which stays there, thinning into patches and streaks, long after the spray is gone. A sheet lying a few centimetres over the
+    /// sea's surface (level; the game's rays go through the water to the sea bed, so a mark thrown onto what they meet would lie
+    /// there), drawn with the sea's other see-through things after it, of a foam made here once: lumps of noise, dense in the
+    /// middle and open at the rim. It comes as the water comes down, spreads to as wide again over its first minute and a half,
+    /// and fades out over its last two minutes of four.
+    /// </summary>
+    public sealed class Foam
+    {
+        const int Rings = 16, Spokes = 48;
+        const float Lasts = 240f, FadesFor = 120f, Spreads = 90f;
+        static Texture2D picture;
+        readonly Frame frame;
+        readonly GameObject holder;
+        readonly Mesh mesh;
+        readonly Material material;
+        readonly float strength, comes, day;
+        float age;
+
+        public Foam(Plan plan, float radius, float comes, float day)
+        {
+            this.comes = Mathf.Max(comes, 0.3f);
+            this.day = Mathf.Clamp01(day);
+            strength = Mathf.Clamp01(SmokeLab.Tune.SeaFoam);
+            frame = new Frame(plan.body, plan.surfacePoint, false, Vector3d.zero);
+            holder = new GameObject("VolumetricExplosions foam") { layer = Recipe.Layer };
+            frame.Apply(holder.transform);
+            if (picture == null) picture = Picture();
+            // (a disc of rings and spokes: a flat sheet that wide, on the sea a sheet bends with nothing)
+            int side = Spokes + 1;
+            var points = new Vector3[1 + Rings * side];
+            var uv = new Vector2[points.Length];
+            float lift = Mathf.Clamp(SmokeLab.Tune.SeaFoamHigh, 0f, 10f);
+            points[0] = new Vector3(0f, lift, 0f); uv[0] = new Vector2(0.5f, 0.5f);
+            for (int r = 1; r <= Rings; r++)
+                for (int k = 0; k < side; k++)
+                {
+                    float a = 2f * Mathf.PI * k / Spokes, f = r / (float)Rings;
+                    int i = 1 + (r - 1) * side + k;
+                    points[i] = new Vector3(Mathf.Cos(a) * f * radius, lift, Mathf.Sin(a) * f * radius);
+                    uv[i] = new Vector2(0.5f + 0.5f * f * Mathf.Cos(a), 0.5f + 0.5f * f * Mathf.Sin(a));
+                }
+            var triangles = new int[3 * Spokes + 6 * Spokes * (Rings - 1)];
+            int t = 0;
+            for (int k = 0; k < Spokes; k++) { triangles[t++] = 0; triangles[t++] = 1 + k + 1; triangles[t++] = 1 + k; }
+            for (int r = 1; r < Rings; r++)
+                for (int k = 0; k < Spokes; k++)
+                {
+                    int a = 1 + (r - 1) * side + k, b = a + side;
+                    triangles[t++] = a; triangles[t++] = a + 1; triangles[t++] = b;
+                    triangles[t++] = a + 1; triangles[t++] = b + 1; triangles[t++] = b;
+                }
+            // (white at every point: the legacy shader takes the points' colours times its tint, and a sheet without them was
+            // drawn as nothing at all, sessions 289 and 290, where the burn marks, which have theirs, are seen)
+            var white = new Color32[points.Length];
+            for (int i = 0; i < white.Length; i++) white[i] = new Color32(255, 255, 255, 255);
+            mesh = new Mesh { name = "VolumetricExplosions foam", vertices = points, uv = uv, colors32 = white, triangles = triangles };
+            mesh.RecalculateBounds();
+            holder.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var renderer = holder.AddComponent<MeshRenderer>();
+            // (drawn as the burn marks are, straight after the solid ground and the sea and before anything see-through,
+            // Tune.SeaFoamQueue: under the air's shadow on the sea and its smoke. Drawn with the see-through things, at 3000,
+            // it was not seen at all, session 289)
+            material = new Material(Assets.Scorch) { mainTexture = picture, renderQueue = Mathf.RoundToInt(SmokeLab.Tune.SeaFoamQueue) };
+            // (the legacy particle shaders, drawn soft, fade out within a metre of what lies behind them (over their _InvFade):
+            // set high, in case. But the game drew them hard all along, its own readout in session 292, and the sheet was not
+            // seen with this or anything else tried, sessions 289 to 294: Tune.SeaFoam 0 since then, see Tune.SeaSpall)
+            if (material.HasProperty("_InvFade")) material.SetFloat("_InvFade", Mathf.Max(SmokeLab.Tune.SeaFoamFade, 0.01f));
+            // (Tune.SeaFoamShader, a test's: another shader for it, 1 the game's own particles', 2 Sprites/Default, 3 the game's unlit see-through)
+            int other = Mathf.RoundToInt(SmokeLab.Tune.SeaFoamShader);
+            if (other > 0)
+            {
+                Shader instead = Shader.Find(other == 1 ? "KSP/Particles/Alpha Blended" : other == 2 ? "Sprites/Default" : "KSP/Alpha/Unlit Transparent");
+                if (instead != null && instead.isSupported) material.shader = instead;
+                material.renderQueue = Mathf.RoundToInt(SmokeLab.Tune.SeaFoamQueue);
+            }
+            renderer.sharedMaterial = material;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            renderer.motionVectorGenerationMode = Recipe.OwnMotion;
+            Tint();
+            // (Tune.SeaFoamSay 1, a test's: where it lies and how it is drawn, and the sea's own drawing, for a foam not seen, session 289)
+            if (SmokeLab.Tune.SeaFoamSay > 0.5f)
+            {
+                string sea = "";
+                if (plan.body.pqsController != null)
+                    foreach (PQS child in plan.body.pqsController.GetComponentsInChildren<PQS>(true))
+                        if (child != plan.body.pqsController && child.surfaceMaterial != null)
+                            sea += " [" + child.name + ": " + child.surfaceMaterial.shader.name + " @" + child.surfaceMaterial.renderQueue + "]";
+                Debug.Log("[VolumetricExplosions] (test) foam made: " + radius.ToString("F1") + " m round, white by " + this.comes.ToString("F2") + " s, day " + this.day.ToString("F2")
+                          + ", strength " + strength.ToString("F2") + ", queue " + material.renderQueue + ", layer " + holder.layer + ", " + material.shader.name
+                          + ", at " + holder.transform.position.ToString("F1") + "; the sea:" + sea);
+                // (how it is drawn: soft particles, the fog, and every camera that draws, for a foam not seen, session 291)
+                var say = new System.Text.StringBuilder("[VolumetricExplosions] (test) foam's drawing: soft particles ");
+                say.Append(QualitySettings.softParticles).Append(" (the keyword ").Append(Shader.IsKeywordEnabled("SOFTPARTICLES_ON"))
+                   .Append(", on its material ").Append(material.IsKeywordEnabled("SOFTPARTICLES_ON")).Append(", _InvFade ")
+                   .Append(material.HasProperty("_InvFade") ? material.GetFloat("_InvFade").ToString("F2") : "none")
+                   .Append("), keywords [").Append(string.Join(" ", material.shaderKeywords)).Append("], fog ").Append(RenderSettings.fog)
+                   .Append(" ").Append(RenderSettings.fogMode).Append(" density ").Append(RenderSettings.fogDensity.ToString("G3"))
+                   .Append(" ").Append(RenderSettings.fogStartDistance.ToString("F0")).Append(" to ").Append(RenderSettings.fogEndDistance.ToString("F0"))
+                   .Append(", quality ").Append(QualitySettings.GetQualityLevel()).Append("; cameras:");
+                foreach (Camera cam in Camera.allCameras)
+                {
+                    float[] cull = cam.layerCullDistances;
+                    say.Append(" [").Append(cam.name).Append(" depth ").Append(cam.depth.ToString("F0"))
+                       .Append((cam.cullingMask & (1 << holder.layer)) != 0 ? ", draws its layer" : ", not its layer")
+                       .Append(", near ").Append(cam.nearClipPlane.ToString("F2")).Append(" far ").Append(cam.farClipPlane.ToString("F0"))
+                       .Append(", cut at ").Append(cull != null && cull.Length > holder.layer ? cull[holder.layer].ToString("F0") : "-")
+                       .Append(", depth texture ").Append(cam.depthTextureMode).Append(", ").Append(cam.actualRenderingPath)
+                       .Append(cam.targetTexture != null ? ", into a texture" : "").Append(", ")
+                       .Append((holder.transform.position - cam.transform.position).magnitude.ToString("F0")).Append(" m off]");
+                }
+                Debug.Log(say.ToString());
+            }
+        }
+
+        /// <summary>The foam's picture: white, its cover lumps of noise at three sizes, streaked a little, dense in the middle and open at the rim.</summary>
+        static Texture2D Picture()
+        {
+            const int N = 256;
+            var tex = new Texture2D(N, N, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp, name = "VolumetricExplosions foam" };
+            var px = new Color32[N * N];
+            for (int y = 0; y < N; y++)
+                for (int x = 0; x < N; x++)
+                {
+                    float u = (x + 0.5f) / N * 2f - 1f, v = (y + 0.5f) / N * 2f - 1f, r = Mathf.Sqrt(u * u + v * v);
+                    float n = 0.5f * Mathf.PerlinNoise(3.1f * u + 17.3f, 3.1f * v + 5.1f) + 0.3f * Mathf.PerlinNoise(9.7f * u + 3.3f, 7.9f * v + 11.7f)
+                              + 0.2f * Mathf.PerlinNoise(23f * u + 41f, 29f * v + 7f);
+                    // (thicker towards the middle, where the column stood; patches out towards the rim)
+                    float cover = Mathf.Clamp01((n - Mathf.Lerp(0.25f, 0.62f, r)) / 0.12f) * (1f - Mathf.SmoothStep(0.8f, 1f, r));
+                    byte a = (byte)(255f * cover * Mathf.Lerp(0.95f, 0.7f, r));
+                    px[x + N * y] = new Color32(255, 255, 255, a);
+                }
+            tex.SetPixels32(px);
+            tex.Apply(true, true);
+            return tex;
+        }
+
+        void Tint()
+        {
+            float shown = strength * Mathf.SmoothStep(0f, 1f, age / comes) * Mathf.Clamp01((Lasts - age) / FadesFor);
+            float grow = Mathf.Lerp(0.55f, 1f, Mathf.SmoothStep(0f, 1f, age / (2f * comes))) * (1f + Mathf.Clamp01(age / Spreads));
+            holder.transform.localScale = new Vector3(grow, 1f, grow);
+            // (the legacy shader doubles its tint: half of each; another's colour whole, Tune.SeaFoamShader)
+            if (material.HasProperty("_TintColor")) material.SetColor("_TintColor", new Color(0.5f * day, 0.5f * day, 0.5f * day, 0.5f * shown));
+            else if (material.HasProperty("_Color")) material.SetColor("_Color", new Color(day, day, day, shown));
+        }
+
+        /// <returns>false when it has faded away.</returns>
+        public bool Step(float dt)
+        {
+            if (SmokeLab.Tune.SeaFoamSay > 0.5f && Mathf.Floor(age + dt) > Mathf.Floor(age) && age + dt < 6f)
+            {
+                var r = holder.GetComponent<MeshRenderer>();
+                Camera cam = Camera.main;
+                Debug.Log("[VolumetricExplosions] (test) foam at " + (age + dt).ToString("F1") + " s: seen by a camera " + (r != null && r.isVisible) + ", shown "
+                          + (material.HasProperty("_TintColor") ? material.GetColor("_TintColor") : material.HasProperty("_Color") ? material.GetColor("_Color") : Color.clear).ToString("F2")
+                          + " (" + material.shader.name + "), scale " + holder.transform.localScale.x.ToString("F2")
+                          + ", " + (cam != null ? (holder.transform.position - cam.transform.position).magnitude.ToString("F0") + " m from the main camera" : "no main camera"));
+            }
+            age += dt;
+            if (age > Lasts) return false;
+            Tint();
+            return true;
+        }
+
+        public void Place() => frame.Apply(holder.transform);
+
+        public void Dispose()
+        {
+            if (holder != null) UnityEngine.Object.Destroy(holder);
+            if (material != null) UnityEngine.Object.Destroy(material);
+            if (mesh != null) UnityEngine.Object.Destroy(mesh);
         }
     }
 }

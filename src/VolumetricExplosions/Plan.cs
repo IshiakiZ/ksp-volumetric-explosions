@@ -36,7 +36,22 @@ namespace VolumetricExplosions
         public float smokeShade;           // how light the smoke is, 0.03 soot to 0.8 steam
         public int tint;                   // flame colours: 0 fuel, 1 solid propellant and burning metal, 2 monopropellant, 3 electric, 4 hydrogen
         public float vapour;               // kilograms of cold cloud that does not burn
-        public float charge;               // kilograms of propellant that went off, before water put out what would have burnt (for the water a blast throws up)
+        // (p169, 2026-12-06) what that cloud is, for the simulated air (Fluid/Lab.cs Vapour): kilograms of oxidiser spilt that
+        // boils off, of gas let out of its tank, and of liquid that does not burn here (fuel with no oxygen to burn in, more than
+        // the air burns, water); and whether the simulated air took it (the particles then lay none of it). Liquid hydrogen left
+        // over is not liquid that hangs (it boils at 20 K and its cold gas rises, which the simulated air does not know): light
+        public float spilt, gasOut, wet, light;
+        public bool vapourAir;
+        // (p169e) A blast in the sea or at its surface whose water the simulated air throws up (Lab.Sea): the jets it is thrown in,
+        // chosen there, which the particles' streaks go up too (Site.Splash, which then lays none of its lumps): each one's
+        // way round (radians from east towards north), its tilt from the level, how high its water goes as so much of the
+        // splash's reach, and how grey the explosive's gas makes it (0 to 1); the splash's reach, metres; and whether it was
+        // under the water.
+        public bool seaAir, seaUnder;
+        public int seaJets;
+        public float seaReach;
+        public float[] seaTurn, seaTilt, seaHigh, seaGrey;
+        public float charge;             // kilograms of propellant that went off, before water put out what would have burnt (for the water a blast throws up)
         public float drowned;              // how much of a crash into the sea's fire the water put out (0 to 0.75): it burst as it drove into the water
         public float sparks, chunks, dirt; // how many of each to throw
         public bool whiteTrails;           // burning propellant leaves white trails, not dark ones
@@ -44,6 +59,7 @@ namespace VolumetricExplosions
         public float explosive;            // (since 0.10.0) kilograms of TNT a warhead or a shell set off in it (BD Armory's: see Warheads)
         public float detonated;            // how much of the fireball is that explosive's, 0 to 1: a flash over in a moment, dark smoke at once, no fire left
         public bool small;                 // a small shell's and nothing else: laid with few particles, no shock front, no rising heat (see Warheads)
+        public bool fluid;                 // (since 2026-11-24) its fire, smoke and dust are the simulated air's (see Fluid/Lab.cs): the patch it goes to lays none of them
         public string label;
         public List<Death> wreck;          // the destroyed parts that may leave pieces
         public Vector3 at, going;          // the place and the wreck's motion, in the frame of the Site the explosion went to
@@ -163,7 +179,16 @@ namespace VolumetricExplosions
                 p.impact = Mathf.Max(p.impact, d.impact);
             }
             foreach (Death d in parts)
-                if (d.shells != null) { if (p.wreck == null) p.wreck = new List<Death>(); p.wreck.Add(d); }
+                if (d.shells != null || d.looks != null) { if (p.wreck == null) p.wreck = new List<Death>(); p.wreck.Add(d); }      // (p115: looks too)
+            // (p174a, 2026-12-07) A charge more than twice its own radius under the sea is under the water, however small (TNT's
+            // radius 0.0526 W^1/3 m): the 0.75 m rule (Where) let session 320's 50 kg charge 0.5 m down burst as a fireball in the
+            // air as well, in a window of its own, its soot rising as dark lumps, where the water over it holds its gas until the
+            // bubble vents.
+            if (p.water && !p.underwater && explosive > 0.0005)
+            {
+                double depth = -body.GetAltitude(world), a0 = 0.0526 * System.Math.Pow(explosive, 1.0 / 3.0);
+                if (depth > 2.0 * a0 && depth > 0.05) p.underwater = true;
+            }
             if (any) p.velocity = momentum / System.Math.Max(1e-6, dry);
             else
             {
@@ -174,12 +199,20 @@ namespace VolumetricExplosions
             float speed = (float)p.velocity.magnitude;
             if (p.impact <= 0f && (p.cause == Cause.Crash || p.cause == Cause.Collision)) p.impact = speed;
 
+            // (Since 2026-11-30, not released yet: ksp-volumetric-explosions issue 6, fires on Duna.) Air with no oxygen in it, as Duna's and
+            // Eve's: what has its own oxidiser burns there as anywhere (fuel and oxidiser mixed, solid propellant, monopropellant, an
+            // explosive), and nothing else does. In a vacuum all is as it was: a blast's fire there is a short flash.
+            bool smothers = !p.oxygen && !p.vacuum;
+
             // ---- what burns here
             double pair = System.Math.Min(fuel, oxidizer / 1.222);          // fuel that has its own oxidiser with it
             double spareFuel = fuel - pair, spareOxidizer = oxidizer - pair * 1.222;
             double burnsInAir = p.oxygen ? spareFuel * 0.7 * Mathf.Clamp01(p.air * 1.5f) : 0.0;
             double fromPair = pair * 2.222, fromSolid = solid * 0.8, fromMono = mono * 0.4;
             double fire = fromPair + burnsInAir + fromSolid + fromMono;
+            // (p169: apart, for the simulated air; vapour so far is the parts' water and ammonia)
+            p.spilt = (float)(spareOxidizer * 0.5); p.gasOut = (float)gas;
+            p.wet = (float)(vapour + (hydrogen ? 0.0 : spareFuel - burnsInAir)); p.light = hydrogen ? (float)(spareFuel - burnsInAir) : 0f;
             vapour += (spareFuel - (p.oxygen ? spareFuel * 0.7 * Mathf.Clamp01(p.air * 1.5f) : 0.0)) + spareOxidizer * 0.5 + gas * 3.0;
             if (thrust > 0) fire += 4.0 + thrust * 0.05;                  // a running engine goes up with what is in its lines
 
@@ -219,18 +252,21 @@ namespace VolumetricExplosions
             // up as overheated; NASA's drop of a helicopter's airframe with no fuel in it onto soil at Langley in 2013 throws up a
             // little dust, no fire and no smoke. Such a part's blast is its pieces, its sparks and the dust it throws up: slid with
             // the clamps let go first, the emptied Kerbal X threw up dust and pieces, and nothing burnt.)
-            else if (fire < 1.0 && strength > 0.3f && vapour < 1.0 && ore < 1.0 && !flung && p.cause != Cause.Crash && p.cause != Cause.Collision)
+            // (Nor, since 2026-11-30, one in air with no oxygen: there is nothing in it to burn.)
+            else if (fire < 1.0 && strength > 0.3f && vapour < 1.0 && ore < 1.0 && !flung && !smothers && p.cause != Cause.Crash && p.cause != Cause.Collision)
                 fire = 20.0 * strength * strength;
             if (p.cause == Cause.Overheat && !flung)
             {
-                // Burning up rather than bursting: bright, clean, and showering sparks.
-                fire += dry * 25.0;
+                // Burning up rather than bursting: bright, clean, and showering sparks. (Since 2026-11-30: in air with no oxygen its metal
+                // does not burn. What glows there is the air itself, shocked by how fast it comes in, and the metal melted off into
+                // it: nothing below 600 m/s, all of it from 2 km/s. The sparks, hot metal thrown off, are as they were.)
+                fire += dry * 25.0 * (smothers ? Mathf.Clamp01((speed - 600f) / 1400f) : 1f);
                 soot *= 0.35f;
                 if (fromPair + burnsInAir < 5.0 && p.tint == 0) p.tint = 1;
             }
             // (Since 2026-11-19.) A building of the space centre coming down (see Razing.Dust): nothing burns; its dust, below.
             bool collapse = p.cause == Cause.Collapse;
-            if (collapse) { fire = 0.0; vapour = 0.0; }
+            if (collapse) { fire = 0.0; vapour = 0.0; p.spilt = p.gasOut = p.wet = p.light = 0f; }
             p.charge = (float)fire;
             if (p.underwater) { vapour += fire; fire = 0; }
             // (A craft that strikes the sea fast bursts as it drives into the water, not on it: most of what would have burnt
@@ -292,7 +328,8 @@ namespace VolumetricExplosions
             p.sparks = collapse ? 0f : ((14f + 22f * heft * (1f + Mathf.Min(p.impact, 120f) / 40f) + Mathf.Sqrt((float)solid) * 3f + Mathf.Sqrt((float)charge) * 2f) * (p.cause == Cause.Overheat && !flung ? 2.5f : 1f)
                        + (explosive > 0.0 ? 6f + 18f * Mathf.Pow((float)explosive, 1f / 3f) : 0f));
             // (burning pieces from what burns: an explosive's fragments are too small and too quick to trail smoke)
-            p.chunks = fuelRadius > 1.5f ? Mathf.Min(18f, 2f + fuelRadius * 0.7f) + Mathf.Min(14f, Mathf.Sqrt((float)solid) * 0.35f) : 0f;
+            // (and, since 2026-11-30, in air with no oxygen only the solid propellant's, which has its own oxidiser in it)
+            p.chunks = fuelRadius > 1.5f ? (smothers && any ? 0f : Mathf.Min(18f, 2f + fuelRadius * 0.7f)) + Mathf.Min(14f, Mathf.Sqrt((float)solid) * 0.35f) : 0f;
             p.dirt = p.ground && !p.water ? (collapse ? 1f : (p.paved ? 0.35f : 1f) * (1f + (float)ore / 300f) * (1f + 0.5f * p.detonated)) : 0f;
             bool spills = fromPair + burnsInAir > 20.0 && (p.oxygen || fromPair > 20.0);
             // How long what is spilt goes on burning on the ground. A pool of kerosene burns away at about a twentieth of a
@@ -305,6 +342,9 @@ namespace VolumetricExplosions
             // of its blast had lifted enough for it to be seen.)
             float spilt = (float)(fromPair + burnsInAir);
             float burns = Settings.TestBlaze == 1f ? Mathf.Clamp(2f + 0.4f * Mathf.Sqrt(spilt), 3f, 30f) : Mathf.Clamp(2.6f * Mathf.Pow(Mathf.Max(spilt, 1f), 0.42f), 6f, 180f);
+            // (Since 2026-11-30: in air with no oxygen what is spilt goes out as soon as the oxidiser spilt with it is gone, a second
+            // to five. Until then a pool burned on Duna for up to three minutes, as it does on Kerbin.)
+            if (smothers) burns = Mathf.Clamp(0.5f * Mathf.Pow(Mathf.Max(spilt, 1f), 0.25f), 1f, 5f);
             p.burn = p.ground && !p.water && !p.vacuum && spills ? burns * Mathf.Max(0.3f, Settings.Smoke) : 0f;
 
             p.label = (any ? parts.Count + " part(s)" : "unknown source, strength " + strength.ToString("F2")

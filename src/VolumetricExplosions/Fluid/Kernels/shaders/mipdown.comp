@@ -1,0 +1,26 @@
+// One mip level of a volume: mean of the 2 x 2 x 2 children. (Used where the hardware cannot mip-map a volume
+// that lives in a 2-D atlas.)
+// (p118, uMaxB: of the optical volume, the third channel at every coarse level is the extinction of the densest cell
+// of level 0 in the block, not the mean of the dust's: 1 = from level 0 (the children's first channel), 2 = from a
+// coarse level (the children's third); 0 = all four the mean, as until 2026-12-05. No kernel reads the dust at a
+// coarse level; view.comp reads the densest there for its long steps through thin smoke.)
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uDstN;
+uniform float uMaxB;
+uniform sampler3D uSrc;
+layout(rgba16f, binding = 0) uniform writeonly image3D oDst;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDstN))) return;
+    ivec3 top = textureSize(uSrc, 0) - 1;
+    vec4 s = vec4(0.0);
+    float most = 0.0;
+    for (int k = 0; k < 8; k++) {
+        vec4 v = texelFetch(uSrc, min(c * 2 + ivec3(k & 1, (k >> 1) & 1, k >> 2), top), 0);
+        s += v;
+        most = max(most, uMaxB > 1.5 ? v.b : v.r);
+    }
+    s *= 0.125;
+    if (uMaxB > 0.5) s.b = most;
+    imageStore(oDst, c, s);
+}

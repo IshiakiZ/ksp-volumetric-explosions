@@ -72,6 +72,7 @@ namespace VolumetricExplosions
         void BornFresh(int i, float turn, float pace, int octave)
         {
             p[i].born = p[i].r;
+            if ((p[i].flags & Exhausted) != 0) { float most = EngineCap; if (pace > most) { pace = most; octave = OctaveFor(most); } }
             p[i].turn = turn; p[i].pace = pace; p[i].octave = octave; p[i].rate = Settings.TestTurns >= 1f ? 1f / UsualRound : PerRound[octave];
             float x = p[i].x, y = p[i].y, z = p[i].z;
             p[i].ax = x; p[i].ay = y; p[i].az = z;
@@ -150,6 +151,7 @@ namespace VolumetricExplosions
             // It shows the same billows as the smoke it is born into (see Afresh).
             float x = p[i].x, y = p[i].y, z = p[i].z;
             RestAt(x, y, z);
+            if ((p[i].flags & Exhausted) != 0) { float most = EngineCap; if (restPace > most) { restPace = most; restOctave = OctaveFor(most); } }
             p[i].turn = restTurn; p[i].pace = restPace; p[i].octave = restOctave; p[i].rate = Settings.TestTurns >= 1f ? 1f / UsualRound : PerRound[restOctave];
             Vector3[] there = restThere;
             p[i].ax = x + there[0].x; p[i].ay = y + there[0].y; p[i].az = z + there[0].z;
@@ -204,7 +206,7 @@ namespace VolumetricExplosions
                 {
                     d.at = frame.ToLocal(d.world);
                     d.going = frame.DirToLocal(d.velocity - ours);
-                    foreach (Shell shell in d.shells) shell.local = frame.ToLocal(shell.toWorld);
+                    if (d.shells != null) foreach (Shell shell in d.shells) shell.local = frame.ToLocal(shell.toWorld);      // (p115: a death with looks alone has none)
                 }
             // (not a small shell's: a fight's dozens would take the place of the few marks there may be, see Air.Mark)
             if (pl.ground && hasGround && !pl.water && !pl.small && (pl.radius > 1f || pl.impact > 25f)) Air.Instance.Mark(pl, Mathf.Max(1.5f, pl.radius * 1.25f + pl.reach * 0.2f));
@@ -297,14 +299,22 @@ namespace VolumetricExplosions
 #if DEV
             BurstLap(0);
 #endif
-            if (R > 0.3f) Fireball(pl, c, v0, R, q, onGround, massBits, massed ? pl.fire / massFire : 1f);
+            // (a blast whose fire, smoke and dust the simulated air makes, since 2026-11-24: none of them laid here, nor its light,
+            // its rising column, its burning pieces or the fire it leaves; its sparks, its wreck's pieces, its knock, its shock front
+            // and what it does to the sea are this patch's still)
+            bool ours = !pl.fluid;
+            if (!ours) fluidAt = time;
+            if (R > 0.3f && ours) Fireball(pl, c, v0, R, q, onGround, massBits, massed ? pl.fire / massFire : 1f);
 #if DEV
             BurstLap(1);
 #endif
-            if (pl.vapour > 0.5f) Vapour(pl, c, v0, q, onGround);
+            // (p169, Tune.BlastVapour: where the simulated air takes the blast, its vapour is the air's too where that could lay it
+            // (pl.vapourAir), and these particles' where it could not; 0, none, as until 2026-12-06; 2, these particles' always)
+            float vapourHow = SmokeLab.Tune.BlastVapour;
+            if (pl.vapour > 0.5f && (ours || vapourHow > 1.5f || (vapourHow > 0.5f && !pl.vapourAir))) Vapour(pl, c, v0, q, onGround);
             if (pl.water && (pl.ground || pl.underwater)) { Splash(pl, c, v0, q); SeaBlow(pl, c); }
-            else if (pl.cause == Cause.Collapse) { if (pl.dirt > 0f) Rubble(pl, c, q); }
-            else if (pl.dirt > 0f) { Dust(pl, c, v0, q); if (pl.detonated > 0.2f) Thrown(pl, c, q); }
+            else if (pl.cause == Cause.Collapse) { if (pl.dirt > 0f && ours) Rubble(pl, c, q); }
+            else if (pl.dirt > 0f && ours) { Dust(pl, c, v0, q); if (pl.detonated > 0.2f) Thrown(pl, c, q); }
 #if DEV
             BurstLap(2);
 #endif
@@ -313,7 +323,7 @@ namespace VolumetricExplosions
             BurstLap(3);
 #endif
 
-            if (R > 0.3f)
+            if (R > 0.3f && ours)
             {
                 // (an explosive's gas is little and soon cool: it lifts its smoke far less than a fuel fire of its width, a shell's not at all)
                 float lift = !vacuum && grip > 0.2f && R > 1.2f && !pl.small ? 0.78f * Mathf.Sqrt(gravity * R) * Mathf.Min(1f, grip) * (1f - 0.75f * pl.detonated) : 0f;
@@ -344,7 +354,7 @@ namespace VolumetricExplosions
                 if (massed && lift > 0f)
                     for (int n = 0; n < thermalCount; n++)
                     {
-                        if (thermals[n].led || thermals[n].stem) continue;
+                        if (thermals[n].led || thermals[n].stem || thermals[n].pad) continue;
                         float tx = thermals[n].x - massC.x, tz = thermals[n].z - massC.z;
                         if (tx * tx + tz * tz < R * R && (rising < 0 || thermals[n].w > thermals[rising].w)) rising = n;
                     }
@@ -362,13 +372,13 @@ namespace VolumetricExplosions
                 BurstLap(5);
 #endif
             }
-            if (pl.burn > 0f && onGround) AddFire(pl, c, own, q);
+            if (pl.burn > 0f && onGround && ours) AddFire(pl, c, own, q);
 #if DEV
             BurstLap(6);
 #endif
             // (an explosive's front, from some kilograms up: a shell's is too weak to be seen bending the light)
             bool shocks = pl.detonated > 0.5f ? pl.explosive >= 5f : R > 2f;
-            if (Settings.Shockwave && air > 0.12f && shocks && time - lastRing > 0.5f) Shock(c, own, onGround, pl.fire + 10f * pl.explosive, onGround && !pl.water && !pl.paved ? pl.dirt : 0f, pl.dust);
+            if (Settings.Shockwave && air > 0.12f && shocks && time - lastRing > 0.5f) Shock(c, own, onGround, pl.fire + 10f * pl.explosive, ours && onGround && !pl.water && !pl.paved ? pl.dirt : 0f, pl.dust);     // (the dust its front raises: not where the simulated air makes the blast's dust)
 #if DEV
             BurstLap(7);
             Bursts.Add("    burst R " + R.ToString("F1") + ", q " + q.ToString("F2") + ": shove " + BurstMs[0].ToString("F1") + ", fireball " + BurstMs[1].ToString("F1") + ", vapour/splash/dust " + BurstMs[2].ToString("F1")
@@ -1114,6 +1124,21 @@ namespace VolumetricExplosions
             if (pl.explosive > 0.001f) charged = Mathf.Max(charged, Settings.Size * 3.2f * Mathf.Pow(pl.explosive, 1f / 3f));
             float reach = Mathf.Max(Mathf.Max(pl.reach, pl.radius), Mathf.Min(charged, 45f)) * (1f - depth / 40f);
             bool under = pl.underwater || pl.drowned > 0.3f;
+            // (p169e, Tune.SeaAir: the simulated air takes its water, its gas and its surge, Lab.Sea, by these same jets, the plan's:
+            // here only their streaks, and none of the lumps below, which were drawn in blocks of eight pixels with a dot pattern
+            // from 2 s on, session 277's sw1)
+            bool airs = pl.seaAir && pl.seaJets > 0 && pl.seaTurn != null;
+            if (airs) { reach = pl.seaReach; under = pl.seaUnder; }
+            // (p169e, Tune.SeaFoam: and the white water it leaves on the sea, wider than its column, white by Tune.SeaFoamFrom of the
+            // time its tallest jet's water takes to its top (and 0.2 s more): the shock whitens the water over it at once, as in the
+            // Navy's film of USS Jackson, a flat white disc by half a second after; by that whole time, as first, it came as a
+            // raised white cake under the falling column, 6 s after)
+            if (SmokeLab.Tune.SeaAir > 0.5f && SmokeLab.Tune.SeaFoam > 0f && !pl.warm && !vacuum && Air.Instance != null)
+            {
+                float lit = Mathf.Sqrt(Mathf.Max(0f, 0.2126f * sunR + 0.7152f * sunG + 0.0722f * sunB) + Mathf.Max(0f, 0.2126f * ambR + 0.7152f * ambG + 0.0722f * ambB));
+                float top = Mathf.Sqrt(2f * reach * (under ? 5.5f : 4.5f) / Mathf.Max(0.5f, gravity));
+                Air.Instance.Foam(pl, 1.6f * reach, Mathf.Max(SmokeLab.Tune.SeaFoamFrom, 0f) * top + 0.2f, Mathf.Min(1f, 0.9f * lit));
+            }
             int n = (int)(q * Mathf.Clamp(45f * Mathf.Pow(reach, 1.5f), 60f, 3000f));
             // (Since 2026-11-20. An explosive's gas under the water comes up through the dome and bursts out of it with its smoke: in
             // the Navy's photographs of its shock trials, charges of some five tonnes (USS Arkansas, USS Mesa Verde), grey masses
@@ -1138,8 +1163,10 @@ namespace VolumetricExplosions
             // tallest up the middle. Thrown each bit its own way, as until then, ours was a smooth white ball. So most of the water
             // is thrown along one of a few ways, chosen here, each bit as far along its jet as its speed takes it. TestMass 1: none.)
             int jets = Settings.TestMass == 1f ? 0 : Mathf.Clamp(7 + (int)(0.3f * reach), 7, 16);
+            if (airs) jets = Mathf.Min(pl.seaJets, splashTurn.Length);
             for (int j = 0; j < jets; j++)
             {
+                if (airs) { splashTurn[j] = pl.seaTurn[j]; splashTilt[j] = pl.seaTilt[j]; splashHigh[j] = pl.seaHigh[j]; splashGrey[j] = pl.seaGrey[j]; continue; }
                 bool middle = j < 1 + jets / 4;
                 splashTurn[j] = Luck(0f, Mathf.PI * 2f);
                 splashTilt[j] = middle ? Luck(1.3f, 1.55f) : Luck(0.75f, 1.25f);
@@ -1156,6 +1183,9 @@ namespace VolumetricExplosions
                 float day = Mathf.Sqrt(Mathf.Max(0f, 0.2126f * sunR + 0.7152f * sunG + 0.0722f * sunB) + Mathf.Max(0f, 0.2126f * ambR + 0.7152f * ambG + 0.0722f * ambB));
                 // (TryL how many, TryM how high, TryY how thick, TryZ how far drawn out by their speed, TryO how wide: the trial's)
                 float many = Settings.TryL >= 0f ? Settings.TryL : SprayMany, higher = Settings.TryM >= 0f ? Settings.TryM : SprayHigher;
+                // (p169e, eighth round: where the simulated air sets the coarse spray where its drops are, Tune.SeaSpray, its jets
+                // with it, Tune.SeaStreaks of these streaks: 0 none, 1 all)
+                if (airs && SmokeLab.Tune.SeaSpray > 0.5f) many *= Mathf.Max(SmokeLab.Tune.SeaStreaks, 0f);
                 float thick = Settings.TryY >= 0f ? Settings.TryY : 1f, wide = Settings.TryO >= 0f ? Settings.TryO : SprayWide;
                 spray.GetComponent<ParticleSystemRenderer>().velocityScale = Settings.TryZ >= 0f ? Settings.TryZ : SprayDrawnOut;
                 // (Finer and further spread since 2026-11-20, set beside the Navy's film of the Jackson's shock trial: each grows to
@@ -1195,6 +1225,7 @@ namespace VolumetricExplosions
                     }, 1);
                 }
             }
+            if (airs) return;
             for (int k = 0; k < n; k++)
             {
                 int i = Add();
@@ -1358,7 +1389,8 @@ namespace VolumetricExplosions
                 // the fireball faster than sound and slows to the speed of sound, weakening as it spreads.
                 int at = waveCount < waves.Length ? waveCount++ : 0;
                 if (onGround) c.y = GroundAt(c.x, c.z);
-                var wave = new Wave { x = c.x, y = c.y, z = c.z, ground = onGround, start = 0.6f * R, radius = 0.6f * R, reach = Mathf.Clamp(R * 30f, 120f, 900f), power = Mathf.Min(0.12f, 0.05f + 0.004f * R) };
+                var wave = new Wave { x = c.x, y = c.y, z = c.z, ground = onGround, start = 0.6f * R, radius = 0.6f * R, reach = Mathf.Clamp(R * 30f, 120f, 900f), power = Mathf.Min(0.12f, 0.05f + 0.004f * R),
+                                      tnt = 0.1f * Mathf.Max(fire, 0f) };     // (p133: its charge in kilograms of TNT, as Condense sizes it)
                 try { Condense(ref wave, c, fire, R); }
                 catch (Exception) { wave.cloud = 0f; }
                 // (since 0.8.0: the ring of dust it lifts off bare ground as it sweeps over it, see RingDust)
@@ -1564,16 +1596,46 @@ namespace VolumetricExplosions
         /// <summary>How far a front pushes the picture aside where it is now, in heights of the screen: weaker the further it has spread, gone at the end of its reach.</summary>
         static float Strength(Wave w) => w.power * Mathf.Min(1f, 2.2f * w.start / w.radius + 0.25f) * Mathf.Pow(Mathf.Max(0f, 1f - w.radius / w.reach), 0.7f);
 
+        /// <summary>
+        /// (p133, Tune.ShockReal) How far a front bends the light that grazes it, in radians, by the air it squeezes; and how thick it
+        /// is, metres. Kinney and Graham's overpressure and positive phase at the scaled distance (Sachs's scaling for thinner air,
+        /// by the air's density here), the squeezed air's density by Rankine and Hugoniot, air's index less one by Gladstone and
+        /// Dale (2.93e-4 at sea level, going with the density), and a ray grazing a shell that much denser and as thick as the
+        /// positive phase: 2 dn sqrt(2 r / thick), never more than 2 sqrt(2 dn). A tonne of TNT's front at 30 m bends light by
+        /// about 2e-3 radians, at 100 m by 2.5e-4: a pixel, then a sixth of one, at 60 degrees and 720 lines.
+        /// </summary>
+        float Bent(Wave w, out float thick)
+        {
+            thick = 0f;
+            float charge = w.charge > 0f ? w.charge : w.tnt;
+            if (charge <= 0f || vacuum || sound <= 0f) return 0f;
+            float cube = Mathf.Pow(charge, 1f / 3f), thin = Mathf.Pow(Mathf.Clamp(air, 0.004f, 8f), 1f / 3f);
+            float z = Mathf.Max(w.radius * thin / cube, 0.05f);
+            float a = z / 4.5f, b = z / 0.048f, c = z / 0.32f, d = z / 1.35f;
+            float over = 808f * (1f + a * a) / Mathf.Sqrt((1f + b * b) * (1f + c * c) * (1f + d * d));
+            float squeezed = (6f * (1f + over) + 1f) / ((1f + over) + 6f) - 1f;
+            float dn = 2.93e-4f * air * squeezed;
+            float zt = Mathf.Min(z, 40f);
+            float e = zt / 0.54f, f = zt / 0.02f, g = zt / 0.74f, h = zt / 6.9f;
+            float e2 = e * e, e5 = e2 * e2 * e, g2 = g * g;
+            float ms = 980f * (1f + e5 * e5) / ((1f + f * f * f) * (1f + g2 * g2 * g2) * Mathf.Sqrt(1f + h * h));
+            thick = Mathf.Max(0.5f, sound * ms * 1e-3f * cube / thin);
+            return Mathf.Min(2f * dn * Mathf.Sqrt(2f * w.radius / thick), 2f * Mathf.Sqrt(2f * dn));
+        }
+
         /// <summary>The shock fronts there are just now, for drawing (see Air.Shocks).</summary>
         public void Fronts(List<Air.Front> into)
         {
+            bool real = SmokeLab.Tune.ShockReal > 0.5f;
             for (int n = 0; n < waveCount; n++)
             {
                 Wave w = waves[n];
-                float push = Strength(w) * Settings.Bend;
+                // (p133: with ShockReal, the push is the angle the front bends light by, radians, made heights of the screen by Air.Shocks)
+                float thick = 0f;
+                float push = (real ? Bent(w, out thick) : Strength(w)) * Settings.Bend;
                 bool cloud = w.cloud > 0f && w.radius < w.gone;
-                if (push < 0.0005f && !cloud) continue;
-                var front = new Air.Front { middle = t.TransformPoint(new Vector3(w.x, w.y, w.z)), up = t.up, radius = w.radius, push = push, ground = w.ground };
+                if (push < (real ? 3e-4f : 0.0005f) && !cloud) continue;
+                var front = new Air.Front { middle = t.TransformPoint(new Vector3(w.x, w.y, w.z)), up = t.up, radius = w.radius, push = push, ground = w.ground, angle = real, thick = thick };
                 if (cloud)
                 {
                     // (and the light on it, as on the smoke: see TuneVolume)
@@ -1611,8 +1673,8 @@ namespace VolumetricExplosions
         void AddThermal(float x, float y, float z, float a, float w, float top, float turn = 1f)
         {
             int at = thermalCount < thermals.Length ? thermalCount++ : -1;
-            if (at < 0)      // full: the weakest gives way (never a nuclear explosion's own, see SiteNuke.cs)
-                for (int n = 0; n < thermalCount; n++) if (!thermals[n].led && !thermals[n].stem && (at < 0 || thermals[n].w < thermals[at].w)) at = n;
+            if (at < 0)      // full: the weakest gives way (never a nuclear explosion's own, see SiteNuke.cs, nor a launch's cloud's, see PadCloud)
+                for (int n = 0; n < thermalCount; n++) if (!thermals[n].led && !thermals[n].stem && !thermals[n].pad && (at < 0 || thermals[n].w < thermals[at].w)) at = n;
             if (at < 0) return;
             thermals[at] = new Thermal { x = x, y = y, z = z, a = a, w = w, top = top, turn = turn };
         }
@@ -1622,7 +1684,7 @@ namespace VolumetricExplosions
             for (int n = thermalCount - 1; n >= 0; n--)
             {
                 ref Thermal h = ref thermals[n];
-                if (h.led || h.stem) continue;      // (a nuclear explosion's: moved by its own rise, see SiteNuke.cs)
+                if (h.led || h.stem || h.pad) continue;      // (a nuclear explosion's: moved by its own rise, see SiteNuke.cs; a launch's cloud's, by its own warmth, see PadCloud)
                 float height = hasGround ? h.y - GroundAt(h.x, h.z) : 10f;
                 float w = wind10 * Aloft(height);
                 h.x += windX * w * dt; h.z += windZ * w * dt;
@@ -1635,6 +1697,14 @@ namespace VolumetricExplosions
                 // high in half a minute (day-long2). TryD: the trial's.)
                 float loss = (Settings.TryD >= 0f ? Settings.TryD : 0.035f) + 0.085f * h.w / h.a + (h.y > h.top ? 1.2f : 0f);
                 h.w *= 1f / (1f + loss * dt);
+                if (skip > 0f)
+                {
+                    // (and by the same sums over what is skipped: see SiteWarp.cs)
+                    float up = h.w * skip / (1f + 0.5f * loss * skip);
+                    h.x += windX * w * skip; h.z += windZ * w * skip;
+                    h.y += up; h.a += 0.2f * up;
+                    h.w *= 1f / (1f + loss * skip);
+                }
                 if (h.w < 0.12f) thermals[n] = thermals[--thermalCount];
             }
         }
@@ -1679,7 +1749,7 @@ namespace VolumetricExplosions
             for (int n = lampCount - 1; n >= 0; n--)
             {
                 ref Lamp l = ref lamps[n];
-                l.age += dt;
+                l.age += dt + skip;
                 if (l.age >= l.life) { lamps[n] = lamps[--lampCount]; continue; }
                 // (each lamp its own pattern of flicker: by its place in the list, as it was, it jumped to another's whenever a lamp went out)
                 float left = 1f - l.age / l.life, flicker = Mathf.PerlinNoise(time * 11f, l.seed);
@@ -2020,13 +2090,15 @@ namespace VolumetricExplosions
             for (int n = fireCount - 1; n >= 0; n--)
             {
                 ref Fire f = ref fires[n];
-                f.left -= dt;
+                f.left -= dt + skip;
                 if (f.left <= 0f) { fires[n] = fires[--fireCount]; continue; }
                 float strength = Mathf.Min(1f, f.left / (0.4f * f.total));                  // it dies down at the end
                 // A fire on the ground does not burn evenly: it breathes, sending its smoke up in puffs, faster for a small fire than a large one.
                 float breath = Mathf.Sin(time * Mathf.PI * 1.5f / Mathf.Sqrt(Mathf.Max(0.5f, 2f * f.r)) + n * 1.7f);
                 float puff = 0.55f + 0.9f * breath * breath;
-                f.due -= dt * f.rate * strength * puff;
+                // (for the time skipped as well, which its smoke goes across as it is laid, see Skipped: to eight steps' worth, a fire's
+                // column thinner only where the warp would have it all gone within a moment)
+                f.due -= Mathf.Min(dt + skip, 8f * dt) * f.rate * strength * puff;
                 // With each breath a bubble of hot gas goes up from it, turning itself inside out as it climbs and drawing the
                 // air in behind it: these, one after another, are what carry the smoke up as a column, roll it into
                 // billows on the way, and pull the smoke near by in towards the fire.
@@ -2163,7 +2235,7 @@ namespace VolumetricExplosions
             for (int n = fragCount - 1; n >= 0; n--)
             {
                 ref Frag f = ref frags[n];
-                f.age += dt;
+                f.age += dt + skip;
                 if (f.age >= f.life) { frags[n] = frags[--fragCount]; continue; }
                 float x0 = f.x, y0 = f.y, z0 = f.z;
                 if (!f.down)
@@ -2189,21 +2261,25 @@ namespace VolumetricExplosions
                 f.due -= dt;
                 // (A piece in flight leaves its puffs by the way it has come, close enough together to run into a streak: at 38 a second,
                 // as it was, one going thirty metres a second left a string of beads a metre apart. No more than 55 a second.)
-                float laid = every;
+                float laid = every, wide = 1f, shorter = 1f;
                 if (!f.down && Settings.TestSoot < 1f)
                 {
                     float speed = Mathf.Sqrt(f.vx * f.vx + f.vy * f.vy + f.vz * f.vz);
                     // (Since 2026-11-16 as many as it takes to lie edge to edge, up to 240 a second, each where the piece was when
                     // it fell due: up to 55 a second, all of a step's at the place the piece had got to by its end, a thin trail
-                    // behind a fast piece was a string of beads.)
-                    laid = 1f / (Mathf.Clamp(speed / (0.55f * f.size), 30f, Settings.TestTrail == 1f ? 55f : 240f) * Mathf.Clamp(Settings.Quality * Air.Room(), 0.15f, 1.5f));
+                    // behind a fast piece was a string of beads. Since 2026-11-23 the air's room shortening the trail and widening
+                    // its puffs before it lays them apart: see Laying. Settings.TestTrail 3: as from 2026-11-16 until then.)
+                    if (Settings.TestTrail == 1f || Settings.TestTrail == 3f)
+                        laid = 1f / (Mathf.Clamp(speed / (0.55f * f.size), 30f, Settings.TestTrail == 1f ? 55f : 240f) * Mathf.Clamp(Settings.Quality * Air.Room(), 0.15f, 1.5f));
+                    else
+                        laid = 1f / Laying(speed, 0.55f * f.size, 30f, 240f, out wide, out shorter);
                 }
                 for (int more = 0; f.due <= 0f; more++)
                 {
                     float back = Settings.TestTrail == 1f || dt <= 0f ? 0f : Mathf.Clamp01(-f.due / dt);
                     f.due += f.down ? every * (2.5f + 0.6f * (f.age - f.downAt)) : laid;
                     if (more >= 12) { f.due = Mathf.Max(f.due, 0f); break; }
-                    if (!Trail(f.x + (x0 - f.x) * back, f.y + (y0 - f.y) * back, f.z + (z0 - f.z) * back, f.vx, f.vy, f.vz, f.size, f.tint, f.white, lasts)) break;
+                    if (!Trail(f.x + (x0 - f.x) * back, f.y + (y0 - f.y) * back, f.z + (z0 - f.z) * back, f.vx, f.vy, f.vz, f.size, f.tint, f.white, lasts, wide, shorter)) break;
                     f.lit = true;
                 }
                 // (and the flame at its head, in every frame from its trail's first puff: see Head)
@@ -2261,8 +2337,11 @@ namespace VolumetricExplosions
             }
         }
 
-        /// <summary>One puff of the trail a burning thing leaves: flame that turns to smoke where it was.</summary>
-        bool Trail(float x, float y, float z, float vx, float vy, float vz, float size, byte tint, bool white, float lasts)
+        /// <summary>
+        /// One puff of the trail a burning thing leaves: flame that turns to smoke where it was. WIDE: so many times as wide and so
+        /// much the fainter, as much smoke to the metre in fewer puffs; SHORTER: its life so much shorter (see Laying).
+        /// </summary>
+        bool Trail(float x, float y, float z, float vx, float vy, float vz, float size, byte tint, bool white, float lasts, float wide = 1f, float shorter = 1f)
         {
             int i = Add();
             if (i < 0) return false;
@@ -2337,6 +2416,8 @@ namespace VolumetricExplosions
                     }
                 }
             }
+            // (its mass went as its radius squared: widened, as much smoke over more of the way, so as wide and the thinner)
+            o.r *= wide; o.mass *= wide; o.life *= shorter;
             // (drawn by itself, off the grid: see Loose. Not where there is no air: there it flies on with the rest.)
             if (!vacuum && Settings.TestTrail != 1f) { o.kind = Loose; looseTill = Mathf.Max(looseTill, time + o.life + 0.5f); }
             Born(i);

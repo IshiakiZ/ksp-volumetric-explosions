@@ -1,0 +1,234 @@
+// Real-time-style ray-march of the optical volume.
+// MSMODE 0: single scattering only.  MSMODE 1: + octave approximation of multiple scattering.
+// MSMODE 2: + diffusion-solved scattered-light field (uFlu = fluence of all light scattered at least once).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "scene.glsl"
+#include "plume.glsl"
+#if MSMODE == 2
+#define TRV TrP
+#else
+#define TRV Tr
+#endif
+uniform sampler3D uLv, uFlu, uPS, uPJ, uPN;
+uniform float uSurf, uHf;
+layout(rgba32f, binding = 0) uniform writeonly image2D oImg;
+uniform float uStep;                   // march step, metres
+uniform float uGeff, uFd, uB2w, uG2b;
+// HOSTLITE: the picture pass for a host that draws its own ground and allows few textures in one pass (Minecraft's
+// OpenGL layer binds twelve): no light gathered onto the kernel's own ground, no detail finer than the grid.
+#ifndef HOSTLITE
+#include "cone.glsl"
+#else
+uniform int uDR;
+uniform float uDH, uOpenK;
+#endif
+uniform float uGroundGather;         // 1 = light the ground from the smoke (five cones per ground pixel)
+uniform vec3 uPlColor;
+uniform float uCubic;
+#ifndef HOSTLITE
+#include "detail.glsl"
+uniform sampler3D uTc0, uTc1;        // the two layers of carried coordinates (displacements, metres)
+#endif
+uniform vec3 uOrigin;                // the window's low corner in its frame, metres
+uniform float uNoBg;                 // 1 = no background: rgb is the smoke's light alone, alpha what it lets through
+uniform sampler2D uDepth;            // a host's depth buffer (a game's own scene): the march stops at what the host drew
+uniform vec4 uDepthPar;              // x 1 = use it, y near plane, z far plane (metres), w 1 = reversed (1 at the near plane)
+uniform sampler2D uBehind;           // light and transmittance of what lies behind this window on each ray (other windows); 1 x 1 (0,0,0,1) if none
+uniform vec3 uClipLo, uClipHi;       // another window's box, in this window's metres
+uniform float uClipMode;             // 0 draw everything; 1 only what is in front of that box; 2 only what is behind it
+uniform float uShade;                // 1 = this window casts the smoke's shadow on the host's surfaces
+uniform float uShadowAmb;            // the part of a host surface's light that is not the sun's: kept in the smoke's shadow
+// (written for uO itself rather than taking a sampler: sampler-typed parameters do not port)
+vec4 cubicO(vec3 uvw) {
+    vec3 n = vec3(textureSize(uO, 0));
+    vec3 p = uvw * n - 0.5, i = floor(p), f = p - i, f2 = f * f, f3 = f2 * f;
+    vec3 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0, w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
+    vec3 g0 = w0 + w1, g1 = w2 + w3;
+    vec3 a = (i - 0.5 + w1 / g0) / n, b = (i + 1.5 + w3 / g1) / n;
+    return g0.z * (g0.y * (g0.x * textureLod(uO, vec3(a.x, a.y, a.z), 0.0) + g1.x * textureLod(uO, vec3(b.x, a.y, a.z), 0.0))
+                 + g1.y * (g0.x * textureLod(uO, vec3(a.x, b.y, a.z), 0.0) + g1.x * textureLod(uO, vec3(b.x, b.y, a.z), 0.0)))
+         + g1.z * (g0.y * (g0.x * textureLod(uO, vec3(a.x, a.y, b.z), 0.0) + g1.x * textureLod(uO, vec3(b.x, a.y, b.z), 0.0))
+                 + g1.y * (g0.x * textureLod(uO, vec3(a.x, b.y, b.z), 0.0) + g1.x * textureLod(uO, vec3(b.x, b.y, b.z), 0.0)));
+}
+float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec3 rd = cameraRay(vec2(px) + 0.5);
+    vec3 ro = uCamPos;
+
+    // ---- a host's own scene: where its surface lies along this ray, and how much sun the smoke leaves it ----
+    float tScene = 1e30, sceneShade = 1.0;
+    if (uDepthPar.x > 0.5) {
+        float d = texture(uDepth, (vec2(px) + 0.5) / vec2(uRes)).r;
+        bool rev = uDepthPar.w > 0.5;
+        if (rev ? d > 1e-7 : d < 0.9999999) {
+            float nf = uDepthPar.y * uDepthPar.z, span = uDepthPar.z - uDepthPar.y;
+            float eye = rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span);
+            tScene = eye / max(dot(rd, uCamF), 1e-4);
+            // optical depth from that surface to the sun: the light volume's value where the sun's ray enters the window
+            vec3 Sp = ro + rd * tScene;
+            float s0, s1;
+            if (boxHit(Sp, uSunDir, s0, s1)) {
+                float tauS = texture(uLv, (Sp + uSunDir * (s0 + 0.5 * uHf)) / uBox).r;
+                sceneShade = uShadowAmb + (1.0 - uShadowAmb) * exp(-tauS);
+            }
+        }
+    }
+    float tStop = min(rd.y < -1e-5 ? (uGroundY - ro.y) / rd.y : 1e30, tScene);
+    float tStart = 0.0;
+    if (uClipMode > 0.5) {
+        vec3 inv = 1.0 / rd;
+        vec3 ca = (uClipLo - ro) * inv, cb = (uClipHi - ro) * inv;
+        vec3 cmn = min(ca, cb), cmx = max(ca, cb);
+        float h0 = max(max(cmn.x, cmn.y), max(cmn.z, 0.0)), h1 = min(cmx.x, min(cmx.y, cmx.z));
+        bool hit = h1 > h0;
+        if (uClipMode < 1.5) { if (hit) tStop = min(tStop, h0); }
+        else tStart = hit ? h1 : 1e30;
+    }
+
+    // ---- background: sky, or sunlit ground receiving the smoke's shadow ----
+    float tGround = rd.y < -1e-5 ? (uGroundY - ro.y) / rd.y : 1e30;
+    bool onGround = uGroundY > -0.5;        // the window's floor is the ground
+    vec3 Esky = PI * mix(uSkyHor, uSkyZen, 0.5);
+    vec3 bg;
+    if (uNoBg > 0.5) bg = vec3(0.0);
+    else if (tGround < 1e29) {
+        vec3 G = ro + rd * tGround;
+        float tau = 0.0;
+        vec2 u = G.xz / uBox.xz;
+        if (onGround && all(greaterThan(u, vec2(0.0))) && all(lessThan(u, vec2(1.0))))
+            tau = texture(uLv, vec3(u.x, 0.5 / float(textureSize(uLv, 0).y), u.y)).r;
+        vec3 Epl = vec3(0.0);                               // the flame lights the ground
+        for (int pi = 0; pi < uNumPl; pi++) for (int sg = 0; sg < PL_SEG; sg++) {
+            vec4 seg = plumeSegment(pi, sg);
+            vec3 l = seg.xyz - G; float d2 = max(dot(l, l), 4.0);
+            Epl += uPlColor * seg.w * max(l.y, 0.0) / (d2 * sqrt(d2));
+        }
+        vec4 gg = vec4(0.0, 0.0, 0.0, 1.0);
+#ifndef HOSTLITE
+        if (onGround && uGroundGather > 0.5 && all(greaterThan(u, vec2(-2.0))) && all(lessThan(u, vec2(3.0))))
+            gg = 0.5 * (hemiGather(vec3(G.x, 0.25 * uDH, G.z), vec3(0.0, 1.0, 0.0), 1.0, 6.2832 * hash12(vec2(px) + 3.7))
+                      + hemiGather(vec3(G.x, 0.25 * uDH, G.z), vec3(0.0, 1.0, 0.0), 1.4, 6.2832 * hash12(vec2(px) + 11.3) + 0.8));
+#endif
+        bg = uGroundAlb * (uSunE * max(uSunDir.y, 0.0) * exp(-tau) + gg.a * Esky + gg.rgb + Epl) / PI;
+        bg = mix(bg, uSkyHor, 1.0 - exp(-tGround / HAZE));
+    } else bg = sky(rd);
+
+    // ---- march the box ----
+    float t0, t1;
+    vec3 L = vec3(0.0);
+    float Tr = 1.0, TrP = 1.0, TrS = 1.0;
+    bool inBoxRay = boxHit(ro, rd, t0, t1);
+    float ta = inBoxRay ? max(t0, tStart) : 1e30, tb = inBoxRay ? min(t1, tStop) : -1e30;
+    for (int pi = 0; pi < uNumPl; pi++) {                   // extend the march over each plume's bounding sphere
+        float Lp = uPlB[pi].w, Rs = 0.5 * Lp + 2.0 * plRadius(pi, Lp);
+        vec3 oc = ro - (uPlA[pi].xyz + uPlB[pi].xyz * 0.5 * Lp);
+        float b = dot(oc, rd), cc = dot(oc, oc) - Rs * Rs, disc = b * b - cc;
+        if (disc > 0.0) { float sq = sqrt(disc); if (-b + sq > tStart) { ta = min(ta, max(-b - sq, tStart)); tb = max(tb, min(-b + sq, tStop)); } }
+    }
+    if (tb > ta) {
+        if (!inBoxRay) { t0 = 1e30; t1 = -1e30; }
+        t1 = min(t1, tStop);
+        float cosT = dot(rd, uSunDir);
+        float ph = phase(cosT);
+        vec3 fluSky = 2.0 * PI * mix(uSkyHor, uSkyZen, 0.55) + 2.0 * uGroundAlb * (uSunE * max(uSunDir.y, 0.0) + Esky);
+        float t = ta + uStep * hash12(vec2(px) + 0.618 * float(uFrame));
+        for (int i = 0; i < 8192 && t < tb && max(Tr, TrP) > 0.002; i++, t += uStep) {
+            for (int pi = 0; pi < uNumPl; pi++) {            // luminous core: two sub-steps of emission-absorption
+                for (int sub = 0; sub < 2; sub++) {
+                    vec2 kt = plumeAt(pi, ro + rd * (t + (float(sub) - 0.5) * 0.5 * uStep));
+                    if (kt.x > 1e-5) {
+                        float ep = exp(-kt.x * 0.5 * uStep);
+                        L += TRV * blackbody(kt.y) * (1.0 - ep);
+                        Tr *= ep; TrP *= ep; TrS *= ep;
+                    }
+                }
+            }
+            if (t < t0 || t > t1) continue;
+            vec3 uvw = (ro + rd * t) / uBox;
+            vec4 o = uCubic > 0.5 ? cubicO(uvw) : textureLod(uO, uvw, 0.0);
+#ifndef HOSTLITE
+            if (uDetail.x > 0.0 && o.r > 1e-6) {
+                // (the lumps are sized in smoke cells, not metres: a window of coarser cells gets coarser lumps, where
+                // metre-sized ones would be finer than its pixels and show as speckle)
+                float lump = detailAt((uOrigin + ro + rd * t) / uHf, texture(uTc0, uvw) * vec4(vec3(1.0 / uHf), 1.0), texture(uTc1, uvw) * vec4(vec3(1.0 / uHf), 1.0));
+                vec3 nd = texture(uPN, uvw).xyz;
+                float ndl = length(nd);
+                if (ndl > 0.2) o = erodeIn(o, lump, textureLod(uO, uvw - nd / ndl * (0.25 * uDetail.y * uHf) / uBox, 0.0).r, uDetail.z / uHf);
+                else o = erode(o, lump, uDetail.z / uHf);
+            }
+#endif
+            float st = o.r;
+            if (st < 1e-6) continue;
+            vec4 tt = texture(uLv, uvw);
+            float tau = tt.r;
+            vec3 sRGB = scatRGB(o);
+            vec3 emis = absRGB(o) * blackbody(hotK(o));
+#if MSMODE == 2
+            // Three line-of-sight transmittances: true (Tr), delta-scaled (TrS) and similarity-reduced (TrP).
+            //  - exact single scattering of the unscattered sun beam, seen through true extinction;
+            //  - the forward-broadened part of the beam (scaled depth minus true depth), scattered once at a wide
+            //    angle with a broadened phase function, seen through delta-scaled extinction;
+            //  - everything scattered more than that: the diffusion-solved fluence, seen through reduced extinction
+            //    (forward-peaked scattering does not remove diffuse light from the line of sight).
+            float sc = max(st - o.g, 0.0);
+            float stS = max(st - uFd * sc, 1e-7), stP = max(st - uGeff * sc, 1e-7);
+            // Surface layer: reconstruct what a lighting cell cannot resolve inside dense smoke.
+            vec4 ps = texture(uPS, uvw), pj = texture(uPJ, uvw);
+            ps.rgb = exp(ps.rgb) - 1.0; pj.rgb = exp(pj.rgb) - 1.0;      // stored as logarithms (see difsurf)
+            vec3 nn = texture(uPN, uvw).xyz;
+            float nl = length(nn);
+            vec3 phi = ps.rgb;
+            if (uSurf > 0.5 && nl > 0.2) {
+                vec3 n = nn / nl;
+                float mu = max(dot(n, -rd), 0.0), mu0 = dot(n, uSunDir);
+                // diffuse fluence rises linearly with transport depth below the surface: phi_s + 3 J t
+                phi += pj.rgb * min(3.0 * mu * (-log(max(TrP, 1e-9))), ps.a);
+                // sun depth just below a sunlit surface = depth beyond the surface layer + local slab depth
+                if (mu0 > 0.05) {
+                    vec4 far = texture(uLv, uvw + n * (1.5 * uHf) / uBox);
+                    float k = mu / mu0;
+                    tt.r = min(tt.r, far.r + k * (-log(max(Tr, 1e-9))));
+                    tt.b = min(tt.b, far.b + k * (-log(max(TrS, 1e-9))));
+                }
+            }
+            vec3 beam1 = sRGB * uSunE * ph * exp(-tt.r);
+            vec3 beam2 = sRGB * uSunE * uB2w * hg(cosT, uG2b);
+            vec3 dif = sRGB * (1.0 - uGeff) * phi / (4.0 * PI);
+            float eT = exp(-st * uStep), eS = exp(-stS * uStep), eP = exp(-stP * uStep);
+            L += Tr * (beam1 - beam2 * exp(-tt.r)) * (1.0 - eT) / st
+               + TrS * beam2 * exp(-tt.b) * (1.0 - eS) / stS
+               + TrP * (dif + emis) * (1.0 - eP) / stP;
+            Tr *= eT; TrS *= eS; TrP *= eP;
+#else
+            vec3 Lin = uSunE * exp(-tau) * ph;
+#if MSMODE == 1
+            float a = 1.0, b = 1.0, cg = 1.0;
+            for (int n = 0; n < 6; n++) {
+                a *= 0.5; b *= 0.5; cg *= 0.5;
+                Lin += uSunE * b * exp(-a * tau) * mix(hg(cosT, uG1 * cg), hg(cosT, uG2 * cg), uGMix);
+            }
+            Lin += fluSky / (4.0 * PI) * exp(-0.15 * tau);
+#endif
+            vec3 S = sRGB * Lin + emis;
+            float e = exp(-st * uStep);
+            L += Tr * S * (1.0 - e) / st;
+            Tr *= e;
+#endif
+        }
+    }
+#if MSMODE == 2
+    // Sharp image of the background through true transmittance; the forward-scattered remainder arrives blurred
+    // (here the background is smooth, so blurred = itself).
+    if (uNoBg > 0.5) {
+        vec4 behind = texture(uBehind, (vec2(px) + 0.5) / vec2(uRes));
+        imageStore(oImg, px, vec4(L + TrP * behind.rgb, TrP * behind.a * (uShade > 0.5 ? sceneShade : 1.0)));
+        return;
+    }
+    imageStore(oImg, px, vec4(L + TrP * bg, Tr));
+    return;
+#endif
+    imageStore(oImg, px, vec4(L + Tr * bg, Tr));
+}

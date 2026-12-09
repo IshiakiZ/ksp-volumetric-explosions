@@ -1,0 +1,107 @@
+// Smoke scalars from the per-kilogram form they are kept in to the per-volume form they are carried in
+// (advect_scalar.comp with uCons = 1): the density's deficit against the air (0 in clear air, so the empty border of
+// a window is clear air in this form too), and every other quantity times the density (as a share of the air's).
+//
+// On the way, last step's burning is given the room it took. The wind is known per velocity cell and the smoke grid
+// is finer: when one smoke cell burns and its gas swells, the wind only knows that the velocity cell as a whole
+// swelled, and carries every smoke cell of it outward alike. Unhelped, the hot vapour-laden gas next to the burning
+// is then stretched as if it had swelled itself, and what it holds grows from nothing: a fireball's heat and vapour
+// came out four tenths too large in the game's coarse blast window. What really happens inside the velocity cell is
+// that the burnt gas pushes into its neighbours' room. So that is done here, before the wind carries the smoke: each
+// smoke cell gives up to each cell that swelled the share of its room that the swelling took, and holds that
+// cell's gas there instead. The wind's uniform stretch of the velocity cell then carries out exactly what no longer
+// fits, and mass, heat and every kind of smoke are kept.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "round.glsl"
+uniform ivec3 uM;
+uniform float uTAmb;
+uniform int uR;                 // smoke cells per velocity cell, each way
+uniform float uDtPrev;          // the length of the step that wrote uS, s (0 = nothing to make room for)
+uniform sampler3D uA, uB, uS;   // uS.g = last step's warming of each smoke cell, d(ln T)/dt; uS.r its whole swelling
+layout(rgba16f, binding = 0) uniform writeonly image3D oA;
+layout(rgba16f, binding = 1) uniform writeonly image3D oB;
+void perVolume(ivec3 c, out vec4 a, out vec4 b) {
+    vec4 A = texelFetch(uA, c, 0), B = texelFetch(uB, c, 0);
+    float w = uTAmb / max(uTAmb + A.x, 0.25 * uTAmb);
+    a = vec4(1.0 - w, w * A.yzw); b = w * B;
+}
+// (p195, Tune.MadeRoom, 2026-12-08: on by default) A made source's room moved inside the wind cell too. coarsen.comp
+// gives a wind cell the mean of its smoke cells' room, so the wind stretches all of them alike. The warming's part was
+// moved (each cell giving a warming neighbour's gas the share of its room that neighbour's swelling took: the rule
+// kept below for MadeRoom 0), but a made source's part (uS.r less uS.g) was not: a made cell alone in its wind cell was
+// stretched by an eighth of its room and the cells beside it by as much as if they had made gas, so the made gas's
+// room went to its neighbours and the carrying brought too little of it back (the pad's open air at 8 s held 0.82 of
+// what its sources were told at 1/30 s a step, 0.80 at 1/60 s; sessions 362 to 364 looked for the loss in the
+// carrying's readings first, and the fixes tried there are taken out). Here each cell's whole swelling,
+// e = exp(g dt) (1 + (r - g) dt), and an exchange exact for any number of swelling cells: those swelling less than the
+// wind cell's mean keep e / mean of their own and fill the rest with the gas of those swelling more, each by its
+// excess (e / mean - 1); those keep their own. The mean stretch then carries each cell's gas out by its own e
+// (ksp/build/stretch_check.py dilute). Sessions 365 and 366: 0.90 to 0.92 of told at 1/30 s, 0.88 at 1/60 s, at no
+// cost. The rule below it is the case of one swelling cell in its wind cell, and of the warming alone.
+uniform float uMadeRoom;
+float swellAt(ivec3 q) {
+    vec2 r = texelFetch(uS, q, 0).rg;
+    return exp(min(max(r.y, 0.0) * uDtPrev, 3.0)) * (1.0 + min(max(r.x - r.y, 0.0) * uDtPrev, 8.0));
+}
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uM))) return;
+    vec4 a, b;
+    perVolume(c, a, b);
+    if (uDtPrev > 0.0 && uR > 1 && uMadeRoom > 0.5) {
+        ivec3 base = (c / uR) * uR;
+        float n = float(uR * uR * uR), most = 0.0;
+        for (int k = 0; k < uR; k++) for (int j = 0; j < uR; j++) for (int i = 0; i < uR; i++) {
+            vec2 r = texelFetch(uS, base + ivec3(i, j, k), 0).rg;
+            most = max(most, max(r.x, r.y));
+        }
+        if (most * uDtPrev > 2e-3) {
+            float sum = 0.0;
+            for (int k = 0; k < uR; k++) for (int j = 0; j < uR; j++) for (int i = 0; i < uR; i++)
+                sum += swellAt(base + ivec3(i, j, k));
+            float sbar = sum / n, ec = swellAt(c);
+            if (ec < sbar) {
+                vec4 ga = vec4(0.0), gb = vec4(0.0);
+                float X = 0.0;
+                for (int k = 0; k < uR; k++) for (int j = 0; j < uR; j++) for (int i = 0; i < uR; i++) {
+                    ivec3 q = base + ivec3(i, j, k);
+                    float g = swellAt(q) / sbar - 1.0;
+                    if (g <= 0.0) continue;
+                    vec4 qa, qb;
+                    perVolume(q, qa, qb);
+                    ga += g * qa; gb += g * qb; X += g;
+                }
+                if (X > 1e-6) {
+                    float keep = ec / sbar;
+                    a = a * keep + ga * ((1.0 - keep) / X);
+                    b = b * keep + gb * ((1.0 - keep) / X);
+                }
+            }
+        }
+    }
+    else if (uDtPrev > 0.0 && uR > 1) {
+        ivec3 base = (c / uR) * uR;
+        float n = float(uR * uR * uR), most = 0.0;
+        for (int k = 0; k < uR; k++) for (int j = 0; j < uR; j++) for (int i = 0; i < uR; i++)
+            most = max(most, texelFetch(uS, base + ivec3(i, j, k), 0).g);
+        if (most * uDtPrev > 2e-3) {
+            vec4 ga = vec4(0.0), gb = vec4(0.0);
+            float took = 0.0;
+            for (int k = 0; k < uR; k++) for (int j = 0; j < uR; j++) for (int i = 0; i < uR; i++) {
+                ivec3 q = base + ivec3(i, j, k);
+                if (q.x == c.x && q.y == c.y && q.z == c.z) continue;
+                float e = exp(min(max(texelFetch(uS, q, 0).g, 0.0) * uDtPrev, 3.0));       // how many times that cell's gas swelled
+                float y = (e - 1.0) / (n - 1.0 + e);                                      // the share of each neighbour's room it took
+                if (y <= 0.0) continue;
+                vec4 qa, qb;
+                perVolume(q, qa, qb);
+                ga += y * qa; gb += y * qb; took += y;
+            }
+            float fit = took > 0.9 ? 0.9 / took : 1.0;
+            a = a * (1.0 - took * fit) + ga * fit;
+            b = b * (1.0 - took * fit) + gb * fit;
+        }
+    }
+    imageStore(oA, c, toHalf(a, c, 0));
+    imageStore(oB, c, toHalf(b, c, 1));
+}

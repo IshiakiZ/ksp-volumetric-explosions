@@ -1,0 +1,49 @@
+// Multigrid for the scattered light, a coarser level (difjacobi.comp says what for): one sweep of the equation for
+// what is still wrong with the finer level's fluence. Its only source is the finer level's left-over (uLeft). Its
+// leak through open faces, the ground and the outer window is the finest level's, summed (uLeak), so that a thin
+// column keeps its whole surface however coarse the cells; that leak was worked out from the finest cells'
+// centres, half a fine cell inside the surface, and this level's cell centre lies deeper by half the difference
+// of the two cells, so that much of this cell's own resistance stands in front of it (uInner = 1 - fine cell /
+// this cell: without it the coarse levels leaked twice too easily and gave back half the answer). Absorption is
+// this level's own, and so are the links between its smoke cells, conductance 1 / (h/2D_i + h/2D_j) as on the
+// finest. What is wrong can be under nothing, and clear air has nothing wrong.
+// MODE 0: a sweep (uParity 0 or 1: that colour of the chessboard, the other passed through; uOmega over-relaxes).
+// MODE 1: what is left over on this level (num - den e), for the level below.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uDN;
+uniform float uDH;                 // this level's cell, metres
+uniform sampler3D uPhi, uK, uLeft, uLeak;
+uniform float uEps, uDmax, uInner;
+uniform int uParity;
+uniform float uOmega;
+layout(rgba32f, binding = 0) uniform writeonly image3D oPhi;
+const ivec3 DIR[6] = ivec3[6](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+#if MODE == 0
+    if (uParity >= 0 && ((c.x + c.y + c.z) & 1) != uParity) { imageStore(oPhi, c, texelFetch(uPhi, c, 0)); return; }
+#endif
+    vec4 K = texelFetch(uK, c, 0);
+    float ka = K.a;
+    if (ka * uDH < uEps) { imageStore(oPhi, c, vec4(0.0)); return; }
+    float ri = uDH / (2.0 * min(1.0 / (3.0 * ka), uDmax));
+    vec3 num = texelFetch(uLeft, c, 0).rgb;
+    vec3 leak = texelFetch(uLeak, c, 0).rgb;
+    vec3 den = uDH * K.rgb + leak / (1.0 + leak * (ri * uInner));
+    for (int k = 0; k < 6; k++) {
+        ivec3 n = c + DIR[k];
+        if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uDN))) continue;
+        float kn = texelFetch(uK, n, 0).a;
+        if (kn * uDH < uEps) continue;
+        float C = 1.0 / (ri + uDH / (2.0 * min(1.0 / (3.0 * kn), uDmax)));
+        num += C * texelFetch(uPhi, n, 0).rgb;
+        den += C;
+    }
+    vec3 was = texelFetch(uPhi, c, 0).rgb;
+#if MODE == 0
+    imageStore(oPhi, c, vec4(mix(was, num / max(den, vec3(1e-12)), uOmega), 1.0));
+#else
+    imageStore(oPhi, c, vec4(num - den * was, 1.0));
+#endif
+}

@@ -1,29 +1,63 @@
 # Volumetric Explosions
 
 The game's flat explosion sprites replaced by a small simulation of fire, smoke and dust, drawn as a true volume and
-lit by the sun, the sky and the fire. It changes nothing but the look.
+lit by the sun, the sky and the fire. It changes nothing but the look. From 0.13.0, on Windows with the game's
+Direct3D 11, the fire and smoke are worked out as moving air on the graphics card
+([the simulated air](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki/The-simulated-air)); elsewhere they are made as particles,
+as before.
 
-![A tank of fuel bursts beside the launch pad: the fireball lifts on its own heat into black smoke that stands in billows with a hard edge, burning pieces fly clear trailing smoke, and fire burns on where the fuel spilt](src/VolumetricExplosions/img/volumetric-explosions.gif)
+![The Kerbal X blown up on its pad as it lights: the fireball lifts on its own heat into black smoke that stands in billows, burning pieces fly clear trailing smoke, and fire burns on where the fuel spilt](src/VolumetricExplosions/img/volumetric-explosions.gif)
 
-![The game's own explosion and this mod's](src/VolumetricExplosions/img/explosions-compare.jpg)
+![The Kerbal X blown up on its pad as it lights, two and a half seconds on: the game's own explosion, a small flash and a few grey puffs, and the same blast with this mod, a fireball over the pad turning to soot as its burning pieces fly](src/VolumetricExplosions/img/explosions-compare.jpg)
 
 *Left: the game's own explosion. Right: the same blast with the mod.*
 
-![A fuel tank's fireball beside the launch pad at night, lighting the pad as it rolls up into dark smoke](src/VolumetricExplosions/img/volumetric-explosions-fireball.gif)
+![The same by night: the fireball lights the pad as it rolls up into dark smoke, burning pieces arcing out of it](src/VolumetricExplosions/img/volumetric-explosions-fireball.gif)
 
-![A rocket fallen back on its pad by night: its fuel burns on where it spilt, lighting the smoke that climbs from it](src/VolumetricExplosions/img/volumetric-explosions-fire.gif)
+![The Kerbal X fallen back on its pad by night: it bursts into flame, embers flying, and burns on, lighting the smoke that climbs from it](src/VolumetricExplosions/img/volumetric-explosions-fire.gif)
+
+![4.5 tonnes of TNT a metre under the sea: its water thrown up as a white column of jets and a crown of drops that fall back as rain, a ring of foam spreading on the sea round its foot](src/VolumetricExplosions/img/volumetric-explosions-sea.gif)
 
 ![Five of this mod's, each beside the photograph it was set against: a launch by day and by night, a rocket falling back on its pad, a blast under the sea and a nuclear cloud](src/VolumetricExplosions/img/explosions-beside-the-real.jpg)
 
 *Left, this mod; right, what it was set against: NASA's photographs of a Falcon 9 lifting off by day (Crew Dragon
 Demo-2, 2020) and by night (2026) and of Antares falling back on its pad (2014), the U.S. Navy's of USS Jackson's shock
 trial (2016), and the Buster-Jangle Dog test (Nevada, 1951), a U.S. government photograph. The launches are with Engine
-Flames, Rocket Smoke and Natural Light; the nuclear cloud is BD Armory's 1.5 kilotons.*
+Flames and Rocket Smoke, the rocket falling back with Fragmentation too; the blast under the sea is 4.5 tonnes of TNT a
+metre down, the USS Jackson's own charge, its water thrown as drops in the simulated air (0.14.0); the nuclear cloud is
+BD Armory's 1.5 kilotons.*
 
 For Kerbal Space Program 1.12.x. It needs no other mod, and works with [BD Armory](https://github.com/BrettRyland/BDArmory) (0.10.0).
 
 ## What you get
 
+* **Fire and smoke worked out as moving air** (0.13.0): where the game draws with Direct3D 11, a blast's fireball, its
+  cloud, its burning pieces and the fire it leaves, a rocket's smoke and launch cloud, and the smoke of wrecks are a
+  fluid worked out on the graphics card, in windows of cells that stand where something happens or travel with a
+  rocket. It is pushed by what burns in it, rises on its own heat, is mixed by eddies, carried by the wind and lies on
+  the ground; a launch's steam boils off the pad and climbs as one warm body; a building coming down drives its dust
+  out along the ground round its foot. `simulated_air_quality` says how finely it is worked out (`auto` as it comes:
+  the graphics card is timed and the finest level it can run is taken). On OpenGL, and on a card too slow for it,
+  everything is made as particles, as 0.12.0 made it. The points after this one were written of the particle engine;
+  it still makes everything where the air does not run, and beside the air it draws a blast's sparks, pieces, shock
+  front and burn marks. [More](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki/The-simulated-air).
+* **Blasts at sea thrown as drops** (0.14.0): in the simulated air a blast in or at the sea throws its water up as
+  parcels of drops, as high as its charge throws them (50 kg of TNT half a metre down, 250 and 4,500 kg a metre
+  down raise columns of 137, 219 and 514 m), and they fall back as rain round a ring of foam spreading on the sea. Each blast has its own jets; a
+  small charge under the water no longer bursts as a fireball in the air too. Until 0.14.0 the particles made a blast
+  under the water.
+* **Where the air's windows meet** (0.14.0): the handover between two windows wanders in from the face in billows, so
+  a seam has a cloud's edge, not a straight line; smoke is no longer lost through the top of a finer window, nor piled
+  where the air leaves a window, and no false updraft stands where one window sits in another. A burst gas tank or spilt
+  oxidiser makes a cold white fog that pours down and spreads along the ground, gone as it warms.
+* **Cheaper and steadier** (0.14.0): the smoke's picture is drawn with programs made for it ahead of time, so the graphics
+  driver no longer slows the first seconds of a flight building its own; every flight timed for 0.13.0 runs as fast or
+  faster, a blow-up on the pad 1.6 to 2 times. A launch's smoke keeps about 0.9 of what its engines make in its first
+  seconds, where 0.82.
+* **The ground lit as the fire sends it** (0.14.1): the light a blast throws on the ground, the pad and the
+  buildings round it is measured from the fire as drawn, straight down, 45 degrees down and level, and each way gets
+  its own: a pad under the black cloud stays in its shadow while the ground off to the side is lit by the fire it
+  can see. Until 0.14.1 the lamp sent every way alike and lit the ground yellow by day.
 * **What blew up decides the look:** fuel gives an orange fireball and thick dark smoke, solid propellant a white
   flash and pale smoke, a battery a blue-white flash. So does where: thin air, a vacuum, night.
 * **Smoke that behaves like smoke:** it rises and rolls, drifts on the wind, lies on the ground, goes round buildings
@@ -54,11 +88,13 @@ For Kerbal Space Program 1.12.x. It needs no other mod, and works with [BD Armor
   thin line of smoke, no two alike, as in NASA's photographs of Antares in 2014; and smoke that stays where it is is
   drawn at the screen's full size for as long as the game holds 50 frames a second (`sharp_when_fast`, `sharp_fps`), at
   half size on a machine that cannot.
-* **Smoke that changes in every frame** (0.12.0): the smoke's grids are made anew some eight to twenty-five times a
-  second, and each new one used to come in a step, so that in a game drawing many more frames than that a fire and its
-  smoke had a frame rate of their own. The smoke, its billows, its light, its fire and its shadow on the ground now go
-  over from each grid to the next. Counted on a burning wreck with a grid to every seven frames: an eighth of the moving
-  picture stepped before, under a hundredth after.
+* **Smoke that changes in every frame** (0.12.0, the particle engine): its smoke's grids are made anew some eight to
+  twenty-five times a second, and each new one used to come in a step, so that in a game drawing many more frames than
+  that a fire and its smoke had a frame rate of their own. The smoke, its billows, its light, its fire and its shadow on
+  the ground now go over from each grid to the next. Counted on a burning wreck with a grid to every seven frames: an
+  eighth of the moving picture stepped before, under a hundredth after. The simulated air (0.13.0) steps the windows
+  where something burns, and the pad's and the rocket's own, up to 66 times a second and lights them each time; the
+  rest take turns.
 * **A crash is one fire** (0.12.0): a rocket that falls on the ground goes up tank by tank, a dozen blasts within a
   second. They are now one fireball, as wide and burning as long as all their fuel together makes it (67 tonnes: some
   ninety metres across, glowing for its first seconds, black smoke by seven, a column climbing after), where each was
@@ -115,11 +151,17 @@ For Kerbal Space Program 1.12.x. It needs no other mod, and works with [BD Armor
   fuel with a clear flame, liquid oxygen as oxidiser, argon as xenon, and so on): `PluginData/resources.cfg` lists all of
   the Community Resource Pack's. With RealBattery, a battery's charge counts for all it holds. (By Rjoande.)
 * **Engines' flames and smoke,** with [Engine Flames](https://github.com/IshiakiZ/ksp-engine-flames) and
-  [Rocket Smoke](https://github.com/IshiakiZ/ksp-rocket-smoke), which are made in the same air.
+  [Rocket Smoke](https://github.com/IshiakiZ/ksp-rocket-smoke): Rocket Smoke 0.6.0 says each nozzle by what flows through it and the
+  simulated air makes the smoke, the launch cloud and the trail; Engine Flames' flames are drawn by the particle engine.
 
 ## Install
 
 Copy the `VolumetricExplosions` folder from the download into your KSP's `GameData`. To remove it, delete that folder.
+
+Fire and smoke worked out as moving air (`simulated_air`) runs on Windows with the game's Direct3D 11. On OpenGL (a Mac,
+Linux, or a Windows game started with `-force-glcore`) and on any card that cannot run it, the mod makes its fire and
+smoke as particles, as 0.12.0 did; that path is untried since 0.12.0 on OpenGL and Linux has never been run. `KSP.log`
+says which as each flight starts, in a line beginning `[VolumetricExplosions]`.
 
 This version's download carries the mod's own fast library for Windows. On a Mac and on Linux it does its heaviest sums
 with its own code, slower; 0.9.0 is the last version made and tried on a Mac
@@ -127,28 +169,61 @@ with its own code, slower; 0.9.0 is the last version made and tried on a Mac
 
 ## Settings
 
-In `GameData/VolumetricExplosions/PluginData/settings.cfg`: `quality` (0.2 light to 3 heavy), `size`, `smoke` (how
+In `GameData/VolumetricExplosions/PluginData/settings.cfg`: `simulated_air = false` for fire and smoke as particles
+everywhere, and `simulated_air_quality` for how finely the air is worked out (`auto` as it comes, or `lowest`, `low`,
+`medium`, `high`; 0.13.0, from the next flight); `quality` (0.2 light to 3 heavy), `size`, `smoke` (how
 long it hangs), `wind`, `blasts_push = true` for blasts that push craft and break what they knock too hard (0.9.0; off as
 it comes), `bdarmory = false` for BD Armory's own explosions and `armory = false` for the rest of its effects as it draws them (0.10.0), and `enabled = false` for the game's own explosions.
 Since 0.10.0 they are on a page of Keystone's window too, where Keystone is installed (a change there is written into the
 file), with the finer ones (among them how bright and how tall a fire's flames are, and how long engines' trails stay) in
-its Advanced view. [All of them](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki/Settings).
+its Advanced view. Where the simulated air runs, most of the older ones that set the smoke's look (`smoke`, `thick`,
+`detail`, `volume` and others) act only on what the particle engine still makes.
+[All of them](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki/Settings), and which act on what.
 
 ## Good to know
 
-* What it costs: a 4-tonne fuel fire filling half the view took the game from 79 frames a second to 56 at first and
-  70 to 75 once it was smoke (an Apple M5 Pro), and from 165 to 141 on an NVIDIA RTX 4080 SUPER, both at 1280 x 720.
-  0.12.0 on that card, among a dozen other mods: from 137 to 86 over the blast's first eight seconds and 79 over the
-  next eight, where the build before these changes had 72 and 65. The space plane hangar coming down, seen whole from
-  half a kilometre: from 63 frames a second to 50 to 53 for three seconds and 55 to 59 after, where the game's own
-  collapse kept 62 to 70.
+* What it costs with the simulated air, on an NVIDIA RTX 4080 SUPER at 1280 x 720, in frames a second on average (with
+  `simulated_air = false`, the particles, in brackets; 0.14.0): a Kerbal X's launch, its first 100 s, 43 at `high`, 78 at
+  `medium`, 120 at `low` and 145 at `lowest` (115); the same rocket blown up on its pad 72, 139, 188 and 170 (74). More
+  on [what it costs](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki/What-it-costs).
+  A launch's first minute has short stutters, in the frames where the air's windows are made, merged or let go. Up to
+  0.13.0 the first flight of a game could be slower than the next while the graphics driver made its own versions of the
+  smoke's programs; from 0.14.0 they are made ahead of time.
+  Below 30 frames a second the air falls behind the game's clock: at 20 its smoke moves at two thirds of the game's
+  speed.
+* The air's windows live in the graphics card's memory: about 210 MB each at `high`, 100 at `medium`, 32 at `low` and 15
+  at `lowest`; a launch's first 100 s took up to 3.7 GB at `high` and 0.37 GB at `lowest` (measured on a 16 GB card, not
+  on a small one). `auto` goes no finer than `medium` on a card with under 9,000 MB, or `low`
+  under 5,000 MB.
+* What the particles cost, where they make it (0.12.0's figures): a 4-tonne fuel fire filling half the view took the
+  game from 79 frames a second to 56 at first and 70 to 75 once it was smoke (an Apple M5 Pro), and from 165 to 141 on
+  an NVIDIA RTX 4080 SUPER, both at 1280 x 720. 0.12.0 on that card, among a dozen other mods: from 137 to 86 over the
+  blast's first eight seconds and 79 over the next eight, where the build before these changes had 72 and 65. The space
+  plane hangar coming down, seen whole from half a kilometre: from 63 frames a second to 50 to 53 for three seconds and
+  55 to 59 after, where the game's own collapse kept 62 to 70.
 
 ## Works on
 
-Mac: tried. Windows 11 (Direct3D 11 and OpenGL): 0.8.0 tried (launches, crashes, the fire's mended light, the smoke standing at a fire); 0.9.0's fireball laid over two frames made and filmed there, its blasts that push tried there; 0.10.0's BD Armory explosions made and filmed there on OpenGL and Direct3D, its embers on OpenGL, its nuclear explosion on Direct3D; 0.11.0 and 0.12.0 made and filmed there on Direct3D. Its shaders' changes since 2026-10-26 have not been packed for OpenGL (a Mac, Linux), where 0.10.0 to 0.12.0 are untried. Linux: never run.
+0.14.1: made and flown on the same PC and card; its download flown whole before release over the cost table's five
+flights: the blast on the pad and the one at sea faster than 0.14.0's, the ground burst the same, the launch and the
+missiles 12% slower (the missiles' already before anything was fired, the launch within its spread from one session
+to the next).
+0.14.0: made, flown and timed on the same PC and card as 0.13.0.
+0.13.0: made and tried on Windows 11 with Direct3D 11, on one graphics card (an NVIDIA RTX 4080 SUPER at 1280 x 720),
+not on a laptop or any other card; its levels' limits were set on that card made slower by drawing every pass several
+times over. Its simulated air runs on Direct3D 11 only; on OpenGL (a Mac, Linux) everything is made as particles, untried
+since 0.12.0.
+
+Mac: tried up to 0.9.0. Windows 11 (Direct3D 11 and OpenGL): 0.8.0 tried (launches, crashes, the fire's mended light, the smoke standing at a fire); 0.9.0's fireball laid over two frames made and filmed there, its blasts that push tried there; 0.10.0's BD Armory explosions made and filmed there on OpenGL and Direct3D, its embers on OpenGL, its nuclear explosion on Direct3D; 0.11.0 and 0.12.0 made and filmed there on Direct3D. Its shaders' changes since 2026-10-26 have not been packed for OpenGL (a Mac, Linux), where 0.10.0 to 0.13.0 are untried. Linux: never run.
 
 **More:** [the long description](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki/The-long-description) (everything in full,
 and what was tried on each system) and the rest of the [wiki](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki).
+
+## Feedback
+
+With Keystone 0.12.0 or later installed, its window has a **Send feedback** button (at the foot of the list of mods, and
+**Feedback** on this mod's page there) that sends a bug, an idea or a question straight to the author's inbox, with the
+mod's version and, if you leave it ticked, your setup. Or open an issue here.
 
 ## Licence
 

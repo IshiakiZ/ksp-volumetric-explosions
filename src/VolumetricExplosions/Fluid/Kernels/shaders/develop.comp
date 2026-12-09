@@ -1,0 +1,16 @@
+// Camera response for a display: exposure, filmic curve (Narkowicz's fit of ACES), sRGB encoding.
+// (The prototype does this in Python with lens glare added; a game uses its own post-processing instead where it has one.)
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uHdr;
+uniform ivec2 uRes;
+uniform float uExposure;
+layout(rgba8, binding = 0) uniform writeonly image2D oLdr;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec4 h = texelFetch(uHdr, px, 0);
+    vec3 x = max(h.rgb, vec3(0.0)) * uExposure * 0.6;
+    vec3 c = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+    vec3 lo = 12.92 * c, hi = 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055;
+    imageStore(oLdr, px, vec4(mix(lo, hi, step(vec3(0.0031308), c)), h.a));
+}

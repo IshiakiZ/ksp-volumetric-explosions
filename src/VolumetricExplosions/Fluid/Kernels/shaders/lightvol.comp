@@ -1,0 +1,29 @@
+// Optical depth from every cell towards the sun (r: true; g: transport-reduced, i.e. forward scattering counted as no scattering), marched through the mip chain of the extinction volume
+// (steps grow geometrically and read coarser mips, which integrates a narrow cone instead of a line).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uLV;          // light volume size
+uniform vec3 uBox;          // domain size, metres
+uniform vec3 uSunDir;
+uniform float uHf;          // fine cell size, metres
+uniform sampler3D uO;
+uniform float uGeff;        // mean cosine of the phase function
+uniform float uFd;          // forward fraction treated as unscattered (delta-Eddington)
+layout(rgba16f, binding = 0) uniform writeonly image3D oTau;   // r true, g similarity-reduced, b delta-scaled
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uLV))) return;
+    vec3 P = (vec3(c) + 0.5) / vec3(uLV) * uBox;
+    float step = uHf * 1.5, t = 0.5 * step, tau = 0.0, taup = 0.0, taus = 0.0;
+    for (int i = 0; i < 96; i++) {
+        vec3 q = P + uSunDir * t;
+        if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, uBox))) break;
+        vec2 o = textureLod(uO, q / uBox, log2(step / uHf) - 0.5).rg;
+        float sc = max(o.r - o.g, 0.0);
+        tau += o.r * step;
+        taup += (o.r - uGeff * sc) * step;
+        taus += (o.r - uFd * sc) * step;
+        t += step;
+        step *= 1.06;
+    }
+    imageStore(oTau, c, vec4(tau, taup, taus, 0.0));
+}

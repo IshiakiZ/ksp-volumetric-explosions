@@ -1,0 +1,27 @@
+// A window's sun depth stops at its own faces. Where it lies inside a coarser window, the smoke beyond the face is
+// that window's: follow the sun's ray from each cell to where it leaves this window, and add the coarser window's
+// depth from that point on. (The coarser window holds this window's smoke too, as means over its cells, so its own
+// depth needs nothing added.)
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uLV;          // this window's light volume size
+uniform vec3 uBox;          // this window's size, metres
+uniform vec3 uSunDir;
+uniform vec3 uPLo, uPBox;   // the coarser window: its low corner in this window's metres, and its size
+uniform float uEps;         // how far past the face to read it, metres
+uniform sampler3D uT;       // this window's depth so far
+uniform sampler3D uP;       // the coarser window's depth
+layout(rgba16f, binding = 0) uniform writeonly image3D oTau;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uLV))) return;
+    vec3 P = (vec3(c) + 0.5) / vec3(uLV) * uBox;
+    vec3 d = uSunDir;
+    if (abs(d.x) < 1e-6) d.x = 1e-6;
+    if (abs(d.y) < 1e-6) d.y = 1e-6;
+    if (abs(d.z) < 1e-6) d.z = 1e-6;
+    vec3 tb = max(-P / d, (uBox - P) / d);
+    vec3 E = P + uSunDir * (min(tb.x, min(tb.y, tb.z)) + uEps);
+    vec3 uvw = (E - uPLo) / uPBox;
+    vec3 more = any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0))) ? vec3(0.0) : textureLod(uP, uvw, 0.0).rgb;
+    imageStore(oTau, c, vec4(texelFetch(uT, c, 0).rgb + more, 0.0));
+}

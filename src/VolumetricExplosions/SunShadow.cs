@@ -129,6 +129,28 @@ namespace VolumetricExplosions
         }
 
 #if DEV
+        /// <summary>(Development build, 2026-11-23: whose picture this frame's is, when it was drawn, and what it holds; see Air's trace after a long frame.)</summary>
+        public string Trace()
+        {
+            if (drawnFor == null) return "none";
+            string said = "of " + drawnFor.Role() + ", drawn at frame " + drawnAt + (drawnAt == Time.frameCount ? " (this one)" : "");
+            if (map == null) return said + ", no picture";
+            var was = RenderTexture.active;
+            RenderTexture.active = map;
+            var read = new Texture2D(Size, Size, TextureFormat.RFloat, false);
+            read.ReadPixels(new Rect(0, 0, Size, Size), 0, 0);
+            read.Apply();
+            RenderTexture.active = was;
+            Color[] dots = read.GetPixels();
+            Object.Destroy(read);
+            int solid = 0; float least = float.MaxValue, most = 0f; double sum = 0.0;
+            foreach (Color c in dots) { if (c.r < 1e5f) { solid++; sum += c.r; if (c.r < least) least = c.r; if (c.r > most) most = c.r; } }
+            Vector3 centre = lastBox.GetColumn(3);
+            float middleFar = Vector3.Dot(centre - lastFrom, lastAlong), middle = dots[(Size / 2) * Size + Size / 2].r;
+            return said + ", solid over " + (100.0 * solid / dots.Length).ToString("F1") + " % of it" + (solid > 0 ? ", " + least.ToString("F0") + " to " + most.ToString("F0") + " m along the light (mean " + (sum / solid).ToString("F0") + ")" : "")
+                   + ", at its middle " + (middle >= 1e5f ? "nothing" : middle.ToString("F0") + " m") + " where the patch's middle is " + middleFar.ToString("F0") + " m, " + (2f * 0.5f / Mathf.Max(lastScale, 1e-6f)).ToString("F0") + " m across";
+        }
+
         /// <summary>(What is in the sun's-eye picture: how much of it has something solid drawn in, and how far along the light the nearest and farthest are.)</summary>
         public string Probe()
         {

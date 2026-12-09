@@ -1,0 +1,41 @@
+// The change a coarser window's scattered light made in its solve this frame, handed down to the window inside it.
+//
+// A window's fluence is relaxed a few sweeps a frame from the frame before, and its broad part takes sweeps by the
+// square of a body's width in cells: in a window of fine cells it is seconds behind smoke that moves, and the finer
+// the window the further (a darker box under the standing window's top face in a launch column, ksp/build/run_s129).
+// The coarser window around it holds the same smoke as means over its cells and settles four times as fast. So:
+// MODE 0, on the coarser window's lighting grid: what its fluence gained or lost in this solve, in cells that held
+//         smoke before and after (a cell that was clear air holds the sky's fluence, another thing altogether).
+// MODE 1, on the inner window's lighting grid: a share of that change, read at each smoke cell, added to its fluence
+//         before its own sweeps. Nothing is added once the coarser window has settled: each settles to its own answer.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uDN;
+uniform sampler3D uPhi;
+layout(rgba32f, binding = 0) uniform writeonly image3D oOut;
+#if MODE == 0
+uniform sampler3D uWas;            // the fluence before this solve
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec4 now = texelFetch(uPhi, c, 0), was = texelFetch(uWas, c, 0);
+    float both = now.a > 0.5 && was.a > 0.5 ? 1.0 : 0.0;
+    imageStore(oOut, c, vec4((now.rgb - was.rgb) * both, both));
+}
+#else
+uniform sampler3D uChange;         // the coarser window's change (MODE 0), on its lighting grid
+uniform vec3 uOutOffL;             // this window's low corner, in the coarser window's lighting cells
+uniform float uOutScaleL;          // this window's lighting cell over the coarser window's
+uniform ivec3 uOutDN;              // the coarser lighting grid's size
+uniform float uTheta;              // the share taken
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec4 p = texelFetch(uPhi, c, 0);
+    if (p.a > 0.5) {
+        vec3 u = (uOutOffL + (vec3(c) + 0.5) * uOutScaleL) / vec3(uOutDN);
+        if (all(greaterThanEqual(u, vec3(0.0))) && all(lessThanEqual(u, vec3(1.0))))
+            p.rgb = max(p.rgb + uTheta * texture(uChange, u).rgb, vec3(0.0));
+    }
+    imageStore(oOut, c, p);
+}
+#endif

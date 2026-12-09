@@ -37,7 +37,7 @@ namespace VolumetricExplosions
         internal static int Fallen;
         // (the game's events take an object's own methods: a static one is turned down with a null reference in the event's own
         // code, as Hush found on 2026-11-03, and as this did on its first try, which stopped the whole mod at its start)
-        sealed class Hooks { internal void Fell(DestructibleBuilding b) { Fallen++; Note(b); Dust(b); } }
+        sealed class Hooks { internal void Fell(DestructibleBuilding b) { Fallen++; Note(b); Dust(b); Watch(b); } }
         // (Where a building has just come down, and when. The game draws a collapse with explosions of its own, which reach
         // this mod as blasts like any other: counted, each brought down the building beside it, and that one the next, a chain
         // through the whole launch pad from one tank going up beside it (the film of 2026-11-16, raze4). A blast that goes off
@@ -159,11 +159,42 @@ namespace VolumetricExplosions
         /// laid along its length, a cloud for each stretch of it as long as it is wide (one to four), each as high as it stood. At
         /// most a dozen clouds in five seconds, as when a nuclear explosion brings the whole space centre down.
         /// </summary>
+        /// <summary>Seconds the game takes to bring down the building whose dust was laid last: the longest of its pieces'
+        /// sinking, or its wait for its ruin if that is longer (0 if not known). The simulated air lays the dust for as
+        /// long (Lab.Blast).</summary>
+        public static float Sinks;
+        /// <summary>(Since 2026-12-02.) Of the building whose dust was laid last: the ground one stretch of it stands on,
+        /// square metres (its length times its width, as measured), and whether it is steelwork by its name: a tank, a
+        /// tower, a pole, a dish. Lab.Blast reckons the dust from them.</summary>
+        public static float Area;
+        public static bool Steel;
+        // (and the launch pad's own mound, which is not a hall that crushes its floors either: 88 m long and 6 high, it
+        // was given 4.8 t in two clouds, ksp/build/run_s124)
+        static readonly string[] steelwork = { "tank", "tower", "pole", "dish", "antenna", "crane", "launchpad" };
+
+        /// <summary>
+        /// (p138, 2026-12-05, Tune.SlabCrater.) Whether a building is a slab laid on the ground: a length of the runway (End09,
+        /// Section1 to Section4, End27), not its lights. Wrecked only where a blast craters it, and no heap when it is (see
+        /// Tune.SlabCrater): until then a BD Armory Hellfire's 8 kg on the runway brought a whole length of it down, and each of
+        /// its stretches was given a hall's dust, flat grey clouds 90 m long lying on it (ksp/build/run_s215, mz1 and mz2).
+        /// </summary>
+        static bool Slab(DestructibleBuilding b)
+        {
+            if (b == null || SmokeLab.Tune.SlabCrater <= 0f) return false;
+            string called = (b.id ?? "") + "/" + (b.name ?? "");
+            return called.IndexOf("/Runway/", StringComparison.OrdinalIgnoreCase) >= 0 && called.IndexOf("light", StringComparison.OrdinalIgnoreCase) < 0;
+        }
+
+        /// <summary>(p138) A contact burst's crater in pavement, its radius in metres, for so many kilograms of TNT: 0.3 W^(1/3).</summary>
+        static float Crater(float tnt) => 0.3f * Mathf.Pow(Mathf.Max(tnt, 0f), 1f / 3f);
+
         static void Dust(DestructibleBuilding b)
         {
             try
             {
                 if (b == null || Air.Instance == null || !HighLogic.LoadedSceneIsFlight) return;
+                // (p138: a slab broken in place is no heap; the blast that broke it laid its crater's dust)
+                if (Slab(b)) return;
 #if DEV
                 if (asItWas) return;
 #endif
@@ -176,9 +207,17 @@ namespace VolumetricExplosions
                 // (a cloud for each stretch of it as long as it is wide, and at least sixty metres: up to four; each as far round as
                 // its stretch, up to seventy metres. Until a film of the space plane hangar coming down, at most forty: the hangar,
                 // 176 m long and 110 wide, had one cloud a third of its size.)
+                Sinks = 0f;
+                if (b.CollapsibleObjects != null)
+                    foreach (DestructibleBuilding.CollapsibleObject c in b.CollapsibleObjects)
+                        if (c != null) Sinks = Mathf.Max(Sinks, Mathf.Max(c.collapseDuration, c.replaceDelay));
                 int clouds = Mathf.Clamp(Mathf.CeilToInt(length / Mathf.Max(wide, 60f)), 1, 4);
                 clouds = Mathf.Min(clouds, 12 - dustLaid);
                 float reach = Mathf.Clamp(0.5f * Mathf.Max(length / clouds, wide), 5f, 70f);
+                Area = Mathf.Max(length / clouds, 0.5f) * Mathf.Max(wide, 0.5f);
+                Steel = false;
+                string called = ((b.name ?? "") + "/" + (b.id ?? "")).ToLowerInvariant();
+                foreach (string s in steelwork) if (called.Contains(s)) Steel = true;
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
                 for (int n = 0; n < clouds; n++)
                 {
@@ -363,14 +402,23 @@ namespace VolumetricExplosions
         /// <summary>
         /// (Since 2026-11-19.) The boxes of a building's parts as they lie: each collider's own (a box's, a mesh's, a ball's, a
         /// capsule's, turned and scaled as its object is), or the scene's square box round each of its pictures where it has no
-        /// colliders.
+        /// colliders. (Since 2026-11-25: where none of its colliders is switched on, those that are switched off, before the
+        /// scene's boxes. A length of runway's are off while it stands, and by the scene's boxes it was 150 m high and more, and
+        /// was given a tower's dust: three heaps the size of the fireball beside a rocket blown up on the runway.)
         /// </summary>
         static void Boxes(DestructibleBuilding b, List<Box> into)
         {
             into.Clear();
-            foreach (Collider c in b.GetComponentsInChildren<Collider>())
+            Boxes(b, into, false);
+            if (into.Count == 0) Boxes(b, into, true);
+            if (into.Count == 0) foreach (Renderer r in b.GetComponentsInChildren<Renderer>()) if (r != null) into.Add(Box.Of(r.bounds));
+        }
+
+        static void Boxes(DestructibleBuilding b, List<Box> into, bool switchedOff)
+        {
+            foreach (Collider c in b.GetComponentsInChildren<Collider>(switchedOff))
             {
-                if (c == null || !c.enabled || c.isTrigger) continue;
+                if (c == null || c.isTrigger || !switchedOff && !c.enabled) continue;
                 Bounds local;
                 if (c is BoxCollider box) local = new Bounds(box.center, box.size);
                 else if (c is MeshCollider mesh && mesh.sharedMesh != null) local = mesh.sharedMesh.bounds;
@@ -392,7 +440,6 @@ namespace VolumetricExplosions
                     ex = ex, ey = ey, ez = ez
                 });
             }
-            if (into.Count == 0) foreach (Renderer r in b.GetComponentsInChildren<Renderer>()) if (r != null) into.Add(Box.Of(r.bounds));
         }
 
         static void Find()
@@ -445,7 +492,9 @@ namespace VolumetricExplosions
                     float d = float.MaxValue;
                     for (int k = 0; k < room[n].Length; k++) d = Mathf.Min(d, room[n][k].SqrDistance(then));      // (Box's, as it lies)
                     d = Mathf.Sqrt(d);
-                    if (d > reach) continue;
+                    // (p138: a length of runway only where the charge craters it, and only a crater SlabCrater round or more)
+                    if (Slab(b)) { float crater = Crater(tnt); if (crater < SmokeLab.Tune.SlabCrater || d > 2f * crater) continue; }
+                    else if (d > reach) continue;
                     bool waits = false;
                     for (int k = 0; k < due.Count; k++) if (due[k].building == b) { waits = true; break; }
                     if (waits) continue;
@@ -487,10 +536,122 @@ namespace VolumetricExplosions
             }
         }
 
+        // ---- (Since 2026-11-22.) A craft on a building that comes down falls into the wreck with it; it is not thrown out of the ruin.
+        // The game brings a building down by sinking and tipping what stood and, partway through, putting its ruin in its place at
+        // once (DestructibleBuilding.CollapsibleObject: its replaceDelay, a second for the launch pad). A craft standing on it has
+        // sunk and tipped with it by then, and the ruin's solid shapes come into being inside its lowest parts: the physics pushes
+        // them out as hard as it takes to clear the overlap in a step, and the whole craft goes with them. The owner's report of
+        // the page's night loop, 2026-11-22: "the rocket just jumps out of the way of the explosion. It literally jumps. It
+        // doesn't explode, fall apart, or anything"; measured that day (tools/dev/scratch-2026-11-22-pc/padthrow.py), the Kerbal
+        // X on the pad sank 2 m with it at up to 5 m/s for a second, then went up at 29.6 m/s in one step, its middle 44 m over
+        // the ground, and came down whole beside the pad seven seconds after. Nothing in a collapse throws a craft so: the floor
+        // goes from under it and it falls into the wreck. So in the physics step before a ruin first takes part, each part of a
+        // craft that the ruin has come into being inside is let through that piece of it (the two no longer meet): the craft
+        // drops into the wreck until it comes down on the ground under it or on pieces of the ruin it was not inside, and breaks
+        // as anything does that falls (Fragmentation's work, where it is installed). Every building's collapse, this mod's
+        // blasts' and the game's own (a craft crashing into one).
+        struct Ruin { public DestructibleBuilding.CollapsibleObject piece; public string name; public float until; }
+        static readonly List<Ruin> ruins = new List<Ruin>();
+        static readonly List<Collider> ruinShapes = new List<Collider>();
+
+        /// <summary>A building begun to come down: each piece of it that leaves a ruin is watched for the ruin's coming.</summary>
+        static void Watch(DestructibleBuilding b)
+        {
+            try
+            {
+                if (b == null || b.CollapsibleObjects == null) return;
+                foreach (DestructibleBuilding.CollapsibleObject c in b.CollapsibleObjects)
+                {
+                    if (c == null || c.replacementObject == null) continue;
+                    // (a piece with no wait before its ruin has it already: the game's word comes after each piece has begun to fall)
+                    if (c.replacementObject.activeInHierarchy) { LetThrough(c, b.name); continue; }
+                    ruins.Add(new Ruin { piece = c, name = b.name, until = Time.time + Mathf.Max(c.replaceDelay, c.collapseDuration) + 5f });
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!complained) Debug.LogError("[VolumetricExplosions] a building coming down could not be watched: " + ex);
+                complained = true;
+            }
+        }
+
+        /// <summary>Every physics step, before the physics: a ruin come since is let through by the parts of craft it is inside.</summary>
+        internal static void Ruins()
+        {
+            if (ruins.Count == 0) return;
+            for (int n = ruins.Count - 1; n >= 0; n--)
+            {
+                Ruin r = ruins[n];
+                if (r.piece == null || r.piece.replacementObject == null || Time.time > r.until) { ruins.RemoveAt(n); continue; }
+                if (!r.piece.replacementObject.activeInHierarchy) continue;
+                ruins.RemoveAt(n);
+                LetThrough(r.piece, r.name);
+            }
+        }
+
+        /// <summary>A ruin just come: each part of a craft that it is inside and that piece of it no longer meet.</summary>
+        static void LetThrough(DestructibleBuilding.CollapsibleObject c, string name)
+        {
+            try
+            {
+                ruinShapes.Clear();
+                Bounds whole = default;
+                foreach (Collider rc in c.replacementObject.GetComponentsInChildren<Collider>())
+                {
+                    if (rc == null || !rc.enabled || rc.isTrigger) continue;
+                    if (ruinShapes.Count == 0) whole = rc.bounds; else whole.Encapsulate(rc.bounds);
+                    ruinShapes.Add(rc);
+                }
+                if (ruinShapes.Count == 0) return;
+                int let = 0, parts = 0, craft = 0;
+                foreach (Vessel v in FlightGlobals.VesselsLoaded)
+                {
+                    if (v == null || v.packed || v.parts == null) continue;
+                    int before = parts;
+                    foreach (Part p in v.parts)
+                    {
+                        if (p == null) continue;
+                        bool inside = false;
+                        foreach (Collider pc in p.FindModelComponents<Collider>())
+                        {
+                            if (pc == null || !pc.enabled || pc.isTrigger || pc is WheelCollider) continue;
+                            Bounds pb = pc.bounds;
+                            if (!pb.Intersects(whole)) continue;
+                            for (int k = 0; k < ruinShapes.Count; k++)
+                            {
+                                Collider rc = ruinShapes[k];
+                                if (!pb.Intersects(rc.bounds) || !Inside(pc, rc)) continue;
+                                Physics.IgnoreCollision(pc, rc, true);
+                                let++; inside = true;
+                            }
+                        }
+                        if (inside) parts++;
+                    }
+                    if (parts > before) craft++;
+                }
+                if (parts > 0) Addon.Log("the ruin of " + name + " came into being inside " + parts + " parts of " + craft + " craft: they fall into it, not thrown out (" + let + " pairs of shapes let through)");
+            }
+            catch (Exception ex)
+            {
+                if (!complained) Debug.LogError("[VolumetricExplosions] a ruin could not be let through: " + ex);
+                complained = true;
+            }
+        }
+
+        /// <summary>Whether two shapes overlap as they lie now.</summary>
+        static bool Inside(Collider a, Collider b)
+        {
+            // (the physics measures an overlap only where one of the two is convex: two shapes neither of which is (two meshes as
+            // they were modelled) are taken to overlap where their boxes do)
+            bool convex = !(a is MeshCollider ma) || ma.convex || !(b is MeshCollider mb) || mb.convex;
+            if (!convex) return true;
+            return Physics.ComputePenetration(a, a.transform.position, a.transform.rotation, b, b.transform.position, b.transform.rotation, out Vector3 _, out float _);
+        }
+
         /// <summary>A scene gone: nothing waits to fall.</summary>
         internal static void Forget()
         {
-            due.Clear(); all = null; room = null; foundAt = null; fell.Clear();
+            due.Clear(); all = null; room = null; foundAt = null; fell.Clear(); ruins.Clear();
             if (hooks != null) { GameEvents.OnKSCStructureCollapsing.Remove(hooks.Fell); hooks = null; }
         }
     }

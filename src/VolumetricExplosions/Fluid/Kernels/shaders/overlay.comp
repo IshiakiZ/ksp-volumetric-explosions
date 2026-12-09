@@ -1,0 +1,61 @@
+// Lay one window's cells over another's where the two overlap. Both are on the same grid, a whole number of cells
+// apart, so it is a plain copy: a moving window writes itself into each standing window it passes through, and the
+// standing one keeps what the moving one leaves behind, with no seam.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uDN;          // this (receiving) volume's size
+uniform ivec3 uSrcN;        // the other volume's size
+uniform ivec3 uOff;         // its cell = this cell + uOff
+uniform sampler3D uDst0, uSrc0;
+layout(rgba16f, binding = 0) uniform writeonly image3D o0;
+#if PAIR == 1
+uniform sampler3D uDst1, uSrc1;
+layout(rgba16f, binding = 1) uniform writeonly image3D o1;
+#else
+// (p161, Tune.FarFaces; the wind) 1 = that window keeps the wind through its far faces (east, north, top) in w, as
+// grid.glsl's farAxis says where. This window's faces that lie on the other's far faces then take those (they lie in
+// the cells just beyond it, which keep their own otherwise), and this window's own far faces in the other take the
+// other's faces there.
+uniform int uSrcFar, uDstFar;
+int farOf(ivec3 c, ivec3 n, int on) {
+    int f = -1;
+    if (on == 1) {
+        if (c.y == n.y - 1) f = 1;
+        else if (c.x == n.x - 1) f = 0;
+        else if (c.z == n.z - 1) f = 2;
+    }
+    return f;
+}
+const ivec3 UNIT[3] = ivec3[3](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(0, 0, 1));
+#endif
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    ivec3 q = c + uOff;
+    bool both = all(greaterThanEqual(q, ivec3(0))) && all(lessThan(q, uSrcN));
+#if PAIR == 1
+    imageStore(o0, c, both ? texelFetch(uSrc0, q, 0) : texelFetch(uDst0, c, 0));
+    imageStore(o1, c, both ? texelFetch(uSrc1, q, 0) : texelFetch(uDst1, c, 0));
+#else
+    vec4 r = texelFetch(uDst0, c, 0);
+    if (both) r = texelFetch(uSrc0, q, 0);
+    if (uSrcFar == 1) {
+        for (int a = 0; a < 3; a++) {       // (no `continue`: Direct3D must be able to unroll this loop)
+            ivec3 g = q - UNIT[a];
+            if (q[a] == uSrcN[a] && all(greaterThanEqual(g, ivec3(0))) && all(lessThan(g, uSrcN)) && farOf(g, uSrcN, 1) == a)
+                r[a] = texelFetch(uSrc0, g, 0).w;
+        }
+    }
+    int fd = farOf(c, uDN, uDstFar);
+    if (fd >= 0) {
+        // (the other window's face there: inside it, or its own far face, or its last cell's low face again)
+        ivec3 qf = q + UNIT[fd];
+        if (all(greaterThanEqual(qf, ivec3(0))) && all(lessThanEqual(qf, uSrcN - 1 + UNIT[fd]))) {
+            ivec3 g = min(qf, uSrcN - 1);
+            vec4 t = texelFetch(uSrc0, g, 0);
+            r.w = t[fd];
+            if (qf[fd] == uSrcN[fd] && farOf(g, uSrcN, uSrcFar) == fd) r.w = t.w;
+        }
+    }
+    imageStore(o0, c, r);
+#endif
+}

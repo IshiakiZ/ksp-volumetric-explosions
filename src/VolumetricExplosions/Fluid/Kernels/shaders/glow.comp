@@ -1,0 +1,117 @@
+// How brightly what burns in a window lights the scene round it (p97, 2026-12-04). The game's own meshes (the ground,
+// the craft, the buildings) are lit by a Unity lamp for each fire (Lights.cs). Until now a formula for a fireball in
+// air set that lamp's strength, a seven-second fade for twenty tonnes of propellant, whatever the simulated fire did:
+// on Duna, whose air has no oxygen in it, the fire drawn was out within a second while the lamp lit the ground bright
+// orange for ten (ksp/build/run_s179, ground_glow.py). Here the lamp is measured from the fire drawn.
+//
+// From the light solve's own coefficients on the lighting grid (difsetup.comp: absorption and transport extinction in
+// uK, and in uQe 4 pi times the glowing gas's emission, absorption times its black body's luminance, worked out fine
+// cell by fine cell, so that a hot sheet in a cool cell counts as hot): the light each cell sends out of the window
+// along the grid's three axes, both ways, through what lies between it and the window's face. A cell's intensity
+// along a line is its emission times its volume (cd); summed over the window for each of the six ways and averaged, it
+// is the intensity of a lamp that sends out as much light in all.
+// What dims it on its way out: the absorption, raised where the light is scattered about before it gets out (the
+// diffusion's effective extinction, sqrt(3 sigma_a sigma_tr)), never more than the whole transport extinction. For
+// sooty fire the two are near alike and the light goes as by a straight line; a white cloud round a fire lets most of
+// its light out, as it does.
+// MODE 0, one texel per column, on a grid of 2N x N columns for each of seven ways (z). Ways 0 to 2, a column along
+//         axis a (x, y, z; the window's y is up), at c.x, c.y across it: rgb = the light it sends out of both ends (cd),
+//         a = the luminance of what goes out of its low end alone (for y, the light sent down). Ways 3 to 6 (p199), a
+//         column along a line of cells 45 degrees down, from its low end (3: going +x as it goes down, 4: -x, 5: +z,
+//         6: -z; c.x which line, c.y where across): rgb = the light it sends out of its low end, down that slope, and a
+//         its luminance. And for each, the luminance-weighted sum of where that light comes from (lighting cells), w =
+//         the weight: with uWays 1 the up-and-down columns and the slopes are weighted by what they send down alone.
+// MODE 1, a row of 7 x 4 N texels the host reads back (SmokeLight.MeasureGlow): for each way, 2 N sums of MODE 0's rows
+//         of light, then 2 N of its rows of places.
+// (p199, 2026-12-08: the lamp was the mean of all six ways, up too, from the middle of all the light, a point lamp that
+// lit every way alike. A blast's cloud burns longest at its top, where it meets the air: session 373's Kerbal X on its
+// pad, 2.4e10 cd at 6 s from 120 m up, the light that goes down through the cloud's black body 1.9e9, lit the pad under
+// and in front of that body as brightly as the ground the burning top looks down on. The lamp now sends each way what
+// goes that way: down, 45 degrees down and level are measured, and a cookie spreads them by the angle (Lights.cs).)
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#if MODE == 0
+uniform ivec3 uDN;          // the lighting grid
+uniform float uDH;          // its cell, m
+uniform float uWays;        // 1: the downward columns' places weighted by what they send down (p199); 0: by all they send out
+uniform sampler3D uK, uQe;
+layout(rgba32f, binding = 0) uniform writeonly image3D oG;
+layout(rgba32f, binding = 1) uniform writeonly image3D oP;
+vec3 dims(vec4 k) { return min(sqrt(3.0 * max(k.rgb, vec3(0.0)) * max(k.a, 0.0)), vec3(max(k.a, 0.0))); }
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    int a = c.z;
+    ivec3 base, ea;
+    int na;
+    bool ok;
+    float run = uDH;                                        // the path through a cell, m
+    if (a < 3) {
+        ea = a == 0 ? ivec3(1, 0, 0) : (a == 1 ? ivec3(0, 1, 0) : ivec3(0, 0, 1));
+        base = a == 0 ? ivec3(0, c.x, c.y) : (a == 1 ? ivec3(c.y, 0, c.x) : ivec3(c.x, c.y, 0));
+        na = a == 0 ? uDN.x : (a == 1 ? uDN.y : uDN.z);
+        ok = all(lessThan(base, uDN));
+    } else {
+        // a line of cells at 45 degrees in the plane of y and the level axis h (x for 3 and 4, z for 5 and 6), followed
+        // up from its low end: the light out of that end goes down the slope
+        bool inX = a < 5;
+        int nh = inX ? uDN.x : uDN.z, ny = uDN.y, u = c.x;
+        int yLow, hLow, dh;
+        if (a == 3 || a == 5) { yLow = max(0, u - (nh - 1)); hLow = u - yLow; dh = -1; }       // the line h + y = u
+        else { yLow = max(0, (ny - 1) - u); hLow = yLow + u - (ny - 1); dh = 1; }             // the line h - y = u - (ny - 1)
+        na = dh < 0 ? min(hLow + 1, ny - yLow) : min(nh - hLow, ny - yLow);
+        base = inX ? ivec3(hLow, yLow, c.y) : ivec3(c.y, yLow, hLow);
+        ea = inX ? ivec3(dh, 1, 0) : ivec3(0, 1, dh);
+        ok = u < nh + ny - 1 && c.y < (inX ? uDN.z : uDN.x) && hLow >= 0 && hLow < nh && na > 0;
+        run = uDH * 1.41421356;
+    }
+    vec4 g = vec4(0.0), p = vec4(0.0);
+    if (ok) {
+        // the column's whole depth first, so that each cell's light can be followed out of both ends in one pass
+        vec3 total = vec3(0.0);
+        for (int i = 0; i < 512; i++) {
+            if (i >= na) break;
+            total += dims(texelFetch(uK, base + ea * i, 0)) * run;
+        }
+        vec3 before = vec3(0.0);
+        float share = uDH * uDH * uDH / 12.5663706;          // a cell's volume, over the 4 pi in uQe
+        for (int i = 0; i < 512; i++) {
+            if (i >= na) break;
+            ivec3 q = base + ea * i;
+            vec3 own = dims(texelFetch(uK, q, 0)) * run;
+            vec3 e = max(texelFetch(uQe, q, 0).rgb, vec3(0.0));
+            if (e.r + e.g + e.b > 0.0) {
+                // through the cell's own depth (the mean over it), then through what lies between it and each end
+                vec3 self = mix(vec3(1.0), (1.0 - exp(-own)) / max(own, vec3(1e-4)), step(vec3(1e-4), own));
+                vec3 lit = e * share * self;
+                vec3 lo = lit * exp(-before);
+                vec3 out2 = a < 3 ? lo + lit * exp(-max(total - before - own, vec3(0.0))) : lo;
+                g.rgb += out2;
+                float ylo = dot(lo, vec3(0.2126, 0.7152, 0.0722));
+                g.a += ylo;
+                float y = uWays > 0.5 && a != 0 && a != 2 ? ylo : dot(out2, vec3(0.2126, 0.7152, 0.0722));
+                p += vec4((vec3(q) + 0.5) * y, y);
+            }
+            before += own;
+        }
+    }
+    imageStore(oG, c, g);
+    imageStore(oP, c, p);
+}
+#else
+uniform int uN;             // the side of the lighting grid: MODE 0's grid is 2 N x N x 7
+uniform sampler3D uG, uP;
+layout(rgba32f, binding = 0) uniform writeonly image3D oS;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    int w = 2 * uN;
+    int a = c.x / (2 * w), r = c.x - a * 2 * w;
+    int row = r < w ? r : r - w;
+    vec4 s = vec4(0.0);
+    if (a < 7 && c.y == 0 && c.z == 0) {
+        for (int j = 0; j < 512; j++) {
+            if (j >= uN) break;
+            s += r < w ? texelFetch(uG, ivec3(row, j, a), 0) : texelFetch(uP, ivec3(row, j, a), 0);
+        }
+    }
+    imageStore(oS, c, s);
+}
+#endif

@@ -32,7 +32,8 @@ OPENGL_CORE = 15
 
 # What each shader's fragment stage reads: (name, columns, is a matrix); and its textures: (name, dimensions).
 # The last texture of each is the game's own depth picture, which is not a property of the material
-# ("given": how many of the last are the game's own, where it is more than that one).
+# ("given": how many of the last are set for every shader, the game's own or the mod's (Shader.SetGlobalTexture), where it is
+# more than that one).
 VERTEX = [("unity_ObjectToWorld", 4, True), ("unity_MatrixVP", 4, True)]
 
 # What a vertex program may take from the mesh besides the position, by its GLSL name: the mesh's channel Unity reads it from,
@@ -71,8 +72,9 @@ SHADERS = {
                      ("_VolCutA", 4, False), ("_VolCutB", 4, False), ("_VolCutC", 4, False), ("_VolCutD", 4, False), ("_VolCutE", 4, False), ("_VolCutF", 4, False), ("_VolSlot", 4, False), ("_VolSunMapFrom", 4, False), ("_VolSunMapRight", 4, False), ("_VolSunMapUp", 4, False), ("_VolSunMapAlong", 4, False),
                      ("_VolWakes", 4, False), ("_VolWakeLo", 4, False), ("_VolWakeHi", 4, False)]
                     + [("_VolWake%s%d" % (part, n), 4, False) for n in range(8) for part in "ABC"]
-                    + [("unity_WorldToObject", 4, True), ("unity_MatrixV", 4, True), ("_VolQuarter", 4, False), ("_VolHole", 4, False), ("_VolHoleWay", 4, False), ("_VolFireLook", 4, False), ("_VolFireLight", 4, False), ("_VolFireShine", 4, False)],
-        "textures": [("_Volume", 3), ("_VolumeWas", 3), ("_Amount", 3), ("_AmountWas", 3), ("_Detail", 3), ("_Around", 3), ("_AroundWas", 3), ("_Flow", 3), ("_RestA", 3), ("_RestB", 3), ("_RestC", 3), ("_RestD", 3), ("_RestE", 3), ("_RestAWas", 3), ("_RestBWas", 3), ("_RestCWas", 3), ("_RestDWas", 3), ("_RestEWas", 3), ("_Turns", 3), ("_Clear", 3), ("_VolSunMap", 2), ("_CameraDepthTexture", 2)],
+                    + [("unity_WorldToObject", 4, True), ("unity_MatrixV", 4, True), ("_VolQuarter", 4, False), ("_VolHole", 4, False), ("_VolHoleWay", 4, False), ("_VolFireLook", 4, False), ("_VolFireLight", 4, False), ("_VolFireShine", 4, False), ("_VolRim", 4, False)],
+        "textures": [("_Volume", 3), ("_VolumeWas", 3), ("_Amount", 3), ("_AmountWas", 3), ("_Detail", 3), ("_Around", 3), ("_AroundWas", 3), ("_Flow", 3), ("_RestA", 3), ("_RestB", 3), ("_RestC", 3), ("_RestD", 3), ("_RestE", 3), ("_RestAWas", 3), ("_RestBWas", 3), ("_RestCWas", 3), ("_RestDWas", 3), ("_RestEWas", 3), ("_Turns", 3), ("_Clear", 3), ("_VolSunMap", 2), ("_CameraDepthTexture", 2), ("_VolBlue", 2)],
+        "given": 2,                      # (the depth picture the game's; the blue noise the mod's, set for all: Assets.LoadBlue)
         "vertex": VERTEX + [("_VolShift", 4, False)],
     },
     "mark": {
@@ -127,7 +129,7 @@ SHADERS = {
     "layers": {
         "name": "VolumetricExplosions/Layers", "path": "assets/volumetricexplosions/layers.shader", "id": 7307199000000000010, "program": 1987650010,
         "bundle": "volumetricexplosionslayers", "file": "CAB-766f6c756d65747269636c6179657273", "code": "layers.glsl",
-        "fragment": [("_ZBufferParams", 4, False), ("_VolCamera", 4, False), ("_VolLayers", 4, False), ("_VolSlots", 4, False), ("_WeatherClouds", 4, False), ("_VolHoleA", 4, False), ("_VolHoleB", 4, False), ("_VolHoleC", 4, False), ("_VolHoleSlots", 4, False), ("_VolHisClouds", 4, False), ("_VolAir", 4, False)],
+        "fragment": [("_ZBufferParams", 4, False), ("_VolCamera", 4, False), ("_VolLayers", 4, False), ("_VolSlots", 4, False), ("_WeatherClouds", 4, False), ("_VolHoleA", 4, False), ("_VolHoleB", 4, False), ("_VolHoleC", 4, False), ("_VolHoleSlots", 4, False), ("_VolHisClouds", 4, False), ("_VolAir", 4, False), ("_VolEnlarge", 4, False)],
         "textures": [("_VolAtlas", 2), ("_VolAtlasDepth", 2), ("_VolFull", 2), ("_VolFullDepth", 2), ("_CameraDepthTexture", 2), ("_WeatherCloudsPic", 2), ("_WeatherCloudsDist", 2), ("scattererReconstructedCloud", 2), ("historyDistance", 2)],
         "vertex": [("_VolSheet", 4, False)],
         "cull": 0.0,                     # a sheet over the part of the screen the smoke is on, whichever way round
@@ -150,8 +152,10 @@ SHADERS = {
                      ("_ShockC0", 4, False), ("_ShockC1", 4, False), ("_ShockC2", 4, False), ("_ShockC3", 4, False),
                      ("_ShockP0", 4, False), ("_ShockP1", 4, False), ("_ShockP2", 4, False), ("_ShockP3", 4, False),
                      ("_ShockG0", 4, False), ("_ShockG1", 4, False), ("_ShockG2", 4, False), ("_ShockG3", 4, False), ("_ShockPulse", 4, False),
-                     ("_ShockW0", 4, False), ("_ShockW1", 4, False), ("_ShockW2", 4, False), ("_ShockW3", 4, False), ("_ShockSun", 4, False), ("_ShockSunLight", 4, False), ("_ShockSky", 4, False), ("_ShockFire", 4, False)],
-        "textures": [("_VolScene", 2), ("_CameraDepthTexture", 2)],
+                     ("_ShockW0", 4, False), ("_ShockW1", 4, False), ("_ShockW2", 4, False), ("_ShockW3", 4, False), ("_ShockSun", 4, False), ("_ShockSunLight", 4, False), ("_ShockSky", 4, False), ("_ShockFire", 4, False),
+                     ("_ShockSmoke", 4, False), ("_VolCamera", 4, False), ("_VolFrontOn", 4, False)],
+        "textures": [("_VolScene", 2), ("_VolFront", 2), ("_VolFront1", 2), ("_CameraDepthTexture", 2)],
+        "given": 3,                      # (since 2026-11-23 the smoke in front, Layers' picture set for all, as the sprites read it; the depth picture the game's)
         "vertex": [("_ShockSheet", 4, False)],
         "cull": 0.0, "ztest": 8.0,       # a sheet over the whole screen; the shader works out for itself what stands in front of a front
     },
@@ -235,6 +239,18 @@ SHADERS = {
                      ("_CloudAhead", 4, False), ("_CloudFixedX", 4, False), ("_CloudFixedY", 4, False), ("_CloudFixedZ", 4, False), ("_CloudNoise", 4, False), ("_CloudDrift", 4, False),
                      ("_CloudShell", 4, False), ("_CloudShellEased", 4, False), ("_CloudLightF", 4, False), ("_CloudLightG", 4, False), ("_CloudLightA", 4, False), ("_CloudLightE", 4, False), ("_CloudLightN", 4, False), ("_CloudLook", 4, False), ("_CloudSun", 4, False), ("_CloudSunTint", 4, False), ("_CloudMoon", 4, False), ("_CloudSky", 4, False), ("_CloudGround", 4, False),
                      ("_CloudAir", 4, False), ("_CloudAirHigh", 4, False), ("_CloudHaze", 4, False), ("_CloudFlashA", 4, False), ("_CloudFlashB", 4, False), ("_CloudFlashTint", 4, False), ("_CloudFlashDown", 4, False),
+                     ("_CloudFlashShade", 4, False),
+                     ("_CloudFlashLook", 4, False),
+                     ("_CloudLobes", 4, False),
+                     ("_CloudBase", 4, False),
+                     ("_CloudBlotch", 4, False),
+                     ("_CloudTower", 4, False),
+                     ("_CloudFarTop", 4, False),
+                     ("_CloudWisps", 4, False),
+                     ("_CloudCirrus", 4, False),
+                     ("_CloudSmall", 4, False),
+                     ("_CloudPads", 4, False),
+                     ("_CloudPadsEdge", 4, False),
                      ("_CloudHoleA", 4, False), ("_CloudHoleB", 4, False), ("_CloudHoleC", 4, False),
                      ("_CloudFieldA", 4, False), ("_CloudFieldB", 4, False), ("_CloudFieldLevA", 4, False), ("_CloudFieldLevB", 4, False), ("_CloudFieldLevC", 4, False), ("_CloudFieldLevD", 4, False),
                      ("_CloudShadowAt", 4, False), ("_CloudShadowX", 4, False), ("_CloudShadowY", 4, False), ("_CloudSunFixed", 4, False),
@@ -268,7 +284,11 @@ SHADERS = {
                      ("_CloudFixedZ", 4, False), ("_CloudPrevAt", 4, False), ("_CloudPrevRight", 4, False), ("_CloudPrevUp", 4, False),
                      ("_CloudPrevAhead", 4, False), ("_CloudJitter", 4, False), ("_CloudKeep", 4, False), ("_CloudForm", 4, False),
                      ("_CloudHeld", 4, False), ("_CloudHeldRight", 4, False), ("_CloudHeldUp", 4, False), ("_CloudHeldAhead", 4, False), ("_CloudSeeRight", 4, False),
-                     ("_CloudSeeUp", 4, False), ("_CloudSeeAhead", 4, False), ("_ZBufferParams", 4, False)],
+                     ("_CloudSeeUp", 4, False), ("_CloudSeeAhead", 4, False), ("_ZBufferParams", 4, False),
+                     # (since 2026-11-22: the flashes of lightning now and last frame, for what is kept to be lit anew where their light
+                     # has changed)
+                     ("_CloudCam", 4, False), ("_CloudFlashA", 4, False), ("_CloudFlashB", 4, False), ("_CloudFlashTint", 4, False),
+                     ("_CloudFlashDown", 4, False), ("_CloudFlashWasA", 4, False), ("_CloudFlashWasB", 4, False), ("_CloudFlashWas", 4, False)],
         # (and, since 2026-11-10, the camera's depth picture: the far camera's kept pixels leave out the walk's lines that stopped at
         # something much nearer than what each sees)
         "textures": [("_CloudNow", 2), ("_CloudNowD", 2), ("_CloudHist", 2), ("_CloudHistD", 2), ("_CameraDepthTexture", 2)],
@@ -371,9 +391,10 @@ SHADERS = {
                      ("_WetPattern", 4, False), ("_WetPatternSmall", 4, False), ("_WetRipples", 4, False), ("_WetGround", 4, False),
                      ("_WetSky", 4, False), ("_WetSun", 4, False), ("_WetGlass", 4, False),
                      ("_WetLook", 4, False), ("_WetLights", 4, False), ("_WetDropsSize", 4, False), ("_WetLastRight", 4, False), ("_WetLastUp", 4, False), ("_WetLastAhead", 4, False)],
-        "textures": [("_WetLast", 2), ("_WetLastFar", 2), ("_WetDrops", 2), ("_WetMist", 2), ("_WetSoft", 2), ("_WetScene", 2), ("_CameraDepthTexture", 2)],
-        "given": 3,                      # (the picture so far and how far off each pixel is: the game's own, handed over as they are; and the
-                                         # picture's soft copy while there are drops on the glass, set for all as they are, 2026-11-07)
+        "textures": [("_WetLast", 2), ("_WetLastFar", 2), ("_WetDrops", 2), ("_WetMist", 2), ("_WetSeen", 2), ("_WetSoft", 2), ("_WetScene", 2), ("_CameraDepthTexture", 2)],
+        "given": 4,                      # (the picture so far and how far off each pixel is: the game's own, handed over as they are; and the
+                                         # picture's soft copy while there are drops on the glass, set for all as they are, 2026-11-07; and
+                                         # the drops as seen, sharp, made the same way, 2026-11-22)
         "vertex": [],
         "cull": 0.0, "ztest": 8.0,
         "blend": (1.0, 0.0),
@@ -648,8 +669,11 @@ def build(ksp, out_path, which):
     one["m_NameIndices"] = [{"first": name, "second": number[name]} for name in sorted(names)]
     state = one["m_State"]
     source, dest = spec.get("blend", (1.0, 10.0))                        # (as a rule: colour already multiplied by opacity)
-    for key, value in (("srcBlend", source), ("destBlend", dest), ("srcBlendAlpha", source), ("destBlendAlpha", dest)):
-        state["rtBlend0"][key]["val"] = value
+    # (every render target alike: the blend is the pattern's one for all, but a shader drawing to several, as spraysplat's
+    # two volumes, must add on each; p173b)
+    for rt in range(8):
+        for key, value in (("srcBlend", source), ("destBlend", dest), ("srcBlendAlpha", source), ("destBlendAlpha", dest)):
+            state["rtBlend%d" % rt][key]["val"] = value
     state["zWrite"]["val"] = spec.get("zwrite", 0.0)      # 1: it writes how far off it is (the sea, which is solid); as a rule nothing does
     state["zTest"]["val"] = spec.get("ztest", 8.0)       # 8, always: the shader itself stops at whatever is in front
     state["culling"]["val"] = spec.get("cull", 1.0)      # 1: draw the far faces of the box, so it still works with the camera inside

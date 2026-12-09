@@ -78,9 +78,28 @@ namespace VolumetricExplosions
         public static event System.Action Asked;
 
         /// <summary>Whether smoke said here will be drawn at all: the mod is running, and can draw smoke as a volume. (As flat sprites a rocket's smoke would be no better than the game's own.)</summary>
-        /// <summary>What this way in understands, for mods built against an older one to ask (not there before 0.6.0). 2: it knows for itself how thick and bright each kind of engine's flame is, and Exhaust.fire is against that kind's own usual (before, against kerosene's). 3 (0.7.0): it knows ExhaustKind.Plasma, a craft's re-entry glow. 4 (0.8.0): it takes the weather's dampness (Damp). 5 (0.8.0): it knows two more fires, a jet's afterburner (tint 9) and a kerosene engine's green igniter (tint 10); and a thermal given warm above nought is dust lifted by a whirlwind (a dust devil: faster, narrower, the ground's colour). 6 (2026-11-04, for Volumetric Armory): it says what it took of each exhaust the frame before (Took), so that a mod can leave the game's own picture of what was refused; it knows ExhaustKind.Screen, a smoke screen; and Trails.Burst lays a burst of puffs at once (a hit's smoke) into a patch that is there already, and Trails.BurstLaid says after whether it was laid. And since 6 the places for ships' flames go to the nearest (a farther one keeps its smoke, its flame refused: see Took). 7 (2026-11-09, for Volumetric Armory): Sources.Nuke, a nuclear explosion.</summary>
-        public static int Level => 7;
-        public static bool Ready => Air.Instance != null && Assets.Volume != null && Settings.Volume;
+        /// <summary>What this way in understands, for mods built against an older one to ask (not there before 0.6.0). 2: it knows for itself how thick and bright each kind of engine's flame is, and Exhaust.fire is against that kind's own usual (before, against kerosene's). 3 (0.7.0): it knows ExhaustKind.Plasma, a craft's re-entry glow. 4 (0.8.0): it takes the weather's dampness (Damp). 5 (0.8.0): it knows two more fires, a jet's afterburner (tint 9) and a kerosene engine's green igniter (tint 10); and a thermal given warm above nought is dust lifted by a whirlwind (a dust devil: faster, narrower, the ground's colour). 6 (2026-11-04, for Volumetric Armory): it says what it took of each exhaust the frame before (Took), so that a mod can leave the game's own picture of what was refused; it knows ExhaustKind.Screen, a smoke screen; and Trails.Burst lays a burst of puffs at once (a hit's smoke) into a patch that is there already, and Trails.BurstLaid says after whether it was laid. And since 6 the places for ships' flames go to the nearest (a farther one keeps its smoke, its flame refused: see Took). 7 (2026-11-09, for Volumetric Armory): Sources.Nuke, a nuclear explosion. 8 (0.13.0): the simulated air (Fluid/Lab.cs): Simulated, Flowing (a nozzle said to the air), PadWater, Steam and Hangs.</summary>
+        public static int Level => 8;
+
+        /// <summary>
+        /// (Since Level 8.) Whether the simulated air is running (see Fluid/Lab.cs): a rocket engine's smoke is then said nozzle by
+        /// nozzle to Flowing, by what goes through it, and not to Burning (which would lay it as particles, as before).
+        /// </summary>
+        public static bool Simulated => Lab.On;
+
+        /// <summary>(Since Level 8.) A rocket engine's nozzle this frame, while Simulated. True if it was taken: there is air there to hold smoke.</summary>
+        public static bool Flowing(in Nozzle nozzle) => Lab.Flowing(nozzle);
+
+        /// <summary>(Since Level 8.) Whether water is poured under a rocket lifting off a launch pad, as at real pads: the simulated air boils it into the launch cloud's steam.</summary>
+        public static bool PadWater { set { Lab.Deluge = value; } }
+
+        /// <summary>(Since Level 8.) How much water the pad pours, against the usual (0 to 3): more water, more steam in the launch cloud.</summary>
+        public static float Steam { set { Lab.Steam = value; } }
+
+        /// <summary>(Since Level 8.) How long the simulated air keeps smoke that nothing feeds any more, against the usual two minutes (0.3 to 3).</summary>
+        public static float Hangs { set { Lab.Hangs = value; } }
+        // (or, since Level 8, the simulated air is running: it draws its own smoke and needs none of the particles' volume shader)
+        public static bool Ready => Air.Instance != null && (Lab.On || (Assets.Volume != null && Settings.Volume));
 
         /// <summary>
         /// (Since Level 7, for BD Armory's nukes through Volumetric Armory.) A nuclear explosion of this many kilotons, gone off here
@@ -92,7 +111,21 @@ namespace VolumetricExplosions
         public static bool Nuke(Vector3d world, float kilotons, Vector3d velocity) => Air.Instance != null && Assets.Volume != null && Settings.Volume && Air.Instance.LayNuke(world, kilotons, velocity);
 
         /// <summary>Whether it was taken: not where there is no air to hold smoke, nor when there is no room left.</summary>
-        public static bool Burning(in Exhaust exhaust) => Air.Instance != null && Air.Instance.Take(exhaust);
+        // (p120, Tune.HostFires: while the simulated air runs, something burning, dust or a spray is made by it: see Lab.HostFire)
+        // (Said once a frame: from Update, LateUpdate or the Asked hook. Said from FixedUpdate, as Fragmentation's burning pools
+        // were until 2026-12-05, a thing is laid once for each physics step of the frame, its smoke and heat summed.)
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        public static bool Burning(in Exhaust exhaust)
+        {
+            // (p121: for the test harness, which mod said each id first, and of what kind: see SaidBy)
+            if (SaidBy.Count < 4096 && !SaidBy.ContainsKey(exhaust.id))
+                SaidBy[exhaust.id] = System.Reflection.Assembly.GetCallingAssembly().GetName().Name + " kind " + exhaust.kind;
+            return Air.Instance != null && (Lab.HostFire(exhaust) || Air.Instance.Take(exhaust));
+        }
+
+        /// <summary>(p121, for the test harness: ksp/src/SmokeLab/FlightTest.cs, OldPatchesNote.) The assembly that first said each
+        /// exhaust id to Burning, and the kind it said: "Fragmentation kind 2". At most 4,096 ids; never cleared.</summary>
+        internal static readonly System.Collections.Generic.Dictionary<int, string> SaidBy = new System.Collections.Generic.Dictionary<int, string>();
 
         /// <summary>
         /// (Since Level 6.) What the air took, the frame before, of the exhaust said with this id: 1 its smoke, 2 its flame, 3 both;
@@ -209,7 +242,15 @@ namespace VolumetricExplosions
         float laidEarly = GridLate;      // how much older than it is a grid takes an engine's newest smoke to be
         Vector3 ventFrom;                // where exhaust was first fed into this patch of air
         float fedSpeed;                  // how fast the fastest of the engines feeding it was going, the last time any was
+        float fedAcross;                 // (p140) and the fastest of them over the ground, its speed along the ground
+        float begunAcross;               // (p140b) how fast the engine whose smoke began this patch was going over the ground then
+        float begunWayX, begunWayZ;      // (p140b) and which way, in the patch's own axes, one long (nought: it stood still)
+        bool begunFirst;                 // (p140c) begun by an engine whose trail no patch was laying a moment before: its launch's
+        bool begunSteep;                 // (p140d) begun by an engine climbing or diving at more than 30 degrees: not skimming the ground
+        bool lined;                      // (p140f) begun by a fast engine away from the ground: its trail's line is lineWay from ventFrom
+        Vector3 lineWay;                 // (p140f) the way that engine was going then, in the patch's own axes (a unit vector)
         bool vented, leaving;
+        bool begunStraight;              // (since 2026-11-23) begun by an engine's trail laid straight into the air while its ship's patch draws its young smoke: see Feeds
         float fedAt = -100f;
         float burnedAt = -100f;              // (when a flame of this ship's patch was last fed burning, not merely fed: see Site.HoldsFlamePlace)
 
@@ -270,10 +311,24 @@ namespace VolumetricExplosions
             // (a cloud's patch takes thermals and nothing else, and a thermal goes into no other: an engine flown through a cloud
             // leaves its trail in a grid of its own, as fine as a trail wants)
             if ((exhaust.kind == ExhaustKind.Thermal) != cloudy) return false;
-            return Feeds(where, exhaust.rim);
+            // (Since 2026-11-23, an engine's trail laid straight into the air while its ship's patch draws its young smoke (see
+            // Air.Take and LaidStraight) goes only into a patch begun by such a trail. The patch that is laid that trail hides
+            // what it has near the way the engine goes, from so far behind the nozzle on, where the ship's patch draws the
+            // smoke (see Wants); and a launch's cloud on the ground, fed by the pad's trench or by the ship's patch's smoke
+            // handed on, is fed for 45 m from where it began. So in Engine Flames' film of a launch, as the rocket passed 25
+            // metres a second 3.8 s in, its trail went into the pad's cloud with that, and the cloud round the foot of the
+            // flame went in a frame and the bare pad showed; at 5.0 s, its trail gone on into a patch of its own, it came back
+            // in a frame. Settings.TestPadTrail 1: as until then.)
+            if (exhaust.young > 0f && !begunStraight && Settings.TestPadTrail != 1f) return false;
+            return Feeds(where, exhaust.rim, true, exhaust.going, exhaust.id);
         }
 
-        public bool Feeds(CelestialBody where, Vector3d world)
+        public bool Feeds(CelestialBody where, Vector3d world) => Feeds(where, world, false, Vector3d.zero, 0);
+
+        /// <summary>(p140b) asked: the engine's way and speed over the ground (going, a vessel's srf_velocity) and its number are
+        /// known, for a low trail's patch, which takes only an engine skimming the ground the way its trail goes, whose trail
+        /// some patch is laying already (see LowTrail).</summary>
+        bool Feeds(CelestialBody where, Vector3d world, bool asked, Vector3d going, int id)
         {
             if (where != body || space || (vented ? Smokeless : vacuum) || leaving || riding || mergeInto != null || mergedFrom != null || nuke != null) return false;
             if (count > Settings.MaxParticles * 0.45f) return false;
@@ -285,8 +340,100 @@ namespace VolumetricExplosions
                 return count > 0 && at.x > bx0 - 10f && at.x < bx1 + 10f && at.y > by0 - 10f && at.y < by1 + 10f && at.z > bz0 - 10f && at.z < bz1 + 10f;
             }
             bool low = hasGround && ventFrom.y - GroundAt(ventFrom.x, ventFrom.z) < 30f;
-            float far = cloudy ? cloudFar : low ? 45f : Mathf.Clamp(3.5f * fedSpeed, 90f, 2500f);
+            // (p140, Tune.LowTrailReach: near the ground a trail's patch took its smoke for 45 m from where it began, so that a
+            // launch's cloud on the pad is one and the rocket's trail above it another; and so a missile skimming the runway at
+            // 400 m/s began a patch every 45 m, up to the most there may be, and the oldest went as the next were begun: session
+            // 216's Hellfire, 17 patches and 30 ms a frame on the processor, its trail in clumps with bare stretches between at 7
+            // s. It now reaches as far as it would higher up, by how fast its engines go over the ground: a rocket rising off its
+            // pad goes over the ground at nothing, and keeps the 45 m.)
+            // (p140b, Tune.LowTrailOwn: so it reached by the fastest of any engine that had fed it, and took every engine within
+            // that. Session 220, BD Armory's missiles from behind their platform: the patch begun as the Hellfire left its rail
+            // took its whole trail along the runway, the AMRAAM's after it, and the RBS-15's launch at 7 s and its climb, still
+            // fed 11 s on, one patch whose grid had to hold all of that; the billows round the platform came out milky and the
+            // RBS-15's column a smooth grey band, where with 45 m they were billows. Now a patch begun by an engine standing or
+            // slow over the ground (a launch's cloud on its pad or rail: under 13 m/s, which in 3.5 s is under 45 m) takes all
+            // for 45 m, as before p140; one begun by an engine skimming the ground reaches by speed, and takes only an engine
+            // itself going fast over the ground, low, within 30 degrees of the way the trail it holds began: a launch after it
+            // goes into a patch of its own, and a trail climbing out of it into one higher up.)
+            float far;
+            if (cloudy) far = cloudFar;
+            else if (!low) far = Mathf.Clamp(3.5f * fedSpeed, 90f, 2500f);
+            else if (SmokeLab.Tune.LowTrailReach <= 0f) far = 45f;
+            else if (SmokeLab.Tune.LowTrailOwn <= 0f) far = Mathf.Clamp(3.5f * fedAcross * SmokeLab.Tune.LowTrailReach, 45f, 2500f);
+            else if (!LowTrail) far = 45f;
+            else
+            {
+                if (asked)
+                {
+                    Vector3 g = frame.DirToLocal(going);
+                    float across = Mathf.Sqrt(g.x * g.x + g.z * g.z);
+                    if (3.5f * across * SmokeLab.Tune.LowTrailReach <= 45f) return false;
+                    if (g.x * begunWayX + g.z * begunWayZ < 0.866f * across) return false;
+                    if (!(at.y - GroundAt(at.x, at.z) < 30f)) return false;
+                    // (and within 30 m to either side of the line the trail began along: its grid lies along that line (see
+                    // Vents), and a missile still turning towards what it was sent at when the patch was begun would go on
+                    // straight a little off it, its trail lying across the grid: 30 degrees off over a kilometre, cells of 8 m
+                    // across. So such a trail goes on into a patch begun along the way it goes then.)
+                    float dx = at.x - ventFrom.x, dz = at.z - ventFrom.z;
+                    if (Mathf.Abs(dx * begunWayZ - dz * begunWayX) > 30f) return false;
+                    // (p140c, Tune.LowTrailOwn 2 and over: and only an engine whose trail it is laying already, or whose trail
+                    // goes on out of the patch that was laying it a moment ago, which will not have it now. A missile is going
+                    // 20 to 30 m/s by its first smoke, off its rail: launched after another, along the same line, it was taken
+                    // into the first one's trail at its launch, its launch's cloud with it (session 222's ng1, the RBS-15's).
+                    // Its launch goes into a patch of its own, for 45 m, as every launch's did before p140, and stays there
+                    // until it is past it: the patches are asked newest first (Air.TakeSmoke), and this one, newer than that
+                    // launch's patch, would otherwise have it from its second frame on.)
+                    if (SmokeLab.Tune.LowTrailOwn >= 2f && !Has(id) && !TrailLeaves(where, world, going, id)) return false;
+                    // (p140d, Tune.LowTrailOwn 3 and over: and only one going within 30 degrees of level, skimming the ground as
+                    // the trail it holds does, not climbing away from it. Session 223's nj2: the RBS-15, past its launch's patch
+                    // 25 to 30 m up and climbing at 40 degrees, was taken into the Hellfire's trail along the runway for a
+                    // fifth of a second, that patch's grid of a kilometre grown upward for it, and the frames went from 14 to
+                    // 25-30 ms for a second and a half.)
+                    if (SmokeLab.Tune.LowTrailOwn >= 3f && !Has(id) && Mathf.Abs(g.y) > 0.577f * across) return false;
+                }
+                far = Mathf.Clamp(3.5f * fedAcross * SmokeLab.Tune.LowTrailReach, 45f, 2500f);
+            }
+            // (p140f, Tune.TrailLine: a patch begun by a fast engine away from the ground, whose grid lies along the way it
+            // began (see TurnAbove), takes smoke only within 30 m to either side of that line, as a low trail's does. It took
+            // 3.5 s of its engine's way however that went on: in session 226 the RBS-15 climbed at 38 degrees and levelled off
+            // within its climb's patch, whose grid, turned along the climb, held the cruise too, 370 m across the line, in
+            // cells 6.35 m across it: its trail 10 to 11 m wide 3 to 6 s after the missile went by, against 5.7 m at 2 s.
+            // A trail that leaves the line goes on into a patch begun along the way it goes then (Air.TakeSmoke), and the
+            // young smoke its ship's patch hands on with it (Site.Keeps asks this too).)
+            if (lined && !low && !cloudy && SmokeLab.Tune.TrailLine > 0f)
+            {
+                Vector3 off = at - ventFrom;
+                float along = Vector3.Dot(off, lineWay);
+                if ((off - along * lineWay).sqrMagnitude > 900f) return false;
+            }
             return (at - ventFrom).sqrMagnitude < far * far;
+        }
+
+        /// <summary>(p140b) A patch begun near the ground by an engine skimming it, fast enough to go 45 m in 3.5 s: it reaches by
+        /// that engine's speed (see Feeds), and its grid lies along the way it goes (see Vents). Not one begun by an engine
+        /// standing or slow over the ground, as on its pad or rail: that is a launch's cloud.</summary>
+        bool LowTrail => SmokeLab.Tune.LowTrailOwn > 0f && SmokeLab.Tune.LowTrailReach > 0f && vented && !cloudy && hasGround
+                         && 3.5f * begunAcross * SmokeLab.Tune.LowTrailReach > 45f && !(begunFirst && SmokeLab.Tune.LowTrailOwn >= 2f)
+                         && !(begunSteep && SmokeLab.Tune.LowTrailOwn >= 3f)
+                         && ventFrom.y - GroundAt(ventFrom.x, ventFrom.z) < 30f;
+
+        /// <summary>(p140e) How high over the ground a fast engine's trail must begin for its patch's grid to lie along it (see
+        /// Vents and Adopt): 120 m until p140e, and a patch begun between 30 and 120 m up was neither turned nor a low trail's
+        /// (whose grid is turned about the up, see LowTrail), so a missile's climb out of its launch lay across two of its
+        /// axes; from 30 m with Tune.ClimbTurn, where a patch stops being low.</summary>
+        static float TurnAbove => SmokeLab.Tune.ClimbTurn > 0f ? 30f : 120f;
+
+        /// <summary>(p140c) Whether some patch was laying this engine's trail a moment ago (in the last three frames): its trail
+        /// goes on, and is not beginning where it was launched or lit (see lastLaid, Vents).</summary>
+        static bool TrailGoesOn(int id) => lastLaid.TryGetValue(id, out Laid was) && was.by != null && Time.frameCount - was.frame <= 3;
+
+        /// <summary>(p140c) Whether this engine's trail is going on out of the patch that was laying it a moment ago: some patch
+        /// was (it is not beginning where it was launched or lit), and that one will not take it now (it has gone past where
+        /// that one reaches). Asked of a low trail's patch that has not had this engine yet (see Feeds).</summary>
+        bool TrailLeaves(CelestialBody where, Vector3d world, Vector3d going, int id)
+        {
+            if (!lastLaid.TryGetValue(id, out Laid was) || was.by == null || Time.frameCount - was.frame > 3) return false;
+            return was.by == this || !was.by.Feeds(where, world, true, going, id);
         }
 
         // (since 0.8.0: where each engine's trail was last laid, and by which patch, for the next patch to go on from: see Vents)
@@ -332,10 +479,19 @@ namespace VolumetricExplosions
                 frame.Refresh();
                 vented = true;
                 ventedAt = time;
+                begunStraight = exhaust.young > 0f;
                 // (a cloud that is here already keeps its grid as it lies)
                 if (count >= 50 || litOnce) turnDecided = true;
                 ventFrom = frame.ToLocal(exhaust.rim);
                 fedSpeed = (float)exhaust.going.magnitude;
+                Vector3 overGround = frame.DirToLocal(exhaust.going);
+                fedAcross = Mathf.Sqrt(overGround.x * overGround.x + overGround.z * overGround.z);
+                // (p140b: what began it, for LowTrail)
+                begunAcross = fedAcross;
+                if (fedAcross > 0.5f) { begunWayX = overGround.x / fedAcross; begunWayZ = overGround.z / fedAcross; }
+                else begunWayX = begunWayZ = 0f;
+                begunFirst = !TrailGoesOn(exhaust.id);
+                begunSteep = Mathf.Abs(overGround.y) > 0.577f * fedAcross;
                 if (riding)
                 {
                     // (A flame is a finer thing than the smoke it leaves: its billows are a fraction of the nozzle across.)
@@ -399,7 +555,7 @@ namespace VolumetricExplosions
             wantCount = 0;
             cutCount = 0;
             if (fedCount == 0) { if (Lingering()) Cuts(); return; }
-            float fastest = -1f;
+            float fastest = -1f, fastestAcross = -1f;
             float q = Mathf.Clamp(Settings.Quality * Air.Room(), 0.15f, 1.5f);
             // (An engine's flame is laid in full until the scene is seven tenths full, and only then in fewer bits, since 2026-11-21.
             // Laid in fewer once it was four tenths full, its bits went up and down with the smoke round it, a part in thirty or
@@ -502,7 +658,19 @@ namespace VolumetricExplosions
                     // Which way this patch's grid is to lie: along the trail, where the engine that begins it is going fast
                     // enough to leave one, and there is no ground here for the smoke to lie on (see TurnAlong).
                     turnDecided = true;
-                    if (speed > 60f && !litOnce && (!hasGround || ventFrom.y - GroundAt(ventFrom.x, ventFrom.z) > 120f)) TurnAlong(going / speed);
+                    // (p140e, Tune.ClimbTurn: from 30 m up, not 120: see TurnAbove; p140f: and its trail's line kept, see Feeds)
+                    if (speed > 60f && !litOnce && (!hasGround || ventFrom.y - GroundAt(ventFrom.x, ventFrom.z) > TurnAbove)) { TurnAlong(going / speed); lined = true; lineWay = going / speed; }
+                    // (p140b, Tune.LowTrailTurn: a low trail's patch, which reaches by its engine's speed along the ground, turned
+                    // about the up alone to lie along the way it goes over the ground, so that a trail skimming the ground on any
+                    // heading is long along one of its axes and in fine cells across the other two. Unturned, a trail on a heading
+                    // between the patch's own axes lay across two of them, its cells a hundredth of its length each way. Within
+                    // five degrees of an axis it is not turned, and keeps the ground under its light: a turned grid has none, see
+                    // TurnAlong and lightFloored.)
+                    else if (SmokeLab.Tune.LowTrailTurn > 0f && !litOnce && LowTrail)
+                    {
+                        float flat = Mathf.Sqrt(going.x * going.x + going.z * going.z);
+                        if (flat > 1f) TurnAlong(new Vector3(going.x / flat, 0f, going.z / flat));
+                    }
                 }
                 if (passes)
                 {
@@ -512,6 +680,8 @@ namespace VolumetricExplosions
                 }
                 fedAt = time;
                 if (speed > fastest) fastest = speed;
+                float groundSpeed = Mathf.Sqrt(going.x * going.x + going.z * going.z);
+                if (groundSpeed > fastestAcross) fastestAcross = groundSpeed;
                 float laidAhead = e.young > 0f ? LaidAheadYoung : LaidAhead;
                 Vector3 ahead = rim + going * laidAhead;
                 // (An engine whose ship's patch has drawn its smoke until now, and made copies of it for the air (see Hand): what is
@@ -702,6 +872,7 @@ namespace VolumetricExplosions
             }
             fedCount = 0;
             if (fastest >= 0f) fedSpeed = fastest;
+            if (fastestAcross >= 0f) fedAcross = fastestAcross;
             if (flames > 0)
             {
                 // (the grid of the flames lies along the jets, as the ship points now: see TurnAlong)
@@ -1177,6 +1348,9 @@ namespace VolumetricExplosions
             ventedAt = time - (a.time - a.ventedAt);
             fedAt = time - Mathf.Min(a.Unfed, b.Unfed);
             fedSpeed = Mathf.Max(a.fedSpeed, b.fedSpeed);
+            fedAcross = Mathf.Max(a.fedAcross, b.fedAcross);
+            begunAcross = a.begunAcross; begunWayX = a.begunWayX; begunWayZ = a.begunWayZ; begunFirst = a.begunFirst; begunSteep = a.begunSteep;
+            lined = a.lined; lineWay = a.lineWay;
             ventFrom = a.ventFrom;
             scale = a.scale; detailRepeat = a.detailRepeat; fullLength = a.fullLength;
             windGoneX = a.windGoneX; windGoneZ = a.windGoneZ;

@@ -1,0 +1,210 @@
+// MacCormack advection of the two fine-grid scalar textures by the coarse staggered velocity.
+// With uCons = 1 the textures read here are in the per-volume form cons.comp makes (density deficit; everything else
+// times the density), and the result is turned back to the per-kilogram form at the end. Every interpolation is a
+// mixing of parcels, and mixed per volume it conserves what real mixing conserves: mass, heat and volume. Mixed per
+// kilogram (uCons = 0, as first written) hot gas gains mass as it is diluted: up to the ratio of its temperature to
+// the air's, eight times for a fireball.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "grid.glsl"
+#include "round.glsl"
+uniform ivec3 uM;
+uniform sampler3D uA, uB, uAhat, uBhat;
+uniform float uCons;
+uniform sampler3D uOutA, uOutB;         // the smoke of the coarser window around this one (grid.glsl), per kilogram
+// what the outer window holds at a point of this window's cells, in the form this pass carries (per volume if uCons)
+void outerSmoke(vec3 q, out vec4 a, out vec4 b) {
+    vec3 u = (uOutOff + q * uOutScale) / vec3(uOutN);
+    a = texture(uOutA, u); b = texture(uOutB, u);
+    if (uCons > 0.5) {
+        float w = uTAmb / max(uTAmb + a.x, 0.25 * uTAmb);
+        a = vec4(1.0 - w, w * a.yzw); b *= w;
+    }
+}
+// The cell beyond a face. A cell's new smoke is read where its air was a step ago, between the cell centres there. For
+// the last cells before a face there is no centre beyond, and the reading repeated the last cell: smoke came in from
+// the outer window only when the air covered more than half a cell in one step (30 m/s at 60 steps a second with
+// metre cells). After lift-off a rocket's downwash brings its trail down on the standing window at 5 to 20 m/s for
+// half a minute: the trail arrived at the window's top face and went no further, a slab piling up over the face and
+// clear air under it (the game's own column readout at 22 s: 4 to 5 kg of smoke per metre of height just over the
+// face, 1.4 just under). So the outer window stands in for the missing cell: this returns how far past the last cell
+// centre before an open face the point q lies (0 to 0.5 smoke cells: the outer cell's weight in the reading), and
+// that cell's centre.
+uniform float uGhost;       // 1 = on
+float ghost(vec3 q, out vec3 qg) {
+    vec3 r = vec3(uN) / vec3(uM);                        // velocity cells in a smoke cell
+    vec3 xs = q / r;                                     // q in smoke cells
+    float t = 0.0;
+    qg = q;
+    for (int a = 0; a < 3; a++) {
+        float hi = xs[a] - (float(uM[a]) - 0.5), lo = 0.5 - xs[a];
+        if (hi > t) { t = hi; qg = q; qg[a] = (float(uM[a]) + 0.5) * r[a]; }
+        if (lo > t && !(a == 1 && uGround == 1)) { t = lo; qg = q; qg[a] = -0.5 * r[a]; }
+    }
+    return min(t, 1.0);
+}
+layout(rgba16f, binding = 0) uniform writeonly image3D oA;
+layout(rgba16f, binding = 1) uniform writeonly image3D oB;
+#if HOLD
+// (p159, Tune.HoldBack: the second stage only) What the hold below changed, per volume (the answer kept, as the next
+// step's cons.comp will read it, less MacCormack's own answer before it was held): fuel and burnt gas (y, z) and the
+// four smokes. holdsum.comp adds it up block by block and react.comp takes it back. MacCormack's answer is nearly
+// conservative and its ripples by a sharp edge go under nothing: held at nothing, they were smoke made from nothing,
+// a third of a per cent of a young nuclear cloud's white a step (session 256, hr1 at 20 s, replayed offline:
+// carry_check.py; 0.588 of the 0.594 kg a step the hold added was where the answer was under nothing).
+// (p159b, Tune.HoldSigned) and the heat (per volume 1 - Ta/T, as cons.comp carries it) and the water vapour (x, w).
+uniform float uHoldSigned;
+// (Where this stage holds nothing, the cells it hands on unheld below and those taken from the outer window, it writes
+// no change: kgen.py sets every output to nothing before the kernel runs, and a pixel program writes all its outputs,
+// so those cells' changes are nothing. Checked 2026-12-08, reading for p187: the volumes the changes go into still
+// hold the step before's smoke, which a kernel run as a compute program would have left there.)
+layout(rgba16f, binding = 2) uniform writeonly image3D oDA;
+layout(rgba16f, binding = 3) uniform writeonly image3D oDB;
+#endif
+vec3 suv(vec3 p) {                       // coarse cell units -> texture coords; never sample below the ground
+    vec3 u = p / vec3(uN);
+    if (uGround == 1) u.y = max(u.y, 0.5 / float(uM.y));
+    return u;
+}
+// The second stage where there is nothing to correct (uLean; per-volume form only). Its answer is the first
+// stage's, corrected by half of what carrying that forward again gets wrong, and held between the least and
+// the most of the eight cells the first stage blended. Where the first stage found nothing, those eight hold
+// nothing, and the answer is the first stage's own whatever the correction says: so that is read first, and
+// where it is under a thirtieth of a kelvin, a millionth of fuel or burnt gas and a millionth of a gram of
+// smoke to the kilogram, it is handed on without the two traces and the twenty lookups after them. (A step
+// part by part, ksp/build/run_s112: this stage was a quarter of a 64-cell window's step, in every cell of it.)
+uniform float uLean;
+// (p186, Tune.LeanHeat and LeanVapour: the heat per volume and the water vapour, g/kg, under which a cell counts as
+// nothing here; 1e-4 and 1e-3 until now. Since p172i, OneAir, a cell's heat and vapour are their excess over the air at
+// its own height, and air the flow has moved up or down a quarter of a metre holds a thousandth of a gram of vapour
+// over it: the stage ran in nearly every cell of a launch's windows, the 4 m window's second stage four times as dear,
+// session 355. Under a few hundredths of a gram, or a tenth of a kelvin, the first stage's answer carries it as well:
+// 3.5e-4 and 0.02 from 2026-12-08, with uLeanNear below. Session 356, without uLeanNear: the stage 0.46, 0.27 and
+// 0.21 ms at 2, 4 and 8 m where 0.77, 0.83 and 0.78; session 357, with it, the whole launch's mean frame 0.95 of shipped.)
+uniform float uLeanHeat, uLeanVap;
+// (p186b, Tune.LeanNear) 1 = a cell is handed on unheld only where its six neighbours' first-stage answers are under the
+// same as its own. The cell's answer is the same either way (held between its eight, which hold nothing), but not what
+// its hold changed: beside smoke, the correction reads the smoke at the forward point and goes under nothing (in one
+// dimension, by half of c (1 - c) of the next cell's smoke, c the share of a cell the air moves in a step), the hold
+// lifts it to nothing and HoldBack takes as much back from the block. Handed on unheld, that take-back was lost while
+// the overshoots inside the smoke were still held and given back: smoke made from nothing at every edge the air leaves,
+// most where a trail is two or three cells wide. With p186's 0.02 g/kg and 0.1 K the clear cells beside a launch's
+// trail were handed on, and its windows held more white smoke than as shipped (session 356's one flight writing them
+// out: the lower windows 12 to 20% more at 34 to 42 s; session 357, two flights each: those above 200 m 4% more at
+// 42 s; OneAir's excesses had kept those cells from being handed on). On the ground the skip as it was did the same,
+// where air the launch never stirred holds no excess at all (session 358). With this, the smoke is what carrying every
+// cell in full gives, in the trail and on the pad (sessions 357 to 359, with holdsum.comp's uHoldOpen).
+uniform float uLeanNear;
+#if STAGE == 1
+bool leanAt(ivec3 p) {
+    p = clamp(p, ivec3(0), uM - ivec3(1));
+    return all(lessThan(abs(texelFetch(uAhat, p, 0)), vec4(uLeanHeat, 1e-6, 1e-6, uLeanVap))) && all(lessThan(abs(texelFetch(uBhat, p, 0)), vec4(1e-6)));
+}
+#endif
+// (p172h, Tune.MacEdge) 1 = the second stage reads the first stage's answer at its forward point held inside the last
+// cell centres, as the first stage's ghost does, not as nothing past them. Where air leaves through an open face the
+// last cell's forward point lies past its centre, towards the face, and the first stage's volume read as nothing
+// there (kgen.py's border) came back short: MacCormack's correction overshot by half of that, the hold held the
+// answer to its eight cells' most, and Tune.HoldBack gave what it held back to the block, every step. So every face
+// smoke left through made smoke: a band two cells deep along it at two to five times what came to it, the drained
+// cells behind it darker (a sea blast's surge at 20 s, a square drawn on the sea round each window: session 312,
+// scratchpad sea_map.py; face_pile_1d.py gives twice the load at the last cell as built, the load with this).
+uniform float uMacEdge;
+// Test switches (Tune.TracePieces, Tune.Mac): a path traced in so many two-piece parts; 0 = no second stage.
+uniform int uPieces;
+uniform float uMac;
+vec3 traceN(vec3 p, float s) {
+    int n = max(uPieces, 1);
+    float sp = s / float(n);
+    for (int i = 0; i < n; i++) p = trace(p, sp);
+    return p;
+}
+// (p192 StretchFace, p193 and p193b StretchComp, p194 MacBack: ways of bringing back the room a made source asks
+// for, tried 2026-12-08 and taken out; the room is now moved inside the wind cell, cons.comp p195.)
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uM))) return;
+#if STAGE == 1
+    if (uLean > 0.5 && uCons > 0.5) {
+        vec4 ha = texelFetch(uAhat, c, 0), hb = texelFetch(uBhat, c, 0);
+        bool lean = all(lessThan(abs(ha), vec4(uLeanHeat, 1e-6, 1e-6, uLeanVap))) && all(lessThan(abs(hb), vec4(1e-6)));
+        if (lean && uLeanNear > 0.5)
+            lean = leanAt(c + ivec3(1, 0, 0)) && leanAt(c - ivec3(1, 0, 0)) && leanAt(c + ivec3(0, 1, 0))
+                && leanAt(c - ivec3(0, 1, 0)) && leanAt(c + ivec3(0, 0, 1)) && leanAt(c - ivec3(0, 0, 1));
+        if (lean) {
+            float hw = 1.0 / max(1.0 - ha.x, 0.05);
+            imageStore(oA, c, toHalf(vec4(uTAmb * hw - uTAmb, ha.yzw * hw), c, 4));
+            imageStore(oB, c, toHalf(hb * hw, c, 5));
+            return;
+        }
+    }
+#endif
+    float s = uDt / uH;
+    ivec3 fs = uShift * (uM / uN);                      // the shift in fine cells
+    vec3 p = (vec3(c + fs) + 0.5) / vec3(uM) * vec3(uN);
+    vec3 q = traceN(p, s);
+    bool fromOut = uOut == 1 && outsideWin(q);
+    vec3 qg = q;
+    float tg = uOut == 1 && uGhost > 0.5 && !fromOut ? ghost(q, qg) : 0.0;
+#if STAGE == 0
+    // (This window's own share of such a reading is its last cell's, whole. Its textures read as nothing beyond their
+    // edge, so read at the point itself, past the last cell centre, the last cell had already been blended with
+    // nothing by as much as the outer window's cell was then blended in: half of what should come in through a
+    // face came in. With air going down through a standing window's top at 25 m/s, the trail just under the face
+    // held 3 kg of smoke a metre where it held 7 just over it, and none at all with this off: ksp/build/run_s83,
+    // run_s84, ghost0_lowest_launch. 2026-11-25.)
+    vec3 qo = q;
+    if (tg > 0.0) { vec3 rs = vec3(uN) / vec3(uM); qo = clamp(q, 0.5 * rs, (vec3(uM) - 0.5) * rs); }
+    vec4 a0 = texture(uA, suv(qo)), b0 = texture(uB, suv(qo));
+    if (fromOut) outerSmoke(q, a0, b0);
+    if (tg > 0.0) {
+        vec4 ga, gb;
+        outerSmoke(qg, ga, gb);
+        a0 = mix(a0, ga, tg); b0 = mix(b0, gb, tg);
+    }
+    imageStore(oA, c, toHalf(a0, c, 2));
+    imageStore(oB, c, toHalf(b0, c, 3));
+#else
+    vec3 f = traceN(p, -s);
+    ivec3 co = c + fs;
+    bool oin = all(greaterThanEqual(co, ivec3(0))) && all(lessThan(co, uM));
+    vec3 fn = f - vec3(uShift);                         // forward point in the new window
+    if (uMacEdge > 0.5) { vec3 rs = vec3(uN) / vec3(uM); fn = clamp(fn, 0.5 * rs, (vec3(uM) - 0.5) * rs); }
+    vec4 a = texelFetch(uAhat, c, 0) + 0.5 * ((oin ? texelFetch(uA, co, 0) : vec4(0.0)) - texture(uAhat, suv(fn)));
+    vec4 b = texelFetch(uBhat, c, 0) + 0.5 * ((oin ? texelFetch(uB, co, 0) : vec4(0.0)) - texture(uBhat, suv(fn)));
+    ivec3 base = ivec3(floor(suv(q) * vec3(uM) - 0.5));
+    vec4 amn = vec4(1e30), amx = vec4(-1e30), bmn = vec4(1e30), bmx = vec4(-1e30);
+    vec4 pmn = vec4(1e30), pmx = vec4(-1e30), qmn = vec4(1e30), qmx = vec4(-1e30);      // the same bounds per kilogram
+    for (int k = 0; k < 8; k++) {
+        ivec3 cc = base + ivec3(k & 1, (k >> 1) & 1, k >> 2);
+        bool outside = any(lessThan(cc, ivec3(0))) || any(greaterThanEqual(cc, uM));
+        vec4 ta = outside ? vec4(0.0) : texelFetch(uA, cc, 0);
+        vec4 tb = outside ? vec4(0.0) : texelFetch(uB, cc, 0);
+        amn = min(amn, ta); amx = max(amx, ta); bmn = min(bmn, tb); bmx = max(bmx, tb);
+        float tw = 1.0 / max(1.0 - ta.x, 0.05);
+        vec4 pa = vec4(uTAmb * tw - uTAmb, ta.yzw * tw), pb = tb * tw;
+        pmn = min(pmn, pa); pmx = max(pmx, pa); qmn = min(qmn, pb); qmx = max(qmx, pb);
+    }
+#if HOLD
+    vec4 rawA = a, rawB = b;                            // MacCormack's answer per volume, not yet held
+#endif
+    a = clamp(a, amn, amx); b = clamp(b, bmn, bmx);
+    if (uMac < 0.5) { a = texelFetch(uAhat, c, 0); b = texelFetch(uBhat, c, 0); }
+    if (tg > 0.0) fromOut = true;                                                  // partly from the outer window: the same
+    if (fromOut) { a = texelFetch(uAhat, c, 0); b = texelFetch(uBhat, c, 0); }     // came in from the outer window: taken as it is
+    if (uCons > 0.5) {
+        float w = 1.0 / max(1.0 - a.x, 0.05);
+        a = vec4(uTAmb * w - uTAmb, a.yzw * w); b *= w;
+        if (!fromOut) { a = clamp(a, pmn, pmx); b = clamp(b, qmn, qmx); }
+    }
+    imageStore(oA, c, toHalf(a, c, 4));
+    imageStore(oB, c, toHalf(b, c, 5));
+#if HOLD
+    if (uCons > 0.5 && uMac > 0.5 && !fromOut) {
+        float wk = uTAmb / max(uTAmb + a.x, 0.25 * uTAmb);        // as cons.comp will take it back to per volume
+        imageStore(oDA, c, vec4(uHoldSigned * (a.x * wk / uTAmb - rawA.x), a.y * wk - rawA.y, a.z * wk - rawA.z,
+                                uHoldSigned * (a.w * wk - rawA.w)));
+        imageStore(oDB, c, b * wk - rawB);
+    }
+#endif
+#endif
+}

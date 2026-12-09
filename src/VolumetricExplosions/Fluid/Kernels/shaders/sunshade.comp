@@ -1,0 +1,105 @@
+// The smoke's shadow on the host's scene, over every window of both picture passes at once (2026-12-03, p70).
+// The picture is drawn in two passes when there are more than seven windows (seven a pass: Unity runs no shader with
+// more than 64 textures), and each pass worked out the shadow over its own windows and folded it into what it lets
+// through: so the ground under a launch's column took the shadow's floor (uShadowAmb) twice over, and the smoke a new
+// window had copied from the others twice over. The band of the column's shadow on the grass went from 0.63 to 0.43
+// of the grass's light in the frame the eighth window was made (ksp/build/run_s166, w60, film frame 1779), and down to
+// 0.22 by the film's end, where the floor alone allows 0.35. Here the sun's depth to the scene is added up along the
+// windows its ray passes through one after another, as view.comp does for one pass (uSunChain), over the windows of
+// both; the passes then read it (view.comp, uShadeMode).
+// Output: r = optical depth from the host's surface at this pixel to the sun (0 where there is no surface).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uDepth;              // the host's depth buffer
+uniform ivec2 uDepthSize;
+uniform vec4 uDepthPar;                // x 1 = use it, y near plane, z far plane (metres), w 1 = reversed (1 at the near plane)
+uniform ivec2 uRes;
+uniform vec3 uCamPos, uCamR, uCamU, uCamF;      // in the common frame (metres)
+uniform float uTanHalf;
+uniform vec3 uSunDir;
+uniform int uNumWin;
+uniform float uChainTie;              // 1 = of windows the sun's ray starts in, the one it leaves last first (Tune.ChainTie, p80)
+layout(rgba32f, binding = 0) uniform writeonly image2D oShade;
+bool boxAB(vec3 ro, vec3 rd, vec3 lo, vec3 hi, out float t0, out float t1) {
+    vec3 inv = 1.0 / rd;
+    vec3 ta = (lo - ro) * inv, tb = (hi - ro) * inv;
+    vec3 tmn = min(ta, tb), tmx = max(ta, tb);
+    t0 = max(max(tmn.x, tmn.y), max(tmn.z, 0.0));
+    t1 = min(tmx.x, min(tmx.y, tmx.z));
+    return t1 > t0;
+}
+#repeat W 14
+uniform sampler3D uLv$W;                                 // the window's sun depth
+uniform vec3 uLo$W, uBox$W;                              // its low corner in the common frame, and its size, metres
+uniform float uHf$W;                                     // its smoke cell, metres
+bool sunSpan$W(vec3 Sp, out float s0, out float s1) { return boxAB(Sp, uSunDir, uLo$W, uLo$W + uBox$W, s0, s1); }
+float sunFrom$W(vec3 Sp, float s) { return texture(uLv$W, (Sp + uSunDir * (s + 0.5 * uHf$W) - uLo$W) / uBox$W).r; }
+#endrepeat
+// One window's, picked by "if": Direct3D works out every side of a "?:" and picks afterwards.
+float sunFromWin(int w, vec3 Sp, float s) {
+    float v = 0.0;
+    if (w == 0) v = sunFrom0(Sp, s);
+    else if (w == 1) v = sunFrom1(Sp, s);
+    else if (w == 2) v = sunFrom2(Sp, s);
+    else if (w == 3) v = sunFrom3(Sp, s);
+    else if (w == 4) v = sunFrom4(Sp, s);
+    else if (w == 5) v = sunFrom5(Sp, s);
+    else if (w == 6) v = sunFrom6(Sp, s);
+    else if (w == 7) v = sunFrom7(Sp, s);
+    else if (w == 8) v = sunFrom8(Sp, s);
+    else if (w == 9) v = sunFrom9(Sp, s);
+    else if (w == 10) v = sunFrom10(Sp, s);
+    else if (w == 11) v = sunFrom11(Sp, s);
+    else if (w == 12) v = sunFrom12(Sp, s);
+    else if (w == 13) v = sunFrom13(Sp, s);
+    return v;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec2 ndc = (vec2(px) + 0.5) / vec2(uRes) * 2.0 - 1.0;
+    vec3 rd = normalize(uCamF + uCamR * ndc.x * uTanHalf * float(uRes.x) / float(uRes.y) + uCamU * ndc.y * uTanHalf);
+    vec3 ro = uCamPos;
+    float tauS = 0.0;
+    if (uDepthPar.x > 0.5) {
+        float d = texelFetch(uDepth, ivec2((vec2(px) + 0.5) / vec2(uRes) * vec2(uDepthSize)), 0).r;
+        bool rev = uDepthPar.w > 0.5;
+        if (rev ? d > 1e-7 : d < 0.9999999) {
+            float nf = uDepthPar.y * uDepthPar.z, span = uDepthPar.z - uDepthPar.y;
+            float eye = rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span);
+            float tStop = eye / max(dot(rd, uCamF), 1e-4);
+            vec3 Sp = ro + rd * tStop;
+            // (view.comp's chain, over up to fourteen windows: the windows in the order the sun's ray enters them; one
+            // that lies within what the ray has been through since the last addition holds that same smoke, and the
+            // deeper counts; one that reaches further holds more beyond, read from where the ray leaves what it has been
+            // through)
+            float ss0[16], ss1[16], st[16];
+            int so[16];
+            bool su[16];
+            int ns = 0;
+            for (int k = 0; k < 16; k++) { ss0[k] = 1e30; ss1[k] = -1e30; st[k] = 0.0; so[k] = 0; su[k] = true; }
+#repeat W 14
+            if ($W < uNumWin) {
+                float a, b;
+                if (sunSpan$W(Sp, a, b)) { ss0[ns] = a; ss1[ns] = b; st[ns] = sunFrom$W(Sp, a); so[ns] = $W; su[ns] = false; ns++; }
+            }
+#endrepeat
+            float acc = 0.0, grp = 0.0, end = -1.0, from = 0.0;
+            for (int n = 0; n < 14; n++) {
+                int j = -1;
+                float first = 1e29;
+                for (int k = 0; k < 14; k++) if (!su[k] && ss0[k] < first) { first = ss0[k]; j = k; }
+                if (j < 0) break;
+                // (of windows the ray starts in, the one it leaves last first: a window inside an outer window carries
+                // its sun depth on through it (lvjoin.comp), and taken first, finest first as the windows are drawn, the
+                // outer windows' depth beyond its faces was added to it again: Tune.ChainTie, p80)
+                if (uChainTie > 0.5) for (int k = 0; k < 14; k++) if (!su[k] && ss0[k] < first + 1e-2 && ss1[k] > ss1[j]) j = k;
+                su[j] = true;
+                if (ss1[j] <= end + 1e-2) { if (ss0[j] >= from - 1e-2) grp = max(grp, st[j]); }
+                else if (ss0[j] < end) { acc += grp; grp = sunFromWin(so[j], Sp, end); from = end; end = ss1[j]; }
+                else { acc += grp; grp = st[j]; from = ss0[j]; end = ss1[j]; }
+            }
+            tauS = acc + grp;
+        }
+    }
+    imageStore(oShade, px, vec4(tauS, 0.0, 0.0, 0.0));
+}

@@ -1,0 +1,22 @@
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uLN;            // coarse level size
+uniform sampler3D uBeta;      // fine level beta
+// 1 = a coarse cell takes the harmonic mean of its open fine cells (times the share of them that is open): what lets
+// pressure through a cell that is part hot gas and part air is nearer the heavier part's figure than the plain mean,
+// which takes the light part's. With it a blast's hot ball leaves half the residual after two cycles (0.107 where
+// 0.224, the research folder's proto/mg_cheb.py). 0 = the plain mean, as until 2026-11-30.
+uniform float uHarm;
+layout(r16f, binding = 0) uniform writeonly image3D oBeta;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uLN))) return;
+    float b = 0.0, inv = 0.0, open = 0.0;
+    for (int k = 0; k < 8; k++) {
+        float f = texelFetch(uBeta, c * 2 + ivec3(k & 1, (k >> 1) & 1, k >> 2), 0).r;
+        b += f;
+        if (f > 0.0) { inv += 1.0 / f; open += 1.0; }
+    }
+    b *= 0.125;
+    if (uHarm > 0.5 && open > 0.0) b = open / inv * (open * 0.125);
+    imageStore(oBeta, c, vec4(b));
+}

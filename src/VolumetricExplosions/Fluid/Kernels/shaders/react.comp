@@ -1,0 +1,551 @@
+// Per-cell chemistry, moist thermodynamics and sources on the fine scalar grid (in place; touches only its own cell).
+// A = (T excess K, Y fuel, Y products, water VAPOUR excess over ambient g/kg)
+// B = (soot, white particulate, liquid water droplets, dust) in g per kg of gas
+// The divergence source (1/s) goes to its own image: it is produced here every step and must not be advected.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "grid.glsl"
+#include "emit.glsl"
+#include "round.glsl"
+// (p172g: the spray's lobe, shared with forces.comp)
+#include "spray.glsl"
+uniform ivec3 uM;
+uniform sampler3D uSolid;
+layout(rgba16f, binding = 0) uniform image3D ioA;
+layout(rgba16f, binding = 1) uniform image3D ioB;
+layout(rg16f, binding = 2) uniform writeonly image3D oS;    // r = divergence source 1/s, g = the part of it that is this step's warming
+uniform float uIgnT;        // ignition temperature, K absolute
+uniform float uBurnRate;    // 1/s, mixing-limited burn rate
+uniform float uStoich;      // kg air per kg fuel
+uniform float uHeat;        // K temperature rise per unit fuel mass fraction burnt (heat of combustion / cp)
+uniform float uSootYield;   // g soot per kg fuel burnt
+uniform float uCool;        // K/s radiative cooling at 1000 K (T^4 law)
+uniform float uCoolMin;     // cooling factor deep inside a fireball, where hot gas only sees more hot gas (1 = same everywhere)
+uniform float uCoolNet;     // (p156) 1 = less what the air round it would lose by the same law: dT/dt = -k (T^4 - Ta^4)
+uniform float uEvap;        // 1/s loss of droplets (rain-out of the coarse spray)
+// The share of the air round the window that a fire can burn with: 1 where the air holds oxygen, 0 where it holds
+// none (Duna, Eve, Jool). There a blast is its own propellants' flash and nothing after: what is left of its fuel has
+// nothing to burn in, no fireball rolls up out of it and no fire is left on the ground, and its soot stays as it is.
+uniform float uOxy;
+uniform float uDustFall;    // dust over what hangs falls out, the heavier the load the faster: g/kg times seconds (0 = never)
+uniform float uDustHang;    // the load of dust fine enough to hang, g/kg: that much does not fall
+uniform float uDropFall;    // (p169e) a blast at sea's spray over what hangs falls back as rain, as dust does: g/kg times seconds (0 = never)
+uniform float uDropHang;    // (p169e) the load of its drops fine enough to hang, g/kg
+uniform sampler3D uSprayD;  // (p173, Tune.SeaParts) a blast at sea's drops in the window's air cells (spraysmooth.comp): y the mist they shed, kg/s
+uniform vec4 uSprayMist;    // x 1: there are some, y g/kg a kg of it makes in an air cell (1000 over the air's mass in one)
+uniform vec4 uSpall;        // (since session 295) w 1: the shock's white disc on the sea (below), x how wide, m, y how high its
+                            // layer, m, z its load, g/kg
+uniform float uSootOx;      // 1/s soot burn-out in hot oxygen-rich gas
+uniform float uSootOxOwn;   // how many times faster in flame gas (its own temperature is known there, so the true rate can be used)
+uniform float uQvAmb;       // ambient water vapour, g/kg
+uniform float uPres;        // ambient pressure, Pa
+uniform float uWaterYield;  // g water vapour produced per kg fuel burnt
+uniform float uMoist;       // 1 = condensation / evaporation with latent heat
+uniform float uSeg;         // smallest share of a cell that is not fresh air (fuel + products) for that gas to be treated as
+                            // flame gas at its own temperature; 0 = every cell is taken as evenly mixed (as first written)
+uniform float uSegFuel;     // fuel share of the gas, here or next door, at which a flame counts as near
+uniform float uSegMax;      // most the flame gas can be hotter than the air, K
+uniform float uSegAir;      // excess air the flame gas carries, as a share of its own mass
+uniform float uOwnNear, uOwnTrue;  // (p105) optical.comp's gates (p103) here too: 0 = as before
+// (p137b, a blast's windows only, Window.SetSources) uOwnBurnt: how far a fire's gas with no fuel left counts as flame
+// gas all the same, while a hot fire is near (a fireball whose afterburn is done is stirred, not mixed: its lumps at
+// their own heat, the air between); uBallR: the radius, m, of the fireball whose fire gas loses its heat as a stirred
+// black sphere's does (0 = none)
+uniform float uOwnBurnt, uBallR;
+uniform float uRad;         // 1 = flame gas loses heat as a surface does (to what it can see of the open air)
+uniform float uPoolLie;     // 1 = a pool that supplies by mass lies on each column's own ground (see the sources' loop)
+uniform float uSolidFill;   // 1 = a solid cell keeps a copy of the open cell over it (or beside it) for the advection to read
+uniform vec4 uKir;          // absorption in the heat's wavelengths, m2/g: soot, white, water, dust
+uniform float uKgas;        // the same for the gas of a fire itself, 1/m at the air's density
+uniform sampler3D uDyn;     // per velocity cell, from coarsen.comp last step: z = optical depth to open air, w = absorption 1/m
+uniform ivec3 uPrevShift;   // whole velocity cells the window has moved since it was written
+uniform float uClump;       // thickness of the sheets the soot of a flame lies in, m (0 = spread evenly through the cell)
+// The mixing by the eddies a wind cell cannot hold, worked out per wind cell last step (mix.comp): the share of
+// each thing the cell loses, or the amount it gains. Volumes of wind cells, zero outside (uPrevShift as for uDyn).
+uniform float uMixOn;
+uniform sampler3D uLossA, uLossB, uGainA, uGainB;
+// (p154, 2026-12-06: a nuclear cloud's windows only, Window.NukeOf; all 0 elsewhere, and everything below as it was. Since
+// p172i every window's with Tune.OneAir, wherever uZRef is set: the state with height, and the stability, uStrat, only
+// where that is set too: a nuclear cloud's, and every window's with OneAir 2.) Such a
+// window stands kilometres high, and its air is not of one state from its floor to its top: it cools with height (uLapse,
+// K/m; the window's own state, uTAmb, uPres and uQvAmb, is the air's at uZRef metres over the window's floor), thins
+// (uInvHs, 1/m) and dries (uQvDecay, 1/m: the fall Window.UpdateFrame gives the air's water with height over the ground).
+// A cell's heat and water vapour are then kept as their excess over the air AT ITS OWN HEIGHT: air that rises a metre
+// loses uStrat kelvin of its excess (the air's potential temperature grows by dT/dz + g/cp with height: some 3.5 K a
+// kilometre in Kerbin's lower air) and gains what the air up there holds less water than the air it came from. That is
+// what stops a cloud's rise: a hot bubble takes in air as it goes and stops where it is no lighter than the air round it
+// (a 1.5 kt cloud near 3 km); and what makes it a cloud: the damp low air it draws up cools by its rising, nearly 10 K a
+// kilometre, until its water condenses.
+uniform float uStrat, uLapse, uInvHs, uQvDecay, uZRef;
+uniform int uSeed;          // differs every step: the rounding by chance below
+// (p159, Tune.HoldBack) What the carrying's hold made or took in each block of 4 x 4 x 4 cells and what the block then held,
+// per volume (holdsum.comp says why): this cell's fuel, burnt gas and smokes are scaled by 1 - the one over the other.
+uniform float uHoldOn;
+uniform sampler3D uHDA, uHDB, uHPA, uHPB;
+vec4 holdBack(vec4 d, vec4 p) {
+    vec4 f = clamp(1.0 - d / max(p, vec4(1e-20)), 0.0, 2.0);
+    return mix(vec4(1.0), f, step(vec4(1e-20), p));
+}
+
+// ---- the gas of a flame, at its own temperature ----
+// A cell at the edge of a fireball is part fireball and part air, not an even lukewarm mix: the grid cannot hold the
+// edge, but the edge is there. How much of the cell is not fresh air is known (fuel + products, by mass), so the
+// temperature of that part is known too: the cell's excess over the air divided by that share. It is that gas which
+// ignites, glows, burns its soot and radiates. This holds while a flame is near (fuel in this cell or one next to
+// it); smoke whose fire is out has had time to mix and is taken at the cell's own temperature.
+// Returns how many times hotter (above the air) the cell's own gas is than the cell's mean; w = how far the cell
+// counts as flame gas (0 to 1); lab = how far it holds gas of a fire at all, burning or burnt out (0 to 1).
+// (p105) As optical.comp's (p103): no more heat is taken for a cell's gas than a fire's gas can carry (SegMax with its
+// excess air), and none at twice that; past it the heat came from elsewhere, a fragment's or a wreck's fire laid with
+// no gas of its own. 1 with uOwnTrue off.
+float ownTrue(vec4 A) {
+    if (uOwnTrue < 0.5) return 1.0;
+    float hot = uSegMax * (1.0 + uSegAir);
+    return 1.0 - smoothstep(hot, 2.0 * hot, A.x / max(A.y + A.z, 1e-6));
+}
+float ownGas(ivec3 c, vec4 A, out float w, out float lab) {
+    w = 0.0; lab = 0.0;
+    float p = A.y + A.z;
+    if (uSeg <= 0.0 || p <= 0.5 * uSeg) return 1.0;
+    lab = smoothstep(0.5 * uSeg, uSeg, p);
+    if (A.x <= 0.0) return 1.0;
+    float f = A.y / p;
+    float tr = ownTrue(A), near = lab * tr * A.x;      // (p105) the hottest fire's gas here or next door, K over the air
+    for (int k = 0; k < 6; k++) {
+        ivec3 n = c + ivec3(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0, k == 4 ? 1 : k == 5 ? -1 : 0);
+        if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uM))) continue;
+        vec4 An = imageLoad(ioA, n);
+        f = max(f, An.y / max(An.y + An.z, 1e-4));
+        if (uOwnNear > 0.0 || uOwnBurnt > 0.0) near = max(near, smoothstep(0.5 * uSeg, uSeg, An.y + An.z) * ownTrue(An) * An.x);
+    }
+    // (p137b: burnt gas only while a fire's gas 300 K over the air is here or next door, as the picture's gate has it,
+    // Tune.OwnNear; mixed smoke far from the fireball is taken at its mean, whatever the gates of the rest)
+    w = max(clamp(f / uSegFuel, 0.0, 1.0), uOwnBurnt * smoothstep(150.0, 300.0, near)) * lab * tr;
+    // (p105) an unmixed edge is a fresh, hot fire's: smoke far from any has mixed, whatever fuel is left in it
+    if (uOwnNear > 0.0) w *= smoothstep(0.5 * uOwnNear, uOwnNear, near);
+    // (A flame in air is not at the temperature of a perfect mixture: its gas carries excess air with it, a fixed
+    // share of its own mass, which is what puts sooty air-fed flames near 1,700 K and not 2,400 K.)
+    return min(mix(1.0, 1.0 / min(p * (1.0 + uSegAir), 1.0), w), max(uSegMax / A.x, 1.0));
+}
+
+// How strongly a cell absorbs its own heat radiation, 1/m. The soot of a flame is not spread evenly: it lies in thin
+// sheets with clear gaps between (measured in large fires), and a medium of opaque sheets lets far more through than
+// the same soot spread out: its mean free path is the spacing of the sheets, not centimetres. w = how far the cell
+// counts as flame gas; the sheets fill the share of the cell's volume that its own gas does.
+float kirOf(vec4 A, vec4 B, float w) {
+    vec4 k = max(B, vec4(0.0)) * uKir * (uRhoAmb * uTAmb / (uTAmb + max(A.x, -0.5 * uTAmb)));
+    if (w > 0.0 && uClump > 0.0 && A.x > 0.0) {
+        float q = mix(1.0, clamp((A.y + A.z) * (1.0 + uSegAir), 0.5 * uSeg, 1.0), w);
+        float Th = uTAmb + min(A.x / q, uSegMax);
+        float fv = q * Th / (q * Th + (1.0 - q) * uTAmb);
+        float tc = k.x * uClump / max(fv, 1e-3);                        // optical depth of one sheet
+        k.x *= mix(1.0, tc > 1e-3 ? (1.0 - exp(-tc)) / tc : 1.0, w);
+    }
+    // and the hot gas itself radiates in its own bands (carbon dioxide, water vapour): a tenth of the flame's glow
+    // in small fires, a third and more through the tens of metres of a fireball
+    return k.x + k.y + k.z + k.w + uKgas * (A.y + A.z) * uTAmb / (uTAmb + max(A.x, -0.5 * uTAmb));
+}
+
+// Saturation specific humidity over liquid water, g/kg (Magnus formula; pure steam above the boiling point), at pressure P.
+float qsatP(float T, float P) {
+    T = max(T, 150.0);
+    float es = 610.94 * exp(17.625 * (T - 273.15) / (T - 30.11));
+    return es >= P ? 1000.0 : min(622.0 * es / (P - 0.378 * es), 1000.0);
+}
+float qsat(float T) { return qsatP(T, uPres); }
+
+// (p154) A number in [0, 1) for this cell, this step and this use k, as good as random.
+float chance(ivec3 c, int k) {
+    uint h = uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u ^ uint(2 * uSeed + k) * 2654435761u;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+// (p154) x stored as one of the two half-precision numbers either side of it, by chance as near as it is to each (r in
+// [0, 1)). The fields are stored at half precision: a cell 20 K warmer than the air holds its heat to 1/64 K, and a rising
+// cell's step of loss, some thousandths of a kelvin, rounded to the nearest every step, was lost every step. By chance it
+// is kept on the average, for an error the size of the rounding's own.
+float roundHalf(float x, float r) {
+    float ax = abs(x);
+    if (ax < 6.2e-5) return x;          // (under the smallest normal half: its spacing is as fine as that, kept as it is)
+    float s = exp2(floor(log2(ax)) - 10.0);
+    float lo = floor(x / s) * s;
+    return x - lo > r * s ? lo + s : lo;
+}
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uM))) return;
+    vec3 uvw = (vec3(c) + 0.5) / vec3(uM);
+    if (texture(uSolid, uvw).r > 0.5) {
+        // Solid: nothing lives here. But the advection of smoke and heat knows nothing of solid cells, and a cell lying on
+        // one, with air rising off it, reads a little of this cell every step. Emptied, this cell drained a fire lying
+        // on it of its heat and its fuel in half a second (a pool fire on a pad's deck inside a window: 600 K cooler,
+        // and not to be seen). So it keeps a copy of the open cell over it, or failing that beside it: what is read
+        // out of the ground is then the reader's own smoke.
+        vec4 gA = vec4(0.0), gB = vec4(0.0);
+        if (uSolidFill > 0.5) {
+            bool found = false;
+            for (int k = 0; k < 5; k++) {
+                ivec3 n = c + (k == 0 ? ivec3(0, 1, 0) : k == 1 ? ivec3(1, 0, 0) : k == 2 ? ivec3(-1, 0, 0) : k == 3 ? ivec3(0, 0, 1) : ivec3(0, 0, -1));
+                if (found || any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uM))) continue;
+                if (texture(uSolid, (vec3(n) + 0.5) / vec3(uM)).r > 0.5) continue;
+                gA = imageLoad(ioA, n); gB = imageLoad(ioB, n);
+                found = true;
+            }
+        }
+        imageStore(ioA, c, gA); imageStore(ioB, c, gB); imageStore(oS, c, vec4(0)); return;
+    }
+    vec3 P = uvw * vec3(uN) * uH;
+    vec4 A = imageLoad(ioA, c), B = imageLoad(ioB, c);
+    if (uHoldOn > 0.5) {
+        ivec3 hb = c / 4;
+        B *= holdBack(texelFetch(uHDB, hb, 0), texelFetch(uHPB, hb, 0));
+        vec4 fA = holdBack(texelFetch(uHDA, hb, 0), texelFetch(uHPA, hb, 0));
+        A.y *= fA.y; A.z *= fA.z;
+        // (p159b: the heat and the vapour, signed, each cell by the size of its own excess; nothing to take back without
+        // Tune.HoldSigned, as the carrying then writes no change for them)
+        vec2 rs = 1.0 - fA.xw;
+        if (rs.x != 0.0) {
+            float hv = A.x / max(uTAmb + A.x, 0.25 * uTAmb);      // the heat per volume, 1 - Ta/T
+            hv -= abs(hv) * rs.x;
+            A.x = uTAmb * hv / max(1.0 - hv, 0.05);
+        }
+        A.w -= abs(A.w) * rs.y;
+    }
+    A = max(A, vec4(-uTAmb * 0.5, 0.0, 0.0, -uQvAmb)); B = max(B, vec4(0.0));
+    // (p154) The air's state at this cell's height, over the window's own (envT, K), its pressure and the water it holds.
+    // (p169e: reckoned before the sources, which a blast at sea's wet towards its saturation.)
+    float envT = 0.0, envP = uPres, envQ = uQvAmb, envDz = 0.0;
+    if (uZRef > 0.0) {
+        envDz = (float(c.y) + 0.5) * uH * float(uN.y) / float(uM.y) - uZRef;
+        envT = -uLapse * envDz; envP = uPres * exp(-envDz * uInvHs);
+        float q0 = qsatP(uTAmb, uPres);
+        envQ = q0 > 1e-6 ? uQvAmb * exp(-envDz * uQvDecay) * qsatP(uTAmb + envT, envP) / q0 : 0.0;
+    }
+    float S = 0.0;
+    float grown = 1.0;          // the room this cell's gas has grown to in this step, by the made sources so far
+    for (int i = 0; i < uNumEm; i++) {
+        vec3 v; float w = emWeight(i, P, v);
+        // (A burning pool lies on the ground it has. As a level disc at the highest ground near the wreck's middle
+        // it hung a cell over the ground under most of itself, wherever that ground was uneven: a fire on a
+        // grating, air coming in under it, +859 K at its hottest where +1344 K on a level floor,
+        // ksp/build/run_s127. Here a cell is in the pool by how far its middle stands over the first solid cell,
+        // or the window's floor, under it; the disc's own height only keeps it off walls and out of pits.)
+        if (uPoolLie > 0.5 && uEmDir[i].w < 0.0 && uEmPar[i].x < -1.1e6 && uEmPar[i].x > -1.5e6) {
+            float th = -uEmDir[i].w, hs = uH * float(uN.y) / float(uM.y);
+            vec3 rel = P - uEmPos[i].xyz;
+            float z = dot(rel, uEmDir[i].xyz);
+            float rr = length(rel - z * uEmDir[i].xyz) / uEmPos[i].w;
+            w = 0.0;
+            if (rr < 1.0 && abs(z) <= max(4.0 * hs, 8.0)) {
+                float over = 0.5 * hs;
+                bool found = false;
+                for (int s = 1; s <= 4; s++) {
+                    if (found) continue;
+                    ivec3 n = c - ivec3(0, s, 0);
+                    bool ground = n.y < 0;
+                    if (!ground) { if (texture(uSolid, (vec3(n) + 0.5) / vec3(uM)).r > 0.5) ground = true; }
+                    if (ground) found = true; else over += hs;
+                }
+                if (found && over <= th) w = (1.0 - smoothstep(0.75, 1.0, rr)) * (1.0 - smoothstep(0.6, 1.0, over / th));
+            }
+        }
+        if (w <= 0.0) continue;
+        // (A source marked by a speed between -1.5e6 and -1.1e6 supplies by mass: its rate is the share of gas at
+        // 0.6 kg/m3 made its own each second, and where the gas is thinner than that the share is as much greater. A
+        // burning pool's fuel is so many kg a square metre a second whatever the flame over it; as a plain share of
+        // the gas, 1,800 K and 0.2 kg/m3 over a pool that burns, it was a fifth of that: a flame 5 m high on a pool
+        // 29 m across, where such a pool's is 38 m. ksp/build/run_s84, run_s87.)
+        float rate = uEmPar[i].z, vol = uEmPar[i].w;
+        if (uEmPar[i].x < -1.1e6 && uEmPar[i].x > -1.5e6) {
+            float thin = clamp(0.6 * (uTAmb + max(A.x, 0.0)) / (uRhoAmb * uTAmb), 1.0, 8.0);
+            rate *= thin; vol *= thin;
+        }
+        float k = 1.0 - exp(-rate * uDt * w);
+        // (A source with a rate under 0 MAKES its gas: vol w cubic metres of it a second to the cubic metre, at its
+        // own state, and the cell's gas is mixed with what was made in it by mass: in a step the room grows by
+        // e = S dt of itself, filled with gas th times as dense as the cell's.
+        // A source that sets the gas in itself to its own state, as the rest do, makes exhaust of all the air that
+        // passes through it: a Dynawing's jets gave 1.06 of their boosters' smoke standing and 1.2 climbing, and
+        // more the coarser the step. Tune.JetMade, ksp/build/run_s153 to run_s156.)
+        if (rate < 0.0) {
+            // (e = S dt, and not exp(S dt) - 1 as until 2026-12-03: a source fixed in space makes S dt of its room in
+            // a step. The gas leaves the cone within the step and makes nothing outside it. Compounded, the Dynawing's
+            // boosters, S dt 0.3 to 0.4, were booked a fifth to a third more smoke than they were told to give:
+            // the engine's own books, Tune.Budget, ksp/build/run_s161.)
+            float e = vol * w * uDt;
+            float th = (uTAmb + max(A.x, -0.5 * uTAmb)) / (uTAmb + uEmA[i].x);
+            // (Against the room the cell's gas has grown to by the made sources before this one, not against one
+            // cell's: the cell holds what fits of a body 1 + e1 cells large once a first source has made e1. Mixed
+            // against 1, three sources in one cone, as at each end of a pad's trench, booked 1.3 times the smoke
+            // of the last two in 2 m cells: ksp/build/run_s164, the engine's own books.)
+            k = th * e / (grown + th * e);
+            grown += e;
+            // (and one with a rate under -1e9 makes room only: the window that lies over this one has made the gas,
+            // and this window takes its smoke every frame. FluidSim.VolumeOnly.)
+            if (rate < -1e9) k = 0.0;
+        }
+        float nz = clamp(1.0 + uEmNz[i].y * emNoise(i, P).x, 0.0, 2.0);
+        // (A dust burst, marked by its speed as in forces.comp, adds its dust to what the air there holds and leaves
+        // the rest. Setting the air in its ball to its own, dust and no heat, it cooled whatever of a fireball came
+        // through it to the air's temperature, which shrinks gas to a quarter: with the wind let through it, patch
+        // 50, that was a sink, and air poured down through the fireball, ksp/build/run_s83, tongue_lowest_pad.)
+        // (And one marked by a spread under -0.5 adds its dust, so many g/kg of cold air a second, and leaves all else
+        // alone: a building coming down, Window.Feed. Set to a load, its disc held that load whatever blew through
+        // it and however much room it took: 54 t of dust on a launch pad whose tanks were given 2.7, and a pool
+        // burning under it put out. ksp/build/run_s121, bench_fire_high_pad.)
+        // (And one marked by a spread under -1.5 is a pad's water: gas hotter than the fog it makes is cooled towards
+        // the fog's temperature, and for every kelvin taken from it so much water is boiled into it and so much
+        // carried off as spray; it shrinks as it cools, and the steam takes its room, 1.61 times the air's to the
+        // kilogram. What smoke and soot the gas brought it keeps. Set to one state, as every other source is, the
+        // zone gave the air drawn in along the ground the jet's own warmth and steam, and gas cooled there kept
+        // its room: the air over a Dynawing held on the pad six seconds kept 11 million K kg of its jets' heat in
+        // cells of 3.5 m and 17 in cells of 2 m, where the balance leaves it 11: ksp/build/run_s151,
+        // Tune.QuenchByHeat.)
+        if (uEmPar[i].y < -1.5) {
+            float took = max(A.x - uEmA[i].x, 0.0) * k;
+            if (took > 0.0) {
+                float T1 = uTAmb + A.x;
+                A.x -= took;
+                A.w += uEmA[i].w * took;
+                B.z += uEmB[i].z * took;
+                S += (log((T1 - took) / T1) + 1.61e-3 * uEmA[i].w * took) / uDt;
+                // (What the gas carries to the kilogram is thinned by the room the steam takes: the steam is given
+                // that room, and with the rest left as it was the gas held so much more smoke, soot and dust as it
+                // had grown. ksp/build/run_s161.)
+                float thin = 1.0 / (1.0 + 1.61e-3 * uEmA[i].w * took);
+                // (p172i: the vapour over the air's own at the cell's height, envQ, which is uQvAmb where the window's air
+                // is of one state)
+                A.yz *= thin; A.w = (envQ + A.w) * thin - envQ; B *= thin;
+            }
+            continue;
+        }
+        // (and its soot likewise, p136: a jet of earth out of a crater, which comes up through the explosive's smoke;
+        // the buildings' discs give none)
+        // (p169e: and all it carries so, its drops too, and its warmth in K a second: a blast at sea's water and gas, which
+        // come up through the dome with the air its jets drive (Window.LaySpout). The earth's jets and the buildings' discs
+        // carry dust and soot alone and no warmth, and are laid as before.)
+        if (uEmPar[i].y < -0.5) {
+            float add = nz * w * uDt * clamp((uTAmb + max(A.x, 0.0)) / uTAmb, 1.0, 8.0);
+            B += uEmB[i] * add;
+            A.x += uEmA[i].x * add;
+            // (p169e: and one whose vapour is over 0 wets the air in it towards its saturation, by that share a second: a
+            // blast at sea's spray too coarse to hang, drawn by the particles and not laid in the air, dries into the air
+            // it goes through and cools it, till the air can take no more, at its wet bulb. Along that line dq of water
+            // dried cools the air 2.488 dq K and lowers its saturation by Magnus's slope; the tangent's dq falls a little
+            // short of the curve's, so it never wets the air past it. Without it the column's air, as dry as the air round
+            // it, dried the mist laid in it in seconds: session 284's tc1 held 22 kg of its 125 at 4 s and 2 at 16, its
+            // top a puff drifting off by itself and nothing under it down to the sea.)
+            if (uEmA[i].w > 0.0) {
+                float Tc = uTAmb + envT + A.x, qv = max(envQ + A.w, 0.0), qs = qsatP(Tc, envP);
+                if (qs > qv && qs < 999.0) {
+                    float slope = qs * 17.625 * 243.04 / ((Tc - 30.11) * (Tc - 30.11));
+                    float dq = (qs - qv) / (1.0 + 2.488 * slope) * (1.0 - exp(-uEmA[i].w * w * uDt));
+                    A.w += dq; A.x -= 2.488 * dq;
+                }
+            }
+        }
+        else if (uEmPar[i].x < -1.5e6) B.w = mix(B.w, max(B.w, uEmB[i].w * nz), k);
+        else {
+            A = mix(A, uEmA[i] * vec4(nz, 1.0, 1.0, nz), k);
+            B = mix(B, uEmB[i] * nz, k);
+        }
+        S += vol * w;
+    }
+    // The mixing by the eddies a wind cell cannot hold (mix.comp). Before T0, the temperature the swelling below is
+    // reckoned from: what was swapped is volume for volume, the kilograms have changed places already, every cell
+    // still fills its own room and nothing swells or shrinks by it. (Reckoned as gas that cools where it is, the
+    // cooled cell would draw its air in a second time.)
+    // (The losses and gains are of what a cubic metre holds, so that is what they are applied to: the density, as a
+    // share of cold air's, and everything else times it; and back.)
+    if (uMixOn > 0.5) {
+        vec3 q = ((vec3(c) + 0.5) * vec3(uN) / vec3(uM) + vec3(uPrevShift)) / vec3(uN);
+        float wv = uTAmb / max(uTAmb + A.x, 0.25 * uTAmb);
+        vec4 a = vec4(wv, wv * A.yzw), b = wv * B;
+        a = a * (vec4(1.0) - texture(uLossA, q)) + texture(uGainA, q);
+        b = b * (vec4(1.0) - texture(uLossB, q)) + texture(uGainB, q);
+        wv = clamp(a.x, 0.05, 2.0);
+        A = vec4(uTAmb / wv - uTAmb, a.yzw / wv); B = b / wv;
+        A = max(A, vec4(-uTAmb * 0.5, 0.0, 0.0, -uQvAmb)); B = max(B, vec4(0.0));
+    }
+    // (p154) What this cell's air, rising at w this step, has lost of its excess over the air round it (envT, envP and envQ,
+    // the air's state at its height, reckoned before the sources): before T0, so that it is not taken as a warming or a
+    // cooling of the cell's own (it is the air round it that differs). (p172i: its water wherever the state goes with
+    // height, as the air round it dries with height; its heat only where the stability is set, uStrat.)
+    if (uZRef > 0.0) {
+        float Ta = uTAmb + envT;
+        // (how fast that water falls off with height, as a share a metre: its saturation's, by the lapse (Magnus's slope) and
+        // by the pressure, and its fall over the ground)
+        float dlnq = -uLapse * 17.625 * 243.04 / ((Ta - 30.11) * (Ta - 30.11)) + uInvHs - uQvDecay;
+        vec3 pv = (vec3(c) + 0.5) * vec3(uN) / vec3(uM);
+        float wz = texture(uVel, (pv + OFF[1]) / vec3(uN)).y;
+        A.x -= uStrat * wz * uDt;
+        A.w = max(A.w - envQ * dlnq * wz * uDt, -envQ);
+    }
+    float T0 = uTAmb + A.x, T = T0;
+    // Diffusion flame: fuel burns only with the fresh air actually mixed into this cell.
+    float air = max(1.0 - A.y - A.z, 0.0) * uOxy;
+    float wOwn, wLab;
+    if (uTAmb + ownGas(c, A, wOwn, wLab) * A.x > uIgnT && A.y > 0.0) {
+        float burn = min(A.y, air / uStoich) * (1.0 - exp(-uBurnRate * uDt));
+        A.y -= burn;
+        A.z += burn * (1.0 + uStoich);
+        T += burn * uHeat;
+        B.x += burn * uSootYield;
+        A.w += burn * uWaterYield;
+    }
+    // Soot burns out where it is hot and there is oxygen left: on the air side of a flame while the flame is hot,
+    // which is why a fireball shows its fire at first and wraps itself in black only as it cools.
+    A.x = T - uTAmb;
+    air = max(1.0 - A.y - A.z, 0.0);
+    float oxy = air * uOxy;                    // (the air's share for cooling is the air's, whatever it is made of)
+    float own = ownGas(c, A, wOwn, wLab), Tp = uTAmb + own * A.x;      // the temperature of the cell's own gas
+    if (Tp > 1300.0) B.x *= exp(-uSootOx * (1.0 + (uSootOxOwn - 1.0) * wOwn) * uDt * oxy * smoothstep(1300.0, 1800.0, Tp));
+    // Radiative cooling, dT/dt = -k T^4, integrated exactly.
+    // Only gas that can see cold surroundings loses heat: the mixing skin of a fireball (fresh air present) cools in
+    // tenths of a second while the fuel-rich interior, wrapped in its own soot, stays hot.
+    float k4 = uCool * 1e-12 * clamp(air / 0.3, uCoolMin, 1.0) * (1.0 - wLab);
+    // (p137b) A blast's fireball is stirred through by its own turbulence: the heat of its body reaches its face far
+    // faster than the grid can carry it there, and it glows as a black sphere does, sigma T^4 from all its face, which
+    // takes the heat of all its body: dT/dt = -3 sigma T^4 / (rho cp R) for all its fire gas, rho at the gas's own
+    // heat. The thick sphere's times are the observed durations of fireballs (research/02, 3.5): half a second at
+    // 2,200 K for 5 m. Left to the grid, a 90 kg bomb's burnt gas was +2,114 K a second after its burst (session 211).
+    if (uBallR > 0.0) k4 += wLab * 3.0 * 5.67e-8 * Tp / (uRhoAmb * uTAmb * 1100.0 * uBallR);
+    // Flame gas instead loses heat as a surface does: a fireball is opaque to its own glow, so only what faces open
+    // air radiates away, at sigma T^4 per square metre of open face, and what lies behind keeps its heat.
+    // (How deep each velocity cell lies inside the fire is kept by coarsen.comp. The power leaves the cell's own
+    // gas: dT/dt = -K T^4.)
+    // Smoke whose fire is out is left its heat: it is far cooler, and deep in a cloud that is opaque to its own
+    // glow, so what it still radiates is a per cent or so of its heat a second, less than this grid's own errors.
+    if (wOwn > 0.0 && uRad > 0.0) {
+        int R = uM.x / uN.x;
+        float hf = uH / float(R);
+        ivec3 cc = c / R + uPrevShift;                 // this cell's velocity cell, in the volume coarsen.comp wrote last step
+        // the open face this cell's velocity cell shows to the sky, in faces: per axis the better of the two ways out
+        vec3 o = vec3(0.0);
+        for (int k = 0; k < 6; k++) {
+            ivec3 n = cc + ivec3(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0, k == 4 ? 1 : k == 5 ? -1 : 0);
+            float t = 1.0;
+            if (uGround == 1 && n.y - uPrevShift.y < 0) t = 0.0;                        // the ground gives back what it gets
+            else if (all(greaterThanEqual(n, ivec3(0))) && all(lessThan(n, uN))) { vec4 d = texelFetch(uDyn, n, 0); t = exp(-(d.z + d.w * uH)); }
+            // (and so does solid ground inside the window: a pad's deck, a hillside. Its cells hold no smoke, and read as
+            // open air they let a fire lying on them radiate downwards as if into the sky.)
+            if (t > 0.0) { if (texture(uSolid, (vec3(n - uPrevShift) + 0.5) / vec3(uN)).r > 0.5) t = 0.0; }
+            if (k < 2) o.x = max(o.x, t); else if (k < 4) o.y = max(o.y, t); else o.z = max(o.z, t);
+        }
+        bool inside = all(greaterThanEqual(cc, ivec3(0))) && all(lessThan(cc, uN));
+        float kc = inside ? texelFetch(uDyn, cc, 0).w : 0.0;            // the velocity cell's own absorption
+        float kf = kirOf(A, B, wOwn);
+        // the velocity cell radiates as a surface, sigma T^4 on its open face; each of its smoke cells gives its share
+        float rho = uRhoAmb * uTAmb / T;
+        k4 += wOwn * uRad * 5.67e-8 * length(o) * (1.0 - exp(-kc * uH)) * (kf / max(kc, 1e-6)) * own / (rho * 1100.0 * hf * float(R));
+    }
+    if (Tp > uTAmb + 1e-3) {
+        // it is the cell's own gas that cools, from its own temperature; the cell loses the same share of its excess
+        float Tc = max(Tp * pow(1.0 + 3.0 * k4 * Tp * Tp * Tp * uDt, -1.0 / 3.0), uTAmb);
+        // (p156, uCoolNet) The gas takes in the glow of what is round it as it gives off its own (it absorbs as it emits):
+        // what it loses is k (T^4 - Ta^4), not k T^4, which took 0.4 to 0.5 K a second from smoke a few kelvin over the air
+        // whatever its warmth, and so the warmth a pad's cloud or a fire's smoke rises on within a minute. Taken off the
+        // fall in full: what the air would lose by the same law in the same step, at the same k; the gas never falls
+        // below the air, as the fall of each is the larger the hotter it is.
+        if (uCoolNet > 0.5) Tc = max(Tc + uTAmb * (1.0 - pow(1.0 + 3.0 * k4 * uTAmb * uTAmb * uTAmb * uDt, -1.0 / 3.0)), uTAmb);
+        T = uTAmb + (T - uTAmb) * (Tc - uTAmb) / (Tp - uTAmb);
+    }
+    // Moist thermodynamics: vapour above saturation condenses into droplets and warms the gas by the latent heat
+    // (2.49 K per g/kg); droplets in unsaturated gas evaporate and cool it. This is what makes a steam cloud
+    // billow upward like a cumulus as it mixes with air, and what gives it a sharp evaporating edge.
+    if (uMoist > 0.5) {
+        const float GAM = 2.488;
+        // ((p154) the vapour and the temperature, and the saturation, at this cell's own height: the window's own where it
+        // is one state, as before)
+        float qv = max(envQ + A.w, 0.0), qc = B.z;
+        // d > 0 condenses. f(d) = qv - d - qsat(T + GAM d) decreases monotonically, so bisection is unconditionally
+        // stable (a Newton step overshoots wildly near the boiling point, where saturation is almost a wall).
+        float lo = -qc, hi = qv, d = lo;
+        if (qv - lo - qsatP(T + envT + GAM * lo, envP) > 0.0) {
+            for (int it = 0; it < 14; it++) {
+                float mid = 0.5 * (lo + hi);
+                if (qv - mid - qsatP(T + envT + GAM * mid, envP) > 0.0) lo = mid; else hi = mid;
+            }
+            d = 0.5 * (lo + hi);
+        }
+        qv -= d; qc += d; T += GAM * d;
+        A.w = qv - envQ; B.z = qc;
+    }
+    // (p173, Tune.SeaParts) The mist a blast at sea's flying drops shed as the air breaks them up, and what their splashes throw
+    // up where they come down (sprayparts.comp): laid in the air where they are, as the air's own water, which the air carries
+    // and dries or keeps by its own state (above, next step).
+    if (uSprayMist.x > 0.5) B.z += max(texelFetch(uSprayD, c * textureSize(uSprayD, 0) / uM, 0).y, 0.0) * uDt * uSprayMist.y;
+    B.z *= exp(-uEvap * uDt);
+    // Dust falls out, the coarse first. What a collapse or a blow on the ground throws up is of every size at once, and
+    // one number carries it: of such a mix what is left in the air after a time t goes as 1 / (1 + t / t0), the heavier
+    // the load the shorter t0 (grains of a millimetre fall four metres a second, of a hundredth of one a few
+    // millimetres). So the load over what hangs, x, loses x * x / uDustFall a second: x / (1 + x dt / uDustFall), exactly.
+    // (uDustFall in g/kg times seconds: at 4000, a load of 400 g/kg is halved in ten seconds, one of 40 in a hundred.
+    // 0 = dust never falls, as until 2026-11-30, when a building's cloud had to be laid at the weight of what hangs,
+    // 1 g/kg, and stood as a heap where a real one, a quarter heavier than air, runs out along the ground.)
+    if (uDustFall > 0.0 && B.w > uDustHang) {
+        float x = B.w - uDustHang;
+        B.w = uDustHang + x / (1.0 + x * uDt / uDustFall);
+    }
+    // (p169e) The spray a blast at sea throws up falls back the same way, by its own figures: drops of every size at once,
+    // the coarse falling as rain in seconds and the finest hanging as mist. Set only in the windows over such a blast
+    // (Window.SetSources); 0 everywhere else, where the drops are a pad's steam or a cloud's own and stay as before.
+    if (uDropFall > 0.0 && B.z > uDropHang) {
+        float x = B.z - uDropHang, was = B.z;
+        B.z = uDropHang + x / (1.0 + x * uDt / uDropFall);
+        // (since session 298) and of the soot in the cell, the falling drops take uSprayGrey.y of the share of them that falls:
+        // the explosive's soot comes up with its spray and comes down with it (below), where with the air it hung on after the
+        // water was gone as a grey ghost of the column
+        if (uSprayGrey.y > 0.0) B.x *= 1.0 - uSprayGrey.y * (was - B.z) / was;
+    }
+    // (p169e, eighth round) A blast at sea's coarse spray where its drops are (sprayIn), set every step: in it the air keeps
+    // besides only as much as uSprayLoad.w g/kg, the finest, which it carries off as mist; and in the base surge's layer on
+    // the sea, as deep as uSprayFloor.y, all it holds, and the spray that comes down into it as much again of its own, which
+    // its air carries out along the sea and lets fall as rain (above).
+    if (uSprayAt.w > 0.0) {
+        float t = uSprayAt.w, J, col, L;
+        vec3 x = P - uSprayAt.xyz + 0.5 * uSprayUp.w * t * t * uSprayUp.xyz;
+        float inside = sprayIn(x, t, J, col, L);
+        if (inside > 0.0) {
+            // (its rim no sharper than a cell and a half: session 295; and since session 298 its column's jets thinning over the
+            // last uSprayGrey.z of their reach, wisps at their tips, where they ended in smooth points. Since session 300 only
+            // its top's, from uSprayGrey.w off its middle's way (the cosine; 0 = all): over the whole column's face that fifth
+            // of the reach was a soft, see-through skin, the column drawn as if out of focus (session 298); and its rim no
+            // deeper than uSprayBillow.w of the reach (0.08 until then, 16 m of a 200 m column, as deep as its billows))
+            // (worked out in spray.glsl's sprayRaw since p172g, which forces.comp's carry weighs by too)
+            float shape, raw = sprayRaw(x, t, inside, J, col, L, shape);
+            float C = min(raw, uSprayLoad.z) * shape;
+            float over = dot(P, uSprayUp.xyz) - uSprayFloor.x;
+            float aloft = smoothstep(uSprayFloor.y, uSprayFloor.y + uSprayFloor.z, over);
+            B.z = mix(max(B.z, C), min(B.z, uSprayLoad.w) + C, aloft);
+            // (since session 298) The explosive's gas comes up through the sea with the column's water, and its soot runs
+            // through the whole of it: in the Navy's film of USS Jackson's shock trial the column is a dense mass, charcoal grey
+            // in its core and on its shaded side, light grey only where the sun is on it. Drops of water alone scatter all the
+            // light they take (an albedo of 0.9999): a body of them lights itself through, and was drawn white and evenly lit
+            // (session 297). Up the column (col), over the base surge's layer (the surge is white), uSprayGrey.x of its load.
+            if (uSprayGrey.x > 0.0) B.x = max(B.x, uSprayGrey.x * C * col * aloft);
+        }
+        // (since session 295, uSpall.w 1) The shock's white disc: the shock reaches the sea's surface over the charge at once,
+        // wider than the column will be, and the water it lifts there is thrown off as spray a little way and comes down as
+        // foam: in the Navy's film of USS Jackson's shock trial a flat white disc wider than the ship is long half a second
+        // after, the column rising out of its middle. Set in the layer of cells lying on the sea, uSpall.y deep, as far out as
+        // uSpall.x, in patches; what the air carries out of it falls as rain (above). (Drawn as a sheet over the sea, Air.Foam,
+        // it was never seen, sessions 289 to 294.)
+        if (uSpall.w > 0.5) {
+            float over = dot(P, uSprayUp.xyz) - uSprayFloor.x;
+            vec3 d = P - uSprayAt.xyz;
+            float across = length(d - dot(d, uSprayUp.xyz) * uSprayUp.xyz);
+            if (over < uSpall.y && over > -0.5 * uSpall.y && across < uSpall.x) {
+                vec3 q = P / max(0.12 * uSpall.x, 1.0) + vec3(uSpraySeed, 0.0, 0.53 * uSpraySeed);
+                float patch = vnoise(q).x + 0.5 * vnoise(2.3 * q + vec3(5.1, 1.7, 9.2)).y;
+                float C = uSpall.z * (1.0 - smoothstep(0.7 * uSpall.x, uSpall.x, across)) * mix(0.45, 1.0, clamp(patch, 0.0, 1.0));
+                B.z = max(B.z, C);
+            }
+        }
+    }
+    A.x = T - uTAmb;
+    // (p154: where the air's state goes with height, the small losses of a rising cell kept, roundHalf)
+    if (uZRef > 0.0) { A.x = roundHalf(A.x, chance(c, 0)); A.w = roundHalf(A.w, chance(c, 1)); }
+    imageStore(ioA, c, toHalf(A, c, 6));
+    imageStore(ioB, c, toHalf(B, c, 7));
+    imageStore(oS, c, vec4(S + log(T / T0) / uDt, log(T / T0) / uDt, 0.0, 0.0));
+}

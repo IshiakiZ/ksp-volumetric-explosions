@@ -126,7 +126,9 @@ namespace VolumetricExplosions
         }
         /// <summary>(Development build: true keeps the patches' picture at half size whatever they cover, as until 0.12.0, for setting the two against each other.)</summary>
         public static bool WholeNever;
-        /// <summary>How keenly the patches' picture is enlarged from half size (see layers.glsl): nought, a plain blend of four pixels, as until 2026-11-16.</summary>
+        /// <summary>How keenly the patches' picture is enlarged from half size (see layers.glsl): nought, a plain blend of four pixels, as until 2026-11-16.
+        /// (Since 2026-11-22 against a blur about each pixel, and each patch's depth reckoned from the plain blend: sharpened against the
+        /// middle of each four, and its depth from what it hid after, it drew contour lines and a hatching in a big crash's smoke.)</summary>
         internal const float Keen = 0.4f;
 #if DEV
         /// <summary>(Development build: "always" has the frame rate count as holding whatever it is, so that a film made slowly shows the smoke whole.)</summary>
@@ -280,7 +282,7 @@ namespace VolumetricExplosions
         static readonly int slotNote = Shader.PropertyToID("_VolSlot"), layersNote = Shader.PropertyToID("_VolLayers"), slotsNote = Shader.PropertyToID("_VolSlots"), sheetNote = Shader.PropertyToID("_VolSheet");
         static readonly int holeNote = Shader.PropertyToID("_VolHole"), holeWayNote = Shader.PropertyToID("_VolHoleWay");
         static readonly int holeANote = Shader.PropertyToID("_VolHoleA"), holeBNote = Shader.PropertyToID("_VolHoleB"), holeCNote = Shader.PropertyToID("_VolHoleC"),
-            holeSlotsNote = Shader.PropertyToID("_VolHoleSlots");
+            holeSlotsNote = Shader.PropertyToID("_VolHoleSlots"), enlargeNote = Shader.PropertyToID("_VolEnlarge");
         // (Since 2026-10-25: the burning patches whose flames are walked whole this frame, by their place in inRange, and each one's
         // rectangle of the screen; at most so many, so much of the screen in all: see ForCamera)
         readonly List<int> flaming = new List<int>();
@@ -480,11 +482,24 @@ namespace VolumetricExplosions
                 return;
             }
             NeedSheet();
-            if (!sheetRenderer.enabled) sheetRenderer.enabled = true;
+            if (!sheetRenderer.enabled)
+            {
+                sheetRenderer.enabled = true;
+                // (the sheet is made once in a game: as Settings.TestMotion now has it)
+                sheetRenderer.motionVectorGenerationMode = Recipe.OwnMotion;
+            }
             // (The sheet takes its turn among the other see-through things of the scene by how far it is from the camera, as
             // the boxes of the patches did: from where the nearest patch is.)
-            Site nearest = ships.Count > 0 && (world.Count == 0 || (ships[ships.Count - 1].BoxCentre - eye).sqrMagnitude < (world[world.Count - 1].BoxCentre - eye).sqrMagnitude) ? ships[ships.Count - 1] : world[world.Count - 1];
-            sheet.transform.position = nearest.BoxCentre;
+            // (A ship's patch by the point of its box nearest the camera, since 2026-11-22. Its engines' flames begin inside it, and
+            // so does the game's own smoke from those engines where Rocket Smoke does not draw theirs: a see-through thing of the
+            // game's, that takes its turn by the middle of all it has made. By the middle of the box, as every patch until then, the
+            // sheet took its turn before that smoke or after it by which of the two middles was the nearer, and the two lie together:
+            // the game's smoke was laid over the flame by turns, the flame's far part a white haze for a few frames at a time and then
+            // a flame again, the owner's "the fire disappears and reappears" of Engine Flames' new loop of the stand. There 16 to 49
+            // frames in 450, in ten films; none so.)
+            bool shipNearest = ships.Count > 0 && (world.Count == 0 || (ships[ships.Count - 1].BoxCentre - eye).sqrMagnitude < (world[world.Count - 1].BoxCentre - eye).sqrMagnitude);
+            Site nearest = shipNearest ? ships[ships.Count - 1] : world[world.Count - 1];
+            sheet.transform.position = shipNearest ? nearest.BoxNearest(eye) : nearest.BoxCentre;
             Room(world.Count, Time.unscaledDeltaTime);
             if (ships.Count == 0) LetFullGo(Time.unscaledDeltaTime); else fullUnused = 0f;
             LetCarriedGo();
@@ -660,6 +675,8 @@ namespace VolumetricExplosions
             material.SetVector(layersNote, new Vector4(slots, shipsIn + flaming.Count > 0 ? (shipsHalfNow ? 2f : 1f) : 0f, perRow, half ? 1f : 0f));
             // (w: how keenly a half-sized slot is enlarged, see layers.glsl; under three quarters, which is the picture of the smoke in front's)
             material.SetVector(slotsNote, new Vector4(slotWide, slotTall, test, half ? Mathf.Clamp(Settings.TryF >= 0f ? Settings.TryF : Keen, 0f, 0.7f) : 0f));
+            // (testing: the slots enlarged as until 2026-11-22, see layers.glsl)
+            material.SetVector(enlargeNote, new Vector4(Settings.TestEnlarge, 0f, 0f, 0f));
             material.SetVector(hisNote, new Vector4(HisClouds ? 1f : 0f, HisFlip ? 1f : 0f, 0f, 0f));
             // (the air between the camera and far smoke: the sky's light as the nearest patch here has it, a little more than a
             // white thing in shade shows of it, and a share hidden a metre that is all but e-fold in HazeReach at sea level)
@@ -1064,7 +1081,7 @@ namespace VolumetricExplosions
             sheetRenderer = sheet.AddComponent<MeshRenderer>();
             sheetRenderer.sharedMaterial = material;
             sheetRenderer.shadowCastingMode = ShadowCastingMode.Off;
-            sheetRenderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;      // (see Site.TuneShadow)
+            sheetRenderer.motionVectorGenerationMode = Recipe.OwnMotion;      // (see Site.TuneShadow and Recipe.OwnMotion)
             sheetRenderer.receiveShadows = false;
             if (Assets.Carry != null) carryMaterial = new Material(Assets.Carry);
             NotFor();

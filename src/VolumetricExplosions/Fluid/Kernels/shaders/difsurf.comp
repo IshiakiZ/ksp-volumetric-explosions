@@ -1,0 +1,161 @@
+// Surface-layer reconstruction for the renderer. In dense smoke a lighting cell is many mean free paths thick, so
+// the fluence the camera sees (within the first transport mean free path of the surface) is far from the
+// cell-centre value. The diffusion solve already knows the answer through its boundary flux J:
+//     phi_surface = phi_cell - J * (h / 2D),     phi(t) = phi_surface + 3 J t   (t = transport depth along the normal)
+// MODE 0 writes, for every smoke cell: PS = (phi_surface rgb, h/2D), PJ = (J rgb, 1), PN = (outward normal, 1).
+// MODE 1 dilates those into the neighbouring clear-air cells so trilinear sampling near the surface stays clean.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "scene.glsl"
+uniform ivec3 uDN;
+uniform float uDH, uEps, uDmax, uOpen;
+layout(rgba32f, binding = 0) uniform writeonly image3D oPS;
+layout(rgba32f, binding = 1) uniform writeonly image3D oPJ;
+layout(rgba16f, binding = 2) uniform writeonly image3D oPN;
+#if MODE == 0
+uniform sampler3D uPhi, uK, uLv, uGA, uQ, uQs, uPL, uKeep;
+#define HAVE_GB 1
+uniform float uFit;
+uniform vec3 uPlColor;
+uniform float uTrStar;
+uniform vec3 uFsky[8];
+// A coarser window around this one (a game nests them): beyond this window's faces the smoke goes on in it, and so
+// does its light. A face cell whose neighbour would lie outside reads that neighbour from the outer window's lighting
+// grid; without it every window's faces were open sky to the cells inside, and a trail entering a window from above
+// showed a seam of light at the face.
+uniform int uOutL;                 // 1 = there is one
+uniform sampler3D uOutK, uOutPhi;  // its coefficients (a = sigma_tr) and its fluence, on its own lighting grid
+uniform vec3 uOutOffL;             // this window's low corner, in the outer window's lighting cells
+uniform float uOutScaleL;          // this window's lighting cell over the outer window's
+uniform ivec3 uOutDN;              // the outer lighting grid's size
+// the outer window's sigma_tr (a) and fluence (rgb) at this window's lighting cell n (which lies outside this window)
+vec4 outerAt(ivec3 n) {
+    if (uOutL != 1) return vec4(0.0);
+    vec3 u = (uOutOffL + (vec3(n) + 0.5) * uOutScaleL) / vec3(uOutDN);
+    if (any(lessThan(u, vec3(0.0))) || any(greaterThan(u, vec3(1.0)))) return vec4(0.0);
+    return vec4(texture(uOutPhi, u).rgb, texture(uOutK, u).a);
+}
+const ivec3 DIR[6] = ivec3[6](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
+const float GF[6] = float[6](0.5, 0.5, 0.0, 1.0, 0.5, 0.5);
+// Ground radiosity seen through face k. A side face looks down at the ground out in front of it (about as far
+// away as the face is high), which is usually in full sun, not at the shadowed ground directly under the smoke.
+vec3 groundB(ivec3 c, int k) {
+    vec2 u = (vec2(c.xz) + 0.5 + vec2(DIR[k].xz) * (float(c.y) + 1.0)) / vec2(uDN.xz);
+    float tg = (uGroundY < -0.5 || any(lessThan(u, vec2(0.0))) || any(greaterThan(u, vec2(1.0)))) ? 0.0
+             : texture(uLv, vec3(u.x, 0.5 / float(textureSize(uLv, 0).y), u.y)).b;
+    return uGroundAlb * (uSunE * max(uSunDir.y, 0.0) * exp(-tg) + uFsky[2]);
+}
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec4 K = texelFetch(uK, c, 0);
+    vec3 phi = texelFetch(uPhi, c, 0).rgb;
+    if (K.a * uDH < uEps) { imageStore(oPS, c, vec4(phi, 0.0)); imageStore(oPJ, c, vec4(0.0)); imageStore(oPN, c, vec4(0.0)); return; }
+    float tauG = texture(uLv, vec3((float(c.x) + 0.5) / float(uDN.x), 0.5 / float(textureSize(uLv, 0).y), (float(c.z) + 0.5) / float(uDN.z))).b;
+    vec3 Bg = uGroundAlb * (uSunE * max(uSunDir.y, 0.0) * exp(-tauG) + uFsky[2]);
+    float ka[6]; vec3 F = vec3(0.0); float nOpen = 0.0;
+    vec3 plv = texelFetch(uPL, c, 0).xyz;
+    for (int k = 0; k < 6; k++) {
+        ivec3 n = c + DIR[k];
+        bool ground = n.y < 0 && uGroundY > -0.5;
+        bool outside = any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uDN));
+        ka[k] = K.a;                                             // (by "if": see difjacobi.comp)
+        if (!ground) { if (outside) ka[k] = outerAt(n).a; else ka[k] = texelFetch(uK, n, 0).a; }
+        if (!ground && ka[k] * uDH < uEps) { F += uFsky[k] + GF[k] * groundB(c, k) + uPlColor * max(dot(vec3(DIR[k]), plv), 0.0); nOpen += 1.0; }
+    }
+    vec3 g = vec3(ka[0] - ka[1], ka[2] - ka[3], ka[4] - ka[5]);
+    float gl = length(g);
+    vec3 nrm = gl > 1e-6 * K.a ? -g / gl : vec3(0.0);
+    float ri = uDH / (2.0 * min(1.0 / (3.0 * K.a), uDmax));
+    vec3 J = vec3(0.0), phis = phi;
+    float cap = ri;
+    if (nOpen > 0.0) {
+        vec4 ga = texelFetch(uGA, c, 0);
+        float Rb = 2.0;
+        vec3 Fm = ga.a * F / nOpen + ga.rgb;
+        // same 1-D absorbing line as the solver's boundary: surface fluence without the direct sunlight ...
+        vec3 X = sqrt(3.0 * K.rgb * K.a) * uDH;
+        vec3 hx = max(0.5 * X, vec3(1e-4));
+        vec3 Z = ri * sinh(min(hx, vec3(30.0))) / hx;
+        vec3 Ys = sqrt(K.rgb / (3.0 * K.a)) * tanh(0.25 * X) * uFit;
+        vec3 ps = (phi / Z + 4.0 * Fm / Rb) / (1.0 / Z + 1.0 / Rb + Ys);
+        vec3 Jc = (ps - 4.0 * Fm) / Rb;                                      // net flux through the surface (may be inward)
+        // ... plus the sunlight that turns back within the surface layer, less what is absorbed on the way out
+        vec3 Jd = texelFetch(uQ, c, 0).a * texelFetch(uQs, c, 0).rgb * texelFetch(uKeep, c, 0).rgb;
+        J = max(Jc + Jd, vec3(0.0));
+        phis = ps + Jd * Rb;
+        Jc = max(Jc, vec3(0.0));
+        float a = 3.0 * clamp(dot(nrm, uSunDir), 0.1, 1.0) * uTrStar;
+        float lj = dot(J, vec3(0.2126, 0.7152, 0.0722));
+        cap = lj > 1e-9 ? (dot(Jc, vec3(0.2126, 0.7152, 0.0722)) * ri + dot(Jd, vec3(0.2126, 0.7152, 0.0722)) * min(a, ri)) / lj : ri;
+    }
+    imageStore(oPS, c, vec4(max(phis, vec3(0.0)), cap));
+    imageStore(oPJ, c, vec4(J, 1.0 + ri));                 // alpha > 0.5 marks smoke; alpha - 1 = half-cell resistance
+    imageStore(oPN, c, vec4(nrm, nOpen > 0.0 ? 1.0 : 0.0));   // (edge-lit cells count as surface cells too)  // alpha marks cells that touch clear air
+}
+#elif MODE == 3
+uniform sampler3D uPS, uPJ, uPN;
+// Surface exitance (outgoing partial current phi/4 + J/2) of every surface cell, with coverage in alpha, for mip-mapping.
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    if (texelFetch(uPN, c, 0).a < 0.5) { imageStore(oPS, c, vec4(0.0)); return; }
+    imageStore(oPS, c, vec4(0.25 * texelFetch(uPS, c, 0).rgb + 0.5 * texelFetch(uPJ, c, 0).rgb, 1.0));
+}
+#elif MODE == 2
+uniform sampler3D uPS, uPJ, uPN;
+// Smooth the surface values along the surface: which cells count as "surface" changes in steps along a slanted
+// face, and without this each step shows as a terrace.
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec4 ps0 = texelFetch(uPS, c, 0), pj0 = texelFetch(uPJ, c, 0), pn0 = texelFetch(uPN, c, 0);
+    if (pn0.a < 0.5) { imageStore(oPS, c, ps0); imageStore(oPJ, c, pj0); imageStore(oPN, c, pn0); return; }
+    vec3 s = 2.0 * ps0.rgb, j = 2.0 * pj0.rgb, n = 2.0 * pn0.xyz; float w = 2.0, cap = 2.0 * ps0.a;
+    for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+        if (dx == 0 && dy == 0 && dz == 0) continue;
+        ivec3 q = c + ivec3(dx, dy, dz);
+        if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, uDN))) continue;
+        vec4 nq = texelFetch(uPN, q, 0);
+        if (nq.a < 0.5) continue;
+        float wt = 1.0 / float(dx * dx + dy * dy + dz * dz);
+        vec4 sq = texelFetch(uPS, q, 0);
+        s += wt * sq.rgb; cap += wt * sq.a; j += wt * texelFetch(uPJ, q, 0).rgb; n += wt * nq.xyz; w += wt;
+    }
+    imageStore(oPS, c, vec4(s / w, cap / w));
+    imageStore(oPJ, c, vec4(j / w, pj0.a));
+    imageStore(oPN, c, vec4(n / w, pn0.a));
+}
+#else
+uniform sampler3D uPS, uPJ, uPN;
+vec3 enc(vec3 x) { return log(1.0 + max(x, vec3(0.0))); }
+// Clear-air cells take the mean of the surface cells around them. Smoke cells just INSIDE a dense surface cell
+// take that surface cell's values too (weighted by how opaque the surface cell is): the camera never sees their
+// own deep fluence through a dense surface, and trilinear sampling must not drag the surface values towards it.
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec4 ps0 = texelFetch(uPS, c, 0), pj0 = texelFetch(uPJ, c, 0), pn0 = texelFetch(uPN, c, 0);
+    bool smoke = pj0.a > 0.5, boundary = pn0.a > 0.5;
+    if (boundary) { imageStore(oPS, c, vec4(enc(ps0.rgb), ps0.a)); imageStore(oPJ, c, vec4(enc(pj0.rgb), 1.0)); imageStore(oPN, c, pn0); return; }
+    vec4 s = vec4(0.0); vec3 j = vec3(0.0), n = vec3(0.0); float w = 0.0, thick = 0.0;
+    for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+        ivec3 q = c + ivec3(dx, dy, dz);
+        if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, uDN))) continue;
+        vec4 nq = texelFetch(uPN, q, 0);
+        if (nq.a < 0.5) continue;
+        vec4 jq = texelFetch(uPJ, q, 0);
+        float wt = 1.0 / float(dx * dx + dy * dy + dz * dz);
+        s += wt * texelFetch(uPS, q, 0); j += wt * jq.rgb; n += wt * nq.xyz; w += wt;
+        thick += wt * (1.0 - exp(-(jq.a - 1.0) / 1.5));
+    }
+    if (w > 0.0) {
+        float beta = smoke ? thick / w : 1.0;
+        vec4 pm = mix(ps0, s / w, beta);
+        imageStore(oPS, c, vec4(enc(pm.rgb), pm.a));
+        imageStore(oPJ, c, vec4(enc(mix(pj0.rgb, j / w, beta)), smoke ? 1.0 : 0.0));
+        imageStore(oPN, c, vec4(mix(pn0.xyz, n / w, beta), 0.0));
+    } else {
+        imageStore(oPS, c, vec4(enc(ps0.rgb), ps0.a)); imageStore(oPJ, c, vec4(enc(pj0.rgb), smoke ? 1.0 : 0.0)); imageStore(oPN, c, vec4(pn0.xyz, 0.0));
+    }
+}
+#endif

@@ -26,6 +26,7 @@ namespace VolumetricExplosions
         public float impact;                    // metres a second, for a crash or a collision
         public bool taken;
         public List<Shell> shells;              // what it looked like, for the pieces it may leave
+        public List<Shell> looks;               // (p115) what it looked like where another mod had hidden it: its burning fragments' shapes alone
         public Vector3 at, going;               // where it was and how it was moving, in the frame of the Site its explosion went to
     }
 
@@ -117,6 +118,10 @@ namespace VolumetricExplosions
                 d.crewed = p.protoModuleCrew != null && p.protoModuleCrew.Count > 0;
                 d.splashed = p.vessel != null && p.vessel.Splashed;
                 if (Settings.Debris) d.shells = Shell.Of(p);
+                // (p115, Tune.ShellsHidden: where none were kept, as where Fragmentation hid the part it broke into pieces of its
+                // own before the game destroyed it, those it was drawn with until then, for the shapes of its burning fragments
+                // alone: no wreckage of this mod's is made of them)
+                if (d.shells == null && SmokeLab.Tune.ShellsHidden > 0.5f) d.looks = Shell.Of(p, true);
                 if (why.TryGetValue(p.flightID, out Why reason) && Time.frameCount - reason.frame <= 3)
                 {
                     d.cause = reason.cause;

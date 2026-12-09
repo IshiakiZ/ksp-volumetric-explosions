@@ -1,0 +1,49 @@
+// Burning fragments thrown out by an explosion ("brands"): what each gives off along the stretch it flew in this
+// step, laid into the fine scalar grid mass for mass. The host flies the fragments as points (they are far smaller
+// than a cell); the smoke they leave is the solver's like any other from then on: carried by the wind, lit, drawn.
+// A fragment still burning where it lands stays put and its heat piles up in the same few cells: a spot fire with
+// its own thin column, with nothing added for it.
+// A = (T excess K, Y fuel, Y products, water vapour), B = (soot, white, liquid water, dust) in g per kg of gas.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#define MAX_BR 16
+uniform ivec3 uDN;          // the scalar volume's size
+uniform float uHf;          // its cell, m
+uniform float uRhoA, uTA;   // the air around: kg/m3, K
+uniform int uNumBr;
+uniform float uBrCap;       // (p104) the most it makes a cell over the air, K: 1,500 (a flame's) until 2026-12-05
+uniform float uBrCold;      // (p169) the most a source that takes heat from the air (a spill boiling off) makes a cell under it, K
+uniform vec4 uBrA[MAX_BR];  // xyz: where the fragment was at the start of the step (window metres); w: the radius of what it leaves, m
+uniform vec4 uBrB[MAX_BR];  // xyz: where it is now; w: heat given off in the step, J (less than none: taken from the air)
+uniform vec4 uBrC[MAX_BR];  // given off in the step, g: x soot, y white smoke, z dust, w (p169) fine drops of liquid
+uniform sampler3D uSrc0, uSrc1;
+layout(rgba16f, binding = 0) uniform writeonly image3D o0;
+layout(rgba16f, binding = 1) uniform writeonly image3D o1;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec4 A = texelFetch(uSrc0, c, 0), B = texelFetch(uSrc1, c, 0);
+    vec3 P = (vec3(c) + 0.5) * uHf;
+    float rho = uRhoA * uTA / (uTA + max(A.x, -0.5 * uTA));        // kg of gas in a cubic metre here
+    float heat = 0.0;
+    vec4 given = vec4(0.0);
+    for (int i = 0; i < uNumBr; i++) {
+        vec3 a = uBrA[i].xyz, ab = uBrB[i].xyz - a;
+        float r = uBrA[i].w, len = length(ab);
+        float s = len > 1e-4 ? clamp(dot(P - a, ab) / (len * len), 0.0, 1.0) : 0.0;
+        vec3 d = P - (a + s * ab);
+        float d2 = dot(d, d) / (r * r);
+        // a soft capsule round the stretch whose integral over space is one: exp(-d2/r2) is pi r2 across, and along
+        // it the stretch's own length and sqrt(pi) r for its two round ends
+        float w = d2 < 9.0 ? exp(-d2) / (3.14159265 * r * r * (len + 1.7724539 * r)) : 0.0;
+        heat += w * uBrB[i].w;
+        given += w * uBrC[i];
+    }
+    // (never hotter than a flame: a fragment lying still feeds the same cells until their air has risen away; and, p169,
+    // never colder than uBrCold under the air, where a spill boiling off or a burst tank's gas takes the heat)
+    float dT = heat / (rho * 1005.0);
+    A.x = dT >= 0.0 ? max(A.x, min(A.x + dT, uBrCap)) : max(A.x + dT, min(A.x, -uBrCold));
+    B.x += given.x / rho; B.y += given.y / rho; B.w += given.z / rho;
+    B.z += given.w / rho;       // (p169: as the cloud's water, which react.comp evaporates where the air is not saturated)
+    imageStore(o0, c, A);
+    imageStore(o1, c, B);
+}

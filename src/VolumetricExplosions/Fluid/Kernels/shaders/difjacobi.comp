@@ -1,0 +1,152 @@
+// One relaxation sweep of the scattered-light diffusion equation (finite volume, per unit face area).
+// Between two smoke cells: conductance 1 / (h/2D_i + h/2D_j).
+// Towards clear air (or the domain edge): Marshak vacuum boundary, conductance 1 / (h/2D_i + 2), driven by 4 F_in,
+// where F_in is the sky / ground irradiance arriving through that face. So sky light and ground bounce enter the
+// smoke as boundary data, and scattered light leaves it at the physically right rate.
+// Staircase correction: a slanted smoke surface exposes |nx|+|ny|+|nz| times its true area as axis-aligned cell
+// faces (1.5x on average), which would let light out that much too easily; each open face is scaled back by it.
+// Ground face: diffuse reflector of albedo rho -> resistance 2 (1 + rho) / (1 - rho), driven by 4 rho E_direct / (1 - rho).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "scene.glsl"
+uniform ivec3 uDN;
+uniform float uDH;                 // lighting cell size, metres
+uniform sampler3D uPhi, uK, uQ, uLv, uGA, uPL;      // uGA: rgb gathered light from facing smoke, a sky visibility
+uniform vec3 uPlColor;              // colour of the analytic plume's light (uPL holds its vector irradiance)
+uniform float uOpen;               // 1 = use the openness (inter-reflection) correction
+uniform vec3 uFsky[8];             // sky irradiance on surfaces facing +x -x +y -y +z -z
+uniform float uEps, uDmax;
+uniform float uStair;              // 1 = apply the staircase correction
+uniform float uFit;                // 1 = exponentially fitted (absorbing) boundary half-cell
+uniform int uParity;               // -1: every cell from the last sweep's values (Jacobi). 0 or 1: only the cells of that colour of a
+                                   // 3-D chessboard; the others pass through (two such passes are one Gauss-Seidel sweep, since a
+                                   // cell's six neighbours are all of the other colour)
+uniform float uOmega;              // over-relaxation: 1 = none; towards 2 the sweep converges in far fewer passes
+uniform float uSorKnee;            // how soon a large change in a sweep is over-relaxed less (Tune.SorKnee; 0 = never)
+// Multigrid (difrestrict.comp, difcoarse.comp, difprolong.comp; Lighting.Solve). The broad part of the fluence
+// takes sweeps by the square of the cloud's width in cells, and is as well known on a grid of twice the cell at an
+// eighth of the work. RESID: instead of a sweep, what is left over in each smoke cell with the fluence as it is
+// (num - den phi, per unit face area), and with it the cell's leak: all of den that is neither absorption nor a
+// link to another smoke cell of this window (open faces, the ground, the outer window's cells). The coarser levels
+// take the leak as it is, summed over their cells: worked out again on their own grids a thin column grew fat and
+// tight (difcoarse.comp).
+#ifdef RESID
+layout(rgba32f, binding = 1) uniform writeonly image3D oLeak;
+#endif
+layout(rgba32f, binding = 0) uniform writeonly image3D oPhi;
+// A coarser window around this one (a game nests them): beyond this window's faces the smoke goes on in it, and so
+// does its light. A face cell whose neighbour would lie outside reads that neighbour from the outer window's lighting
+// grid; without it every window's faces were open sky to the cells inside, and a trail entering a window from above
+// showed a seam of light at the face.
+uniform int uOutL;                 // 1 = there is one
+uniform sampler3D uOutK, uOutPhi;  // its coefficients (a = sigma_tr) and its fluence, on its own lighting grid
+uniform vec3 uOutOffL;             // this window's low corner, in the outer window's lighting cells
+uniform float uOutScaleL;          // this window's lighting cell over the outer window's
+uniform ivec3 uOutDN;              // the outer lighting grid's size
+// the outer window's sigma_tr (a) and fluence (rgb) at this window's lighting cell n (which lies outside this window)
+vec4 outerAt(ivec3 n) {
+    if (uOutL != 1) return vec4(0.0);
+    vec3 u = (uOutOffL + (vec3(n) + 0.5) * uOutScaleL) / vec3(uOutDN);
+    if (any(lessThan(u, vec3(0.0))) || any(greaterThan(u, vec3(1.0)))) return vec4(0.0);
+    return vec4(texture(uOutPhi, u).rgb, texture(uOutK, u).a);
+}
+const ivec3 DIR[6] = ivec3[6](ivec3(1,0,0), ivec3(-1,0,0), ivec3(0,1,0), ivec3(0,-1,0), ivec3(0,0,1), ivec3(0,0,-1));
+const float GF[6] = float[6](0.5, 0.5, 0.0, 1.0, 0.5, 0.5);     // fraction of each face's hemisphere that sees ground
+// Ground radiosity seen through face k. A side face looks down at the ground out in front of it (about as far
+// away as the face is high), which is usually in full sun, not at the shadowed ground directly under the smoke.
+vec3 groundB(ivec3 c, int k) {
+    vec2 u = (vec2(c.xz) + 0.5 + vec2(DIR[k].xz) * (float(c.y) + 1.0)) / vec2(uDN.xz);
+    float tg = (uGroundY < -0.5 || any(lessThan(u, vec2(0.0))) || any(greaterThan(u, vec2(1.0)))) ? 0.0
+             : texture(uLv, vec3(u.x, 0.5 / float(textureSize(uLv, 0).y), u.y)).b;
+    return uGroundAlb * (uSunE * max(uSunDir.y, 0.0) * exp(-tg) + uFsky[2]);
+}
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    if (uParity >= 0 && ((c.x + c.y + c.z) & 1) != uParity) { imageStore(oPhi, c, texelFetch(uPhi, c, 0)); return; }
+    vec4 K = texelFetch(uK, c, 0);
+    float tauG = texture(uLv, vec3((float(c.x) + 0.5) / float(uDN.x), 0.5 / float(textureSize(uLv, 0).y), (float(c.z) + 0.5) / float(uDN.z))).b;
+    vec3 Edir = uSunE * max(uSunDir.y, 0.0) * exp(-tauG);
+    vec3 Bg = uGroundAlb * (Edir + uFsky[2]);                    // radiosity of the ground under this column
+    if (K.a * uDH < uEps) {                                      // clear air: holds the environment's fluence
+#ifdef RESID
+        imageStore(oPhi, c, vec4(0.0));
+        imageStore(oLeak, c, vec4(0.0));
+#else
+        vec3 env = (4.0 / 6.0) * (uFsky[0] + uFsky[1] + uFsky[2] + uFsky[4] + uFsky[5] + 3.0 * Bg);
+        imageStore(oPhi, c, vec4(env, 0.0));
+#endif
+        return;
+    }
+    float ka[6];
+    bool isGround[6];
+    vec3 beyond[6];                                              // the fluence of a neighbour that lies in the outer window
+    for (int k = 0; k < 6; k++) {
+        ivec3 n = c + DIR[k];
+        isGround[k] = n.y < 0 && uGroundY > -0.5;
+        bool outside = any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uDN));
+        vec4 far = vec4(0.0);                                    // (by "if": a "?:" looked into the outer window for every neighbour of every cell)
+        if (outside && !isGround[k]) far = outerAt(n);
+        ka[k] = far.a;
+        if (!outside) ka[k] = texelFetch(uK, n, 0).a;
+        beyond[k] = far.rgb;
+    }
+    // surface normal from the density gradient -> exposed-area factor of the voxel staircase
+    vec3 g = vec3(ka[0] - ka[1], ka[2] - (isGround[3] ? K.a : ka[3]), ka[4] - ka[5]);
+    float gl = length(g);
+    float stair = gl > 1e-6 * K.a ? (abs(g.x) + abs(g.y) + abs(g.z)) / gl : 1.5;
+    float corr = mix(1.0, 1.0 / stair, uStair);
+    float ri = uDH / (2.0 * min(1.0 / (3.0 * K.a), uDmax));
+    vec3 plv = texelFetch(uPL, c, 0).xyz;
+    vec4 ga = texelFetch(uGA, c, 0);
+    vec3 num = uDH * texelFetch(uQ, c, 0).rgb;
+    float links = 0.0;                                           // of den: the links to smoke cells of this window
+    vec3 den = uDH * K.rgb;
+    for (int k = 0; k < 6; k++) {
+        if (isGround[k]) {
+            vec3 Rg = 2.0 * (1.0 + uGroundAlb) / (1.0 - uGroundAlb);
+            vec3 C = 1.0 / (ri + Rg);
+            num += C * 4.0 * uGroundAlb * Edir / (1.0 - uGroundAlb);
+            den += C;
+        } else if (ka[k] * uDH < uEps) {
+            // Marshak boundary with a fraction (1 - V) of the outgoing light returning from facing smoke of similar
+            // brightness: net flux = V (phi - 4 F) / (2 (2 - V)), i.e. boundary resistance 2 (2 - V) / V.
+            float Rb = 2.0;
+            vec3 Fin = ga.a * (uFsky[k] + GF[k] * groundB(c, k) + uPlColor * max(dot(vec3(DIR[k]), plv), 0.0)) + ga.rgb;
+            // [environment 4F] --Rb-- [surface, shunt Ys] --Z-- [this cell]; the surface node is eliminated.
+            vec3 X = sqrt(3.0 * K.rgb * K.a) * uDH;                         // cell size in diffusion lengths
+            vec3 hx = max(0.5 * X, vec3(1e-4));
+            vec3 Z = ri * sinh(min(hx, vec3(30.0))) / hx;
+            vec3 Ys = sqrt(K.rgb / (3.0 * K.a)) * tanh(0.25 * X) * uFit;     // D k tanh(X/4)
+            vec3 Sg = 1.0 / Z + 1.0 / Rb + Ys;
+            num += corr * (4.0 * Fin / Rb) / (Z * Sg);
+            den += corr * (1.0 / Z) * (1.0 - 1.0 / (Z * Sg));
+        } else {
+            float C = 1.0 / (ri + uDH / (2.0 * min(1.0 / (3.0 * ka[k]), uDmax)));
+            ivec3 n = c + DIR[k];
+            bool outside = any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uDN));
+            num += C * (outside ? beyond[k] : texelFetch(uPhi, n, 0).rgb);
+            den += C;
+            if (!outside) links += C;
+        }
+    }
+    vec4 was = texelFetch(uPhi, c, 0);
+#ifdef RESID
+    imageStore(oPhi, c, vec4(num - den * was.rgb, 1.0));
+    imageStore(oLeak, c, vec4(max(den - links - uDH * K.rgb, vec3(0.0)), 1.0));
+#else
+    vec3 now = max(num / den, vec3(0.0));
+    // Over-relaxed: past the plain update by omega - 1 of the change, for the broad part of what is still wrong. A
+    // cell whose light changed by much of itself in one sweep (a flame moving off, a shadow falling) was thrown past
+    // nothing and held there, its light gone for a frame, red first: the navy blots (ksp/build/run_s172). So the step
+    // past the plain update shrinks as the change grows against the light itself, one step for all three colours;
+    // for uSorKnee below 2 / (omega - 1) it can never reach nothing (a colour under a thousandth of the brightest
+    // one may, and is held at nothing as before).
+    vec3 dphi = now - was.rgb;
+    float big = max(now.r, max(now.g, now.b));
+    vec3 rel = abs(dphi) / max(now, vec3(1e-3 * big + 1e-30));
+    float rr = uSorKnee > 0.0 ? min(max(rel.r, max(rel.g, rel.b)) / uSorKnee, 1e4) : 0.0;
+    float om = 1.0 + (uOmega - 1.0) / (1.0 + rr * rr);
+    // (a cell that was clear air a moment ago starts from the new value, not from the air's)
+    imageStore(oPhi, c, vec4(was.a > 0.5 ? max(was.rgb + om * dphi, vec3(0.0)) : now, 1.0));
+#endif
+}

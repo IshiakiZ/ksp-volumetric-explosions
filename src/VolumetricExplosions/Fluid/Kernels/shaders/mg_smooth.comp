@@ -1,0 +1,16 @@
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "mg.glsl"
+uniform float uOmega;
+layout(r32f, binding = 0) uniform writeonly image3D oP;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uLN))) return;
+    float bc = texelFetch(uBeta, c, 0).r;
+    float p = 0.0;
+    if (bc > 0.0) {
+        vec2 s = stencil(c, bc);
+        float pc = pAt(c);
+        p = s.y > 0.0 ? mix(pc, (s.x - uLH * uLH * texelFetch(uRhs, c, 0).r) / s.y, uOmega) : 0.0;
+    }
+    imageStore(oP, c, vec4(p));
+}

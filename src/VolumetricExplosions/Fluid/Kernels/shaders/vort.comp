@@ -1,0 +1,55 @@
+// Vorticity confinement (Steinhoff; Fedkiw, Stam and Jensen 2001), an option for the coarse windows (2026-12-03).
+// A grid smears every swirl a few of its cells across. The wall jet a launch spreads over the pad runs at 50 to 58 m/s
+// in the standing window's 3.5 m cells at the low setting and out of that window into its outer window's 7 m cells,
+// where one cell holds the jet and the air coming back over it, 24 to 27 m/s between them: its head, which 5 m cells
+// roll up into a ring, stands there as a block 30 m long and 20 m high, the flat-topped "slab" round the column in
+// every film at low (ksp/build/run_s166; ksp/build/nest_shape.py, nest_cut.py, face_profile.py). The force puts back
+// what the smearing takes: it pushes the air round each swirl towards the swirl's core, f = eps h |w| (N x w), with w
+// the swirl (the curl of the wind) and N the way its size grows. eps has no units: h |w| |w| is an acceleration, and
+// over one turn of a swirl L across it gives eps h / L of the swirl's speed, the order of what the smearing takes.
+// MODE 0: the swirl at each cell's middle (xyz, 1/s) and its size (w).
+// MODE 1: the force (xyz, m/s2), for forces.comp (uConf).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "grid.glsl"
+#if MODE == 0
+layout(rgba16f, binding = 0) uniform writeonly image3D oVort;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uN))) return;
+    vec3 p = vec3(c) + 0.5;
+    vec3 dx = (velAt(p + vec3(1, 0, 0)) - velAt(p - vec3(1, 0, 0))) * 0.5;
+    vec3 dy = (velAt(p + vec3(0, 1, 0)) - velAt(p - vec3(0, 1, 0))) * 0.5;
+    vec3 dz = (velAt(p + vec3(0, 0, 1)) - velAt(p - vec3(0, 0, 1))) * 0.5;     // velocity differences per cell
+    vec3 w = vec3(dy.z - dz.y, dz.x - dx.z, dx.y - dy.x) / uH;
+    imageStore(oVort, c, vec4(w, length(w)));
+}
+#else
+uniform sampler3D uVort, uBeta;
+uniform float uConfine;     // eps
+uniform float uConfCap;     // the most it changes the wind in a step, as a share of the speed across a cell at the swirl's size
+layout(rgba16f, binding = 0) uniform writeonly image3D oConf;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uN))) return;
+    vec4 w = texelFetch(uVort, c, 0);
+    vec3 f = vec3(0.0);
+    if (texelFetch(uBeta, c, 0).r > 0.0 && w.w > 1e-4) {
+        ivec3 top = uN - 1;
+        vec3 g = vec3(0.0);
+        for (int a = 0; a < 3; a++) {
+            ivec3 e = ivec3(0);
+            e[a] = 1;
+            // (one-sided at the window's faces and next to solids, whose wind is nothing)
+            float wh = w.w, wl = w.w, span = 0.0;
+            if (c[a] < top[a] && texelFetch(uBeta, c + e, 0).r > 0.0) { wh = texelFetch(uVort, c + e, 0).w; span += 1.0; }
+            if (c[a] > 0 && texelFetch(uBeta, c - e, 0).r > 0.0) { wl = texelFetch(uVort, c - e, 0).w; span += 1.0; }
+            g[a] = span > 0.0 ? (wh - wl) / span : 0.0;
+        }
+        float gl = length(g);
+        if (gl > 1e-6) f = uConfine * uH * w.w * cross(g / gl, w.xyz);
+        float fl = length(f), cap = uConfCap * uH * w.w / max(uDt, 1e-5);
+        if (fl > cap) f *= cap / fl;
+    }
+    imageStore(oConf, c, vec4(f, 0.0));
+}
+#endif

@@ -1,0 +1,23 @@
+// MODE 0: write the residual of this level.
+// MODE 1: run on the COARSE grid, writing the mean residual of the 8 fine children of each coarse cell.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "mg.glsl"
+layout(r32f, binding = 0) uniform writeonly image3D oR;
+float residual(ivec3 c) {
+    float bc = texelFetch(uBeta, c, 0).r;
+    if (bc <= 0.0) return 0.0;
+    vec2 s = stencil(c, bc);
+    return texelFetch(uRhs, c, 0).r - (s.x - s.y * pAt(c)) / (uLH * uLH);
+}
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+#if MODE == 0
+    if (any(greaterThanEqual(c, uLN))) return;
+    imageStore(oR, c, vec4(residual(c)));
+#else
+    if (any(greaterThanEqual(c * 2, uLN))) return;
+    float r = 0.0;
+    for (int k = 0; k < 8; k++) r += residual(c * 2 + ivec3(k & 1, (k >> 1) & 1, k >> 2));
+    imageStore(oR, c, vec4(r * 0.125));
+#endif
+}

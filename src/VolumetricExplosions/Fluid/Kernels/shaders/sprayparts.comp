@@ -1,0 +1,341 @@
+// (p173, 2026-12-07, Tune.SeaParts) A blast at sea's water as parcels of drops that fly. Until now its spray was a shape set
+// in the air every step (spray.glsl): every drop held back by the air alike, so that once past their top the whole lobe
+// came down as one body, a rigid slow fall, and every blast was the same shape grown or shrunk. Here nothing is set after
+// the throw. Each parcel is thrown by the blast, pulled down by gravity, held back by the air it flies through and drags that
+// air along (the air takes the same pull back: forces.comp), is broken up by the air going past it and stripped of mist
+// (react.comp lays the mist in the air, which carries it, dries it or keeps it), and is lost to the sea where it comes down,
+// splashing up a little more mist. The column's rise, its fall, the rain out of it, the mist and the base surge are what
+// the drops and the air do between them, by the charge, its depth, gravity, the air's density and the wind.
+// One texel a parcel (SprayParts.cs): uP xyz where it is (the frame's metres), w its drops' diameter, m (0: not thrown yet;
+// under 0: gone); uV xyz its velocity, m/s, w its water, kg; uS x the mist it has shed since the air last took it, kg, y the
+// mist its splash threw up, kg, z its drops' time to come to the air's speed, s, w 1 once it is in its air's sums (laid
+// there, from the frame after it is thrown).
+// The throw (Window.SetParts works out the figures from the charge and its depth):
+//  the shock's spall: the sea over the charge is thrown up at twice the shock's particle speed across the surface and at
+//    once along it (Cole's peak pressure 52.4 MPa (W^1/3 / R)^1.13 over rho c), a layer as thick as the shock is long
+//    (its decay time, 92.5 us W^1/3 (W^1/3 / R)^-0.22, times the speed of sound), as far out as it lifts the sea faster
+//    than uPartSpall.w; uPartSpall.z of its speed and uPartMass.x of its water go on as spray (the rest of the layer is
+//    held back by the air's pressure on it as the cavity under it closes, and falls back as sea);
+//  the bubble's vent: where the charge lies less deep than its gas bubble grows (3.38 (W / head)^1/3 m), the bubble breaks
+//    through, and each point of the sea's surface over it is thrown when the bubble's wall reaches it (at R from the charge,
+//    a time 0.5 period (R / Rmax)^2.5 after the blast) at the speed that wall then has (Rayleigh's: (2/3 p / rho ((Rmax /
+//    R)^3 - 1))^1/2, uPartBubble), its way up doubled and its way out not (the free surface's image is a sink over the
+//    charge, which cancels the way along the sea and doubles the way up; uPartBubble.w of the way out kept): the middle
+//    first and fastest, straight up, the rest after it, slower and leaning out as the bubble grows, none faster than
+//    uPartVent.x; in jets: the sheet breaks into fingers as any heavy fluid pushed by a lighter one does (Rayleigh and
+//    Taylor's), a lattice of fingers over the ways at uPartJets.x to the radian, each of its own speed, where the parcels
+//    gather. (p173c: session 317 threw it along the line from the charge, most of it sideways and low.)
+// Its drops: thrown as sheets and lumps (uPartDrop: p173e, the vent's as thick as a share of the water over the bubble,
+// SprayParts.cs, so that a bigger blast's water stands higher, as the cube root of the charge as the Navy's plumes do),
+// broken down in the air going past them to what that air lets hold
+// together (a Weber number of uPartBreak.x: d = We sigma / (rho_air v^2)) in their own time (Pilch and Erdman's, about
+// uPartBreak.y d / v times the root of the water's density over the air's), a share of what breaks off stripped as mist
+// (uPartBreak.z); drops finer than uPartBreak.w no longer fall but go with the air: they are mist. Held back by Schiller
+// and Naumann's drag, worked out implicitly (any time step); against the wind of the finest window over it as that wind
+// will be once the drops in its cell have pulled on it this step (forces.comp: the same sums, made so that what the drops
+// lose the air gains; the parcel and its air come to one speed where the water is heavier than the air, as up the middle
+// of a column). In the step it is thrown it flies free: its air's sums do not have it until the next frame's.
+// (p173e, uPartShield.x) A dense spray shields its own drops: the air going through a cloud of drops gives its speed up to
+// the drops it meets first, over a column of water to the area of Sigma0 = 4/3 rho_w d / C_d, so that a drop inside feels
+// the air its cloud drags along (its drops' mean way, as their pull weighs them: where that air's own mass counts for
+// nothing, what it settles at) and only the share s of the window's air, s = e^(-Sigma ahead / Sigma0) of the water in
+// the cells ahead along the way the cloud goes through the window's air, times the mean of its own cell's, (1 - e^-q) / q
+// of q = its water to the area / Sigma0. A cloud thick to the air so takes on the whole the air's own push on it (rho v^2
+// to the area: a body's drag) and a thin one each drop's own. The window's air takes the share s of each drop's pull and
+// push (S.z: its drops' time over s), what the drops give each other through the air they carry staying between them.
+// (p173e, uPartShield.z) Each of the vent's parcels thrown when the bubble's wall reaches it (birthOf: the soonest it
+// may be; one looked at sooner waits with its time in S.z and S.w -1).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uP, uV, uS;
+uniform sampler3D uW0, uW1, uW2;        // the winds of up to three windows over it, the finest first (staggered, as grid.glsl reads them)
+uniform sampler3D uK0, uK1, uK2;        // each one's drops (spraysmooth.comp's first volume: z the drops' pull on the air, kg/s)
+uniform sampler3D uM0, uM1, uM2;        // and their push (its second: xyz the sum of their mass times velocity over their time, N)
+uniform vec4 uW0At, uW1At, uW2At;       // each one's low corner (the frame's metres), w its air cell, m (0 = no such window)
+uniform vec4 uW0N, uW1N, uW2N;          // each one's air cells across, w the air's mass in one, kg
+uniform vec4 uPartDim;                  // x parcels a row, y rows, z 1: the first step since the air took the mist (it starts again), w the seed
+uniform vec4 uPartT;                    // x the time since the blast at the end of this step, s, y this step, s, z the sea's height along up (frame m), w gravity, m/s2
+uniform vec4 uPartUp;                   // xyz up (in the frame), w the air's density, kg/m3
+uniform vec4 uPartFrom;                 // xyz the sea's surface over the charge (frame m), w the charge's depth as the throw takes it, m
+uniform vec4 uPartSpall;                // x the charge's W^1/3 (kg TNT), y how far out the spall reaches along the sea, m, z the share of its speed its spray keeps, w the least speed up it counts
+uniform vec4 uPartVent;                 // x the vent's fastest throw, m/s (0 = it does not vent), y how wide over the charge, m, z when it breaks through, s, w how long it throws, s
+uniform vec4 uPartPlume;                // x the power of the cosine off up (from the charge) its speed goes by besides, y how far its ways scatter, radians, z how far its throw times scatter (of the vent's time), w how far short between its jets
+uniform vec4 uPartBubble;               // x the bubble's most radius, m, y 2/3 of the pressure at the charge over the sea's density, m2/s2, z the vent's speed's tuning, w how much of the wall's way out the surface keeps
+uniform vec4 uPartShield;               // x 1: a dense spray shields its own drops, y over how many cells ahead, z 1: the vent's parcels thrown when the bubble's wall reaches them
+uniform vec4 uPartJets;                 // x jets to the radian, y the least speed of a jet (of the most), z how wide each (lattice cells), w the share of the parcels that are the vent's
+uniform vec4 uPartDrop;                 // x the spall's spray's diameter, m, y the vent's sheets', m, z their spread (log), w the most a falling drop holds together at, m
+uniform vec4 uPartBreak;                // x the Weber number over which drops break up, y their time to (in d / v (rho_w / rho_a)^1/2), z the share of what breaks off that is mist, w the diameter under which drops are mist, m
+uniform vec4 uPartSplash;               // x the share of the water coming down faster than y m/s that splashes up as mist, z the air's viscosity, Pa s, w water's surface tension, N/m
+uniform vec4 uPartMass;                 // x the spall's spray's share of its layer, y kg of water a vent's parcel, z the speed of sound in the sea, m/s, w the sea's density, kg/m3
+uniform vec4 uPartWind;                 // xyz the wind outside the windows (frame), w the air's step, s: the air a parcel feels is its cell's after the drops' pull over it (0: as it is)
+layout(rgba32f, binding = 0) uniform writeonly image2D oP;
+layout(rgba32f, binding = 1) uniform writeonly image2D oV;
+layout(rgba32f, binding = 2) uniform writeonly image2D oS;
+const vec3 OFS[3] = vec3[3](vec3(0.5, 0.0, 0.0), vec3(0.0, 0.5, 0.0), vec3(0.0, 0.0, 0.5));
+const float PI = 3.14159265;
+// (A parcel's own numbers by chance: Jarzynski and Olano's PCG hash of its number and what for.)
+uint pcgHash(uint v) {
+    uint s = v * 747796405u + 2891336453u;
+    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+float rnd(uint id, uint k) {
+    return (float(pcgHash(id * 32u + k + uint(uPartDim.w) * 7919u) >> 8u) + 0.5) / 16777216.0;
+}
+float gauss(uint id, uint k) {
+    return sqrt(-2.0 * log(rnd(id, k))) * cos(2.0 * PI * rnd(id, k + 1u));
+}
+vec3 hash3(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+}
+// How fast the fingers over the way n go, of the fastest: the most of the jets near it (a jittered lattice over the ways,
+// each falling off over uPartJets.z of a cell), and between them uPartPlume.w short.
+float jetOf(vec3 n) {
+    vec3 q = n * uPartJets.x + vec3(1.0, 0.37, 0.61) * (uPartDim.w * 0.0137 + 3.1);
+    vec3 i0 = floor(q), f0 = q - i0;
+    float w2 = max(uPartJets.z * uPartJets.z, 1e-3), best = 0.0;
+    for (int k = 0; k < 27; k++) {
+        vec3 o = vec3(float(k % 3), float((k / 3) % 3), float(k / 9)) - 1.0;
+        vec3 d = o + hash3(i0 + o + 0.5) - f0;
+        float b = max(1.0 - dot(d, d) / w2, 0.0);
+        best = max(best, mix(uPartJets.y, 1.0, hash3(i0 + o + vec3(17.5, 5.5, 3.5)).x) * b * b);
+    }
+    return 1.0 - uPartPlume.w * (1.0 - best);
+}
+// Two ways across up, for the sea's surface.
+void across(vec3 up, out vec3 e1, out vec3 e2) {
+    vec3 a = abs(up.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    e1 = normalize(cross(a, up));
+    e2 = cross(up, e1);
+}
+// When the parcel is thrown, s after the blast (worked out alone first: the throw itself is looked for only once it is due).
+float birthOf(uint id, float nAll) {
+    if (float(id) < floor(nAll * uPartJets.w)) {
+        if (uPartShield.z > 0.5) return max(uPartVent.z + uPartPlume.z * uPartVent.w * (rnd(id, 1u) - 0.5), 0.0);
+        return uPartVent.z + uPartVent.w * rnd(id, 1u);
+    }
+    float h = uPartSpall.y * rnd(id, 2u), dep = max(uPartFrom.w, 0.05);
+    return sqrt(h * h + dep * dep) / uPartMass.z;
+}
+// The parcel's throw: when (tb, s after the blast), from where, how fast, its drops and its water. False: it is never thrown.
+bool throwOf(uint id, float nAll, out float tb, out vec3 x0, out vec3 v0, out float d0, out float m0) {
+    vec3 up = uPartUp.xyz, e1, e2;
+    across(up, e1, e2);
+    float dep = max(uPartFrom.w, 0.05), rhoW = uPartMass.w;
+    float nVent = floor(nAll * uPartJets.w);
+    tb = 0.0; x0 = uPartFrom.xyz; v0 = vec3(0.0); d0 = 0.0; m0 = 0.0;
+    if (float(id) < nVent) {
+        if (!(uPartVent.x > 0.0)) return false;
+        // the vent's: a point of the surface over the bubble, thrown when the bubble's wall reaches it at that wall's speed,
+        // up doubled and out not; the fingers gather the parcels (as many tries as it takes for one to fall in a finger, of
+        // eight). As many parcels at every distance out (each carries its ring's water, twice its share times how far out:
+        // more of them up the column's middle)
+        vec3 n = up, at = vec3(0.0);
+        float J = 1.0, ring = 1.0, Rd = dep, sw = 0.0, cc = 1.0;
+        for (int k = 0; k < 8; k++) {
+            uint kk = uint(k) * 4u;
+            float q = rnd(id, 2u + kk);
+            float r = uPartVent.y * q, ph = 2.0 * PI * rnd(id, 3u + kk);
+            ring = 2.0 * q;
+            vec3 outw = cos(ph) * e1 + sin(ph) * e2;
+            at = r * outw;
+            Rd = sqrt(r * r + dep * dep);
+            cc = dep / Rd;
+            float wall = sqrt(max(uPartBubble.y * (pow(uPartBubble.x / Rd, 3.0) - 1.0), 0.0));
+            vec3 v = wall * (2.0 * cc * up + uPartBubble.w * (r / Rd) * outw);
+            sw = min(length(v) * uPartBubble.z, uPartVent.x);
+            n = sw > 0.0 ? v / length(v) : up;
+            n = normalize(n + uPartPlume.y * vec3(gauss(id, 4u + kk), gauss(id, 5u + kk), gauss(id, 6u + kk)) * 0.577);
+            J = jetOf(n);
+            if (rnd(id, 40u + uint(k)) < J * J) break;
+        }
+        float late = rnd(id, 1u);
+        tb = min(uPartVent.z * pow(Rd / dep, 2.5), uPartVent.z + uPartVent.w);
+        tb = max(tb + uPartPlume.z * uPartVent.w * (late - 0.5), 0.0);
+        float sp = sw * pow(max(cc, 0.02), uPartPlume.x) * J;
+        x0 = uPartFrom.xyz + at + 0.05 * up;
+        v0 = sp * n;
+        d0 = uPartDrop.y * exp(uPartDrop.z * gauss(id, 50u));
+        m0 = uPartMass.y * ring;
+        return sp > 0.5;
+    }
+    // the spall's: a point of the surface out to its reach (as many parcels at every distance: each carries its ring's water)
+    float W3 = max(uPartSpall.x, 1e-3), hMax = uPartSpall.y;
+    if (!(hMax > 0.0)) return false;
+    float h = hMax * rnd(id, 2u), ph = 2.0 * PI * rnd(id, 3u);
+    vec3 out1 = cos(ph) * e1 + sin(ph) * e2;
+    float R = sqrt(h * h + dep * dep), cs = dep / R, sn = h / R;
+    float P = 52.4e6 * pow(W3 / R, 1.13);
+    float uin = min(P, 2.0e8) / (rhoW * uPartMass.z);
+    float vUp = 2.0 * uin * cs;
+    if (vUp < uPartSpall.w) return false;
+    float th = 92.5e-6 * W3 * pow(W3 / R, -0.22);
+    float layer = min(uPartMass.z * th * cs, 0.5 * dep);
+    tb = R / uPartMass.z;
+    x0 = uPartFrom.xyz + h * out1 + 0.05 * up;
+    v0 = uPartSpall.z * uin * (2.0 * cs * up + sn * out1);
+    v0 *= 1.0 + 0.15 * gauss(id, 51u);
+    d0 = uPartDrop.x * exp(uPartDrop.z * gauss(id, 52u));
+    float nSp = max(nAll - nVent, 1.0);
+    m0 = uPartMass.x * rhoW * layer * 2.0 * PI * h * hMax / nSp;
+    return m0 > 0.0;
+}
+// The air at x, as the finest window over it holds it (after the drops' pull over the air's step dt), or the wind outside.
+vec3 airOf(int w, vec3 p, vec3 n, float cellMass, float dt) {
+    vec3 u = vec3(0.0);
+    vec4 k = vec4(0.0), m = vec4(0.0);
+    if (w == 0) {
+        u = vec3(texture(uW0, (p + OFS[0]) / n).x, texture(uW0, (p + OFS[1]) / n).y, texture(uW0, (p + OFS[2]) / n).z);
+        if (dt > 0.0) { k = texture(uK0, p / n); m = texture(uM0, p / n); }
+    } else if (w == 1) {
+        u = vec3(texture(uW1, (p + OFS[0]) / n).x, texture(uW1, (p + OFS[1]) / n).y, texture(uW1, (p + OFS[2]) / n).z);
+        if (dt > 0.0) { k = texture(uK1, p / n); m = texture(uM1, p / n); }
+    } else {
+        u = vec3(texture(uW2, (p + OFS[0]) / n).x, texture(uW2, (p + OFS[1]) / n).y, texture(uW2, (p + OFS[2]) / n).z);
+        if (dt > 0.0) { k = texture(uK2, p / n); m = texture(uM2, p / n); }
+    }
+    float cm = max(cellMass, 1e-6);
+    return (u + dt * m.xyz / cm) / (1.0 + dt * max(k.z, 0.0) / cm);
+}
+bool inWin(vec4 at, vec4 nn, vec3 x, out vec3 p) {
+    p = vec3(0.0);
+    if (!(at.w > 0.0)) return false;
+    p = (x - at.xyz) / at.w;
+    return all(greaterThanEqual(p, vec3(0.0))) && all(lessThanEqual(p, nn.xyz));
+}
+vec3 windAt(vec3 x, float dt) {
+    vec3 p;
+    if (inWin(uW0At, uW0N, x, p)) return airOf(0, p, uW0N.xyz, uW0N.w, dt);
+    if (inWin(uW1At, uW1N, x, p)) return airOf(1, p, uW1N.xyz, uW1N.w, dt);
+    if (inWin(uW2At, uW2N, x, p)) return airOf(2, p, uW2N.xyz, uW2N.w, dt);
+    return uPartWind.xyz;
+}
+// (p173e) The finest window over x (0, 1, 2; -1 none): where in its cells, its cells across and its cell, m.
+int winAt(vec3 x, out vec3 p, out vec3 n, out float h) {
+    n = vec3(1.0); h = 1.0;
+    if (inWin(uW0At, uW0N, x, p)) { n = uW0N.xyz; h = uW0At.w; return 0; }
+    if (inWin(uW1At, uW1N, x, p)) { n = uW1N.xyz; h = uW1At.w; return 1; }
+    if (inWin(uW2At, uW2N, x, p)) { n = uW2N.xyz; h = uW2At.w; return 2; }
+    return -1;
+}
+// Its drops' sums at p (spraysmooth.comp's first volume: x their light, y mist, z pull, kg/s, w water, kg; and their push, N).
+vec4 dropsAt(int w, vec3 p, vec3 n) {
+    if (w == 0) return texture(uK0, p / n);
+    if (w == 1) return texture(uK1, p / n);
+    return texture(uK2, p / n);
+}
+vec3 pushAt(int w, vec3 p, vec3 n) {
+    if (w == 0) return texture(uM0, p / n).xyz;
+    if (w == 1) return texture(uM1, p / n).xyz;
+    return texture(uM2, p / n).xyz;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    uint id = uint(px.y) * uint(uPartDim.x) + uint(px.x);
+    float nAll = uPartDim.x * uPartDim.y;
+    vec4 P = texelFetch(uP, px, 0), V = texelFetch(uV, px, 0), S = texelFetch(uS, px, 0);
+    if (uPartDim.z > 0.5) { S.x = 0.0; S.y = 0.0; S.w = P.w > 0.0 ? 1.0 : min(S.w, 0.0); }
+    float t = uPartT.x, dt = uPartT.y, fly = dt;
+    if (P.w < 0.0) {                                   // gone: kept where it went, its water and drag none
+        imageStore(oP, px, P); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(S.x, S.y, 0.0, 0.0));
+        return;
+    }
+    if (P.w == 0.0) {
+        if (t < birthOf(id, nAll) || (S.w < -0.5 && t < S.z)) {      // not yet (or waiting for its time, p173e)
+            imageStore(oP, px, vec4(0.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, S.w < -0.5 ? S : vec4(0.0));
+            return;
+        }
+        float tb, d0, m0;
+        vec3 x0, v0;
+        bool ok = throwOf(id, nAll, tb, x0, v0, d0, m0);
+        if (!ok) {
+            imageStore(oP, px, vec4(uPartFrom.xyz, -1.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(0.0));
+            return;
+        }
+        if (uPartShield.z > 0.5 && t < tb) {          // (p173e) thrown when the bubble's wall reaches it
+            imageStore(oP, px, vec4(0.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(0.0, 0.0, tb, -1.0));
+            return;
+        }
+        P = vec4(x0, max(d0, 1e-6)); V = vec4(v0, m0); S = vec4(0.0);
+        fly = clamp(t - tb, 0.0, dt);
+    }
+    vec3 up = uPartUp.xyz;
+    float g = uPartT.w, rhoA = max(uPartUp.w, 1e-4), rhoW = uPartMass.w, mu = max(uPartSplash.z, 1e-7), sig = uPartSplash.w;
+    float d = P.w;
+    vec3 u = windAt(P.xyz, uPartWind.w);
+    // (p173e) its cloud's own air: the share sh of the window's, the rest its drops' mean way
+    float sh = 1.0, dta = max(uPartWind.w, 0.0);
+    if (uPartShield.x > 0.5 && S.w > 0.5) {
+        vec3 pc, nc; float hc;
+        int wc = winAt(P.xyz, pc, nc, hc);
+        if (wc >= 0) {
+            vec4 kc = dropsAt(wc, pc, nc);
+            if (kc.z > 1e-6) {
+                vec3 vc = pushAt(wc, pc, nc) / kc.z + g * dta * up;
+                vec3 way = vc - u;
+                float wl = length(way);
+                if (wl > 1e-3) {
+                    way /= wl;
+                    float ahead = 0.0;
+                    for (int i = 1; i <= 16; i++) {
+                        if (float(i) > uPartShield.y) break;
+                        vec3 q = pc + way * float(i);
+                        if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, nc))) break;
+                        ahead += max(dropsAt(wc, q, nc).w, 0.0);
+                    }
+                    float sp0 = length(V.xyz - u), Re0 = rhoA * sp0 * d / mu;
+                    float cd = Re0 < 1000.0 ? 24.0 / max(Re0, 1e-6) * (1.0 + 0.15 * pow(max(Re0, 1e-6), 0.687)) : 0.44;
+                    float sig0 = 4.0 / 3.0 * rhoW * d / max(cd, 0.44);
+                    float q0 = max(kc.w, 0.0) / (hc * hc * sig0);
+                    sh = exp(-ahead / (hc * hc * sig0)) * (q0 > 1e-4 ? (1.0 - exp(-q0)) / q0 : 1.0);
+                    sh = clamp(sh, 1e-4, 1.0);
+                    u = sh * u + (1.0 - sh) * vc;
+                }
+            }
+        }
+    }
+    vec3 rel = V.xyz - u;
+    float sp = length(rel);
+    // Schiller and Naumann's drag, held implicitly: v' = (v + dt (g + u / tau)) / (1 + dt / tau); free in the step it is
+    // thrown (its air's sums do not have it yet: what it lost there the air would not gain)
+    float Re = rhoA * sp * d / mu;
+    float f = Re < 1000.0 ? 1.0 + 0.15 * pow(Re, 0.687) : 0.0183 * Re;
+    float tau = rhoW * d * d / (18.0 * mu * f);
+    bool held = S.w > 0.5;
+    float a = held ? fly / tau : 0.0;
+    vec3 vn = (V.xyz - fly * g * up + a * u) / (1.0 + a);
+    P.xyz += 0.5 * (V.xyz + vn) * fly;
+    V.xyz = vn;
+    // broken up by the air going past: down to what it lets hold together, in their own time; a share of it mist
+    float We = rhoA * sp * sp * d / max(sig, 1e-4);
+    if (held && We > uPartBreak.x && sp > 0.01) {
+        float dSt = uPartBreak.x * sig / (rhoA * sp * sp);
+        float tBr = uPartBreak.y * d / sp * sqrt(rhoW / rhoA);
+        float dn = dSt + (d - dSt) * exp(-fly / max(tBr, 1e-4));
+        float shed = V.w * uPartBreak.z * (d - dn) / d;
+        S.x += shed; V.w -= shed;
+        d = dn;
+    }
+    if (dot(V.xyz, up) < 0.0) d = min(d, uPartDrop.w);      // (falling, a drop holds together no bigger; going up it is a sheet)
+    float gone = 0.0;
+    if (d < uPartBreak.w) {                            // too fine to fall: mist, carried by its air
+        S.x += V.w; V.w = 0.0; gone = 1.0;
+    }
+    float over = dot(P.xyz, up) - uPartT.z;
+    if (gone < 0.5 && over < 0.0) {                    // back in the sea: a share of what comes down fast splashes up as mist
+        float hit = -dot(V.xyz, up);
+        float sh = hit > uPartSplash.y ? uPartSplash.x * min((hit - uPartSplash.y) / max(uPartSplash.y, 0.5), 1.0) : 0.0;
+        S.y += V.w * sh;
+        P.xyz -= over * up;
+        V.w = 0.0; gone = 1.0;
+    }
+    if (gone > 0.5) {
+        imageStore(oP, px, vec4(P.xyz, -1.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(S.x, S.y, 0.0, 0.0));
+        return;
+    }
+    P.w = d;
+    imageStore(oP, px, P);
+    imageStore(oV, px, V);
+    imageStore(oS, px, vec4(S.x, S.y, sh < 1.0 ? (tau + dta) / sh - dta : tau, S.w));
+}

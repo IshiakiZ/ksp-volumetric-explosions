@@ -1,0 +1,50 @@
+// Coefficients and sources for the scattered-light diffusion solve, on the lighting grid (uDR fine cells per cell).
+//   -div(D grad phi) + sigma_a phi = Q0 - div(3 D Q1),   D = 1 / (3 sigma_tr),   sigma_tr = sigma_a + sigma_s (1 - g)
+// Delta-Eddington treatment of the sun: a fraction f of scattering is so close to forward that it is counted as
+// no scattering, so the beam decays with sigma_t* = sigma_t - f sigma_s and feeds the diffuse field at rate sigma_s (1 - f).
+// The source is accumulated per FINE cell with the exact cell integral of the decaying beam (sinh factor), so the
+// energy the beam loses is exactly the energy the diffuse field gains, even when a cell is optically thick.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "scene.glsl"
+uniform ivec3 uDN;
+uniform int uDR;
+uniform sampler3D uLv;
+uniform float uGeff, uFd, uHf;
+layout(rgba16f, binding = 0) uniform writeonly image3D oK;    // rgb = sigma_a, a = sigma_tr
+layout(rgba32f, binding = 1) uniform writeonly image3D oQs;   // rgb = sun first-scatter source
+layout(rgba32f, binding = 2) uniform writeonly image3D oQe;   // rgb = thermal emission source (already times 4 pi)
+uniform float uTauMax;
+uniform float uDH;
+float sinhc(float x) { return x < 1e-3 ? 1.0 : sinh(x) / x; }
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec3 sa = vec3(0.0), ssp = vec3(0.0), em = vec3(0.0), q = vec3(0.0);
+    float chord = uHf / (abs(uSunDir.x) + abs(uSunDir.y) + abs(uSunDir.z));   // mean chord of a cell along the beam
+    for (int k = 0; k < uDR; k++) for (int j = 0; j < uDR; j++) for (int i = 0; i < uDR; i++) {
+        ivec3 f = c * uDR + ivec3(i, j, k);
+        vec4 o = texelFetch(uO, f, 0);
+        vec3 s = scatRGB(o), a = absRGB(o);
+        sa += a; ssp += s * (1.0 - uGeff);
+        em += a * blackbody(hotK(o));
+        float sts = o.r - uFd * max(o.r - o.g, 0.0);
+        // Energy the delta-scaled beam loses crossing this cell = transmittance at its sunward side minus that at its
+        // leeward side (per mean chord). Summed along the beam this telescopes, so the diffuse field receives exactly
+        // what the beam gives up, however steep the density edge or thick the cell.
+        vec3 Pc = (vec3(f) + 0.5) * uHf, hc = uSunDir * (0.5 * chord);
+        float tin = texture(uLv, (Pc + hc) / uBox).b, tout = max(texture(uLv, (Pc - hc) / uBox).b, tin);
+        q += sts > 1e-7 ? s * (1.0 - uFd) / sts * (exp(-tin) - exp(-tout)) / chord : vec3(0.0);
+    }
+    float n = float(uDR * uDR * uDR);
+    sa /= n; ssp /= n; em /= n; q /= n;
+    // A lighting cell cannot resolve transport finer than itself. Dense smoke would make one cell tens of transport
+    // mean free paths thick, where a cell-centred diffusion scheme over-absorbs and misplaces light. So the cell's
+    // transport thickness is capped at uTauMax, with absorption scaled alongside to keep sigma_a / sigma_tr: that
+    // ratio alone fixes how much a deep medium reflects, so surface brightness is preserved; the price is that light
+    // bleeds a couple of cells further into shadowed smoke than it really would.
+    float str = sa.g + ssp.g;
+    float lim = min(1.0, uTauMax / max(str * uDH, 1e-9));
+    imageStore(oK, c, vec4(sa * lim, str * lim));
+    imageStore(oQs, c, vec4(q * uSunE, 0.0));
+    imageStore(oQe, c, vec4(4.0 * PI * em * lim, 0.0));      // emission scales with absorption (Kirchhoff), so it is limited alike
+}

@@ -22,7 +22,7 @@ namespace VolumetricExplosions
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class Addon : MonoBehaviour
     {
-        public const string Version = "0.12.0";
+        public const string Version = "0.14.1";
 
         static GameObject[] ours;            // built once, reused for every flight
         static Transform shelf;              // an inactive parent that keeps the templates from playing
@@ -95,10 +95,13 @@ namespace VolumetricExplosions
             Log("v" + Version + " ready (quality " + Settings.Quality + ", up to " + Settings.MaxParticles + " particles, " + Air.Threads + " threads)");
         }
 
-        // (Since 2026-11-19: each ship's believed speed, for the speed of a part that dies: see Records.Pace.)
+        // (Since 2026-11-19: each ship's believed speed, for the speed of a part that dies: see Records.Pace. Since 2026-11-22: a
+        // building's ruin come since the last step let through by the craft it came into being inside, before the physics meets it:
+        // see Razing.Ruins.)
         void FixedUpdate()
         {
             if (hooked) Records.Watch();
+            Razing.Ruins();
         }
 
         void OnDestroy()
@@ -121,6 +124,10 @@ namespace VolumetricExplosions
     {
         public static bool Enabled = true, Light = true, Debris = true, Shockwave = true, Shake = true, Scorch = true, Push = true, Collide = true, Volume = true, Half = true, Native = true, Log = false;
         public static bool Embers = true;          // (since 0.10.0: glowing bits carried up off a fire, see Site.Ember)
+        /// <summary>(Since 2026-11-24.) Whether blasts' fire and smoke and engines' smoke are made by the simulated air where it can run (see Fluid/Lab.cs): "simulated_air" in the settings file. Off: everything as particles, as before.</summary>
+        public static bool Fluid = true;
+        /// <summary>How finely the simulated air is cut: "lowest" (built-in graphics), "low" (a laptop's graphics card), "medium", "high", or "auto", which measures the graphics card (Fluid/Lab.cs). "simulated_air_quality" in the settings file.</summary>
+        public static string FluidQuality = "auto";
         /// <summary>Whether the smoke tells a game that smooths its picture between frames where it is going (see Layers, and tools/shaderpack/motion.glsl). "follow" in the settings file.</summary>
         public static bool Follow = true;
         /// <summary>(Since 2026-10-25.) Whether the flames of a patch with fire burning in the open in it are walked at the screen's own size, by themselves, as a ship's flame is (see Site.FlameRect, Layers.ForCamera); off, at half size with its smoke and enlarged, as until then. "fireswhole" in the settings file.</summary>
@@ -264,6 +271,9 @@ namespace VolumetricExplosions
                                                        // the camera and the flash; 2 shows it dimmed but tells the log, once a second, how much smoke each flash was dimmed by; 3 leaves the picture's smoothing its
                                                        // memory through a nuclear flash, as until 2026-11-09: see Air.Forget)
         public static float TestSmokeBlend;            // (for setting one against the other: 1 shows the smoke from each grid as it comes, as until 2026-11-16; 2 the smoke gone over from grid to grid but the billows' places from each as it comes: see Site.FireWas)
+        public static float TryLenient = -1f;          // (trying: an engine's smoke goes over to a slower round when the air would have it so much slower than its own, 0.3 as until 2026-11-22 (under 0.5); below nought, as set in Site.EngineLenient)
+        public static float TryEngineRound = 0f, TryRidingRound = 0f;   // (trying: the quickest round an engine's smoke's billows go through, seconds, in the air and in a ship's patch; below nought, as the air has it, as until 2026-11-22; nought, as set in Site.EngineRound and RidingRound)
+        public static float TryStir = -1f;             // (trying: how strongly an engine's smoke is stirred by the eddies, so much of what the rest is, 1 as until 2026-11-22; below nought, as set in Site.EngineStir)
         public static float TryF = -1f;                // (trying: how keenly the smoke's picture is enlarged from half size, 0 to 0.7; below nought, as set in Layers.Keen)
         public static float TryG = -1f, TryH = -1f, TryI = -1f, TryJ = -1f, TryK = -1f, TryN = -1f;     // (trying, the smoke's surface: G how far it is drawn with one (0: not, as until 2026-11-16), H the least smoke there is any of, I how deep the billows cut, J over how much it comes on, K how thick it is inside, N how much smoke round about it takes; below nought, as set in Site.TuneVolume)
         public static float TryV = -1f;                // (trying: how strong the light of a rocket's flame on its pad's cloud is; below nought, as set in Site.FlameLights)
@@ -272,8 +282,15 @@ namespace VolumetricExplosions
         public static float TestLampLine;              // (for setting one against the other: 1 lights the smoke from one point of a rocket's flame over its pad, at its foot, as until 2026-11-20, not from all along it: see Site.Ends, FlameLine, and lampFrom in volume.glsl)
         public static float TestPadShine;              // (for setting one against the other: 1 puts out the light of a rocket's flame on its pad's cloud over a second once its jet leaves the grate, as until 2026-11-20, not as it climbs away: see Pad.Shine)
         public static float TestDeck;                  // (for setting one against the other: 1 makes no steam off the pad's deck round the flame's foot, as until 2026-11-19: see Site.Ends)
+        public static float TestCloud;                 // (for setting one against the other: 1 leaves each puff of a launch's cloud to climb by itself, as until 2026-11-23, not the whole cloud to swell and climb as one warm body; 2 all of that but its billows growing with it; 3 all of it but its water condensing as it climbs, its smoke lasting minutes and what is left on the ground climbing after it, as at 12:33 that day: see Site.PadCloud)
+        public static float TestSheet;   // (for setting one against the other: 1 slows the smoke a pad's trench blows out along the ground by so much of its speed a second, as until 2026-11-23, not as a jet along a wall is slowed: see Site.CloudSheet; 2 lets it climb by its own warmth while it still runs out fast, as at 13:16 that day, not held down until it slows: see Site.SheetLifts)
+        public static float TrySheetLifts = -1f;   // (trying: how far out from a trench's end a Kerbal X's smoke runs along the ground before its own warmth lifts it off, m; nought or below, as set in Site.SheetLifts)
+        public static float TestFeed;    // (for setting one against the other: 1 lets an engine's jet down a pad's grate only while the grate is within 35 m of its nozzle, none past 90 m, and raises nothing off the deck where it misses the grate, as until 2026-11-23: see Pads.Into and Site.DeckSpill)
+        public static float TryCloudSheet = -1f;   // (trying: how hard the air slows a trench's smoke running out along the ground, s/m2; nought or below, as set in Site.CloudSheet)
+        public static float TryCloudHeat = -1f, TryCloudLets = -1f, TryCloudTurn = -1f, TryCloudStart = -1f;     // (trying: how warm a launch's cloud is made, m4/s3 for each square metre of nozzle at full thrust; over how many seconds that goes into its climbing; how hard it turns itself over as it climbs, 0 to 1; how wide it is to begin with, as so much of the way out to the trench's ends and a little beyond; below nought, as set in Site.CloudHeat, CloudLets, CloudTurn and CloudStart)
         public static float TestSpray;                 // (for setting one against the other: 1 draws no streaks of water for a blast at sea, as until 2026-11-19: see Site.Splash)
         public static float TestLand;                  // (for setting one against the other: 1 lets water or earth a blast threw up go in the frame it comes down, as until 2026-11-20, not thin away: see Site.ComeDown)
+        public static float TestWarp;                  // (for setting one against the other: 1 leaves the air to Unity's clock on rails, as until 2026-11-30, not the game's: see Warp)
         public static float TestSeed;                  // (for setting one against the other: above nought, a splash's chance, its own and the game's, starts from this number, so that two films of it lay the same jets; nought, as always, each from its own: see Site.Splash)
         public static float TestVent;                  // (for setting one against the other: 1 lays an explosive's blast under the water with no grey gas coming up through its dome, as until 2026-11-20; 2 its gas but its plumes white, as first made that day; 3 its gas climbing as hot gas and lasting 6 to 16 s, as made at 00:2x that day, where it now goes down with the water and pales: see Site.Splash)
         public static float TryVent = -1f;             // (trying: how grey an explosive's gas is coming up through a blast at sea's dome, 0 to 1; below nought, as set in Site.Splash)
@@ -303,7 +320,14 @@ namespace VolumetricExplosions
         public static float TryE = -1f;                // (trying: the most metres the billows' pattern repeats over for a blast's smoke; below nought, as set in Site.Burst)
         public static float TestMass;                  // (for setting one against the other: 1 lays every blast of a crash as a fireball of its own, as until 2026-11-16: see Site.Burst, "one fire of many blasts")
         public static float TestTakes;                 // (for setting one against the other: 1 gives a blast to any patch of air within 160 m, as until 2026-11-16: see Site.Takes)
-        public static float TestTrail;                 // (for setting one against the other: 1 throws a blast's burning pieces as until 2026-11-16, all much alike, their trails thick and laid a step's worth at one place)
+        public static float TestTrail;                 // (for setting one against the other: 1 throws a blast's burning pieces as until 2026-11-16, all much alike, their trails thick and laid a step's worth at one place; and lays a burning piece of wreckage's trail as until 2026-11-23, 22 puffs a second, a step's worth at one place: beads; 2 the wreckage's beads alone; 3 every trail laid as until 2026-11-23, the wreckage's as 2, the trails other mods say a puff every 1.2 m and more, and all of them thinned by their puffs where the air is full: see Site.Laying)
+        public static float TestShockSmoke;            // (for setting one against the other: 1 bends the picture behind a shock front by the depths of the scene alone, as until 2026-11-23, see shock.glsl: the smoke near the camera came apart along the outlines of what stood behind it as a front passed)
+        public static float TestPadTrail;              // (for setting one against the other: 1 lets a climbing rocket's trail, laid straight into the air, go into the launch's cloud on the ground, as until 2026-11-23: that cloud then hid its own smoke round the foot of the flame, gone in a frame at 25 m/s and back in one once the trail went on: see Site.Feeds)
+        public static float TestHoldCells;             // (for finding things out: 1 keeps a ship's patch's cells from stepping up to the next size, the stretch its grid covers narrowed about its middle to what they hold instead; 2 every patch with an engine's smoke in it: see Site, where the cells are fitted)
+        public static float TestFloors;                // (for finding things out: 1 takes the least size a puff is laid at on the grid from the cells as the cloud would have them, growing smoothly, not from the cells in use, which step; 2 everything in laying a puff that goes by the cells' size so (its level, its narrowing for the grid's blur, how far under the ground it goes); where the grid is made in the game's runtime only (Native off): see Site.Deposit)
+        public static float TestStepFade;              // (for setting one against the other: 1 shows a patch's grid at once where its cells have just stepped to the next size, as until 2026-11-23; see Site.ShowVolume)
+        public static float TestRim;                   // (for setting one against the other: 1 cuts the smoke's outline against the sky or the ground as hard as its edges within it, as until 2026-11-23; see Site.RimSoft)
+        public static float TryRim = -1f;              // (trying: over how much more smoke than its least the smoke's surface comes on at its outline; below nought, as set in Site.RimSoft)
         public static float TryA = -1f, TryB = -1f, TryC = -1f, TryD = -1f;     // (for a trial in hand: what each stands for is said where it is read; below nought, not set)
         public static float TryL = -1f, TryM = -1f, TryY = -1f, TryZ = -1f, TryO = -1f;     // (trying, a blast at sea's streaks of water: L how many, so many times what its size gives; M how high, as so much of its jet's height; Y how thick to the eye, so many times as set; Z how far each is drawn out by its speed; O how wide, so many times as set; below nought, as set in Site.Splash)
         public static float TestFine = -1f;            // (trying: how many pixels a cell of the billows' pattern is read across at the least; below nought, as set in Site.TuneVolume)
@@ -323,6 +347,8 @@ namespace VolumetricExplosions
         public static float TestShipsHalf;             // (for setting one against the other: 1 sends the ships' picture to half size and back as until 2026-11-04: a box with a corner behind the camera taken as the whole screen, here and for which grid comes first, a rectangle off the screen past a corner as covering it, back to whole at once, and each ship's patch walked as its last Step left it, which differs from the picture as drawn only in a frame with no Step, the game paused: see Layers.Covers, Layers.ShipsHalf and Site.WalkShips)
         public static float TestSceneCone;             // (for setting one against the other: 1 lets the scene's spotlights (the floodlights) light smoke every way, not only inside their cones; 2 puts none of the scene's lamps on smoke at all: see Site.TuneScene)
         public static float TestLayers;                // (for seeing what putting the patches' smoke in depth order pixel by pixel is worth, see Layers: 1 lays them over one another in the order the game used to draw them in; 2 has each patch put on the screen by its own box, as before 0.5.0; 3 shows each patch in a colour of its own, in depth order, and 4 the same in the old order; 5 puts one slot to a row of the atlas; 6 shows how far behind the nearest patch's smoke the next lies (red, 0 to 10 m) and how widely each is spread along the ray (green the nearest, blue the next, 0 to 5 m); 7 lays them over one another in depth order, mixed where close, as until 2026-10-10; 8 walks the ships' patches at half size always, and 9 never: see Layers.ShipsHalf)
+        public static float TestEnlarge;               // (for setting one against the other: how a half-sized slot is enlarged onto the screen, layers.glsl's _VolEnlarge: 1 sharpened against the middle of its four and its patch's depth reckoned from what it then hides, as from 2026-11-16 to 2026-11-22; 2 that sharpening with the depth reckoned from the plain blend; 0 as since)
+        public static float TestMotion;                // (for setting one against the other: 1 has what this mod draws among the solid things (a smoke's shadow box, a burn mark's box, the scorch) say it stands still on the screen, as until 2026-11-23, for things made after it is set: see Recipe.OwnMotion)
         public static float TestBlaze;                 // (for setting one against the other, and for measuring what it costs: 1 leaves the fire a blast leaves on the ground as it was until 0.6.2: out within half a minute whatever was spilt, a pool of its own for every blast, however near the last, and nothing burning round about it. 2 is the new fire without the patches of spilt fuel that burn round about the pool; 3 has those patches after sundown too, when as installed they are left out because they cannot light the ground. See Site.AddFire, and Plan)
 
         public static string Folder => KSPUtil.ApplicationRootPath + "GameData/VolumetricExplosions/";
@@ -351,6 +377,10 @@ namespace VolumetricExplosions
                 node.TryGetValue("light", ref Light);
                 node.TryGetValue("debris", ref Debris);
                 node.TryGetValue("embers", ref Embers);
+                node.TryGetValue("simulated_air", ref Fluid);
+                node.TryGetValue("simulated_air_quality", ref FluidQuality);
+                FluidQuality = (FluidQuality ?? "auto").Trim().ToLowerInvariant();
+                if (FluidQuality != "lowest" && FluidQuality != "low" && FluidQuality != "medium" && FluidQuality != "high") FluidQuality = "auto";
                 node.TryGetValue("shockwave", ref Shockwave);
                 node.TryGetValue("scorch", ref Scorch);
                 node.TryGetValue("shake", ref Shake);
@@ -630,6 +660,8 @@ namespace VolumetricExplosions
                 }
                 Detail = LoadDetail();
                 if (Detail == null) { Volume = null; Addon.Log("smoke is drawn as sprites: PluginData/detail.bin is missing"); return; }
+                Blue = LoadBlue();
+                Shader.SetGlobalTexture(BlueNote, Blue);
                 NeedCube();
                 Addon.Log("smoke is drawn as a volume" + (UseBuilt ? " (by the shaders built for " + SystemInfo.graphicsDeviceType + ", from shaders-" + BuiltFor + ".bundle)" : ""));
             }
@@ -916,6 +948,35 @@ namespace VolumetricExplosions
         }
 
         public static int DetailCells = 96;
+
+        /// <summary>How far into each of its steps a pixel's walk through the smoke takes it (volume.glsl, where the steps begin, since
+        /// 2026-11-22): 64 by 64 pixels of blue noise, one byte a pixel, made by tools/dev/scratch-2026-11-22-pc/bluenoise.py. Set for
+        /// every shader, once. Where the file is missing, the pattern of the pixel's place the walk used before, so that the steps
+        /// are still begun apart.</summary>
+        public static Texture2D Blue;
+        static readonly int BlueNote = Shader.PropertyToID("_VolBlue");
+
+        static Texture2D LoadBlue()
+        {
+            const int n = 64;
+            string path = Settings.Folder + "PluginData/bluenoise.bin";
+            byte[] bytes = File.Exists(path) ? File.ReadAllBytes(path) : null;
+            if (bytes == null || bytes.Length != n * n)
+            {
+                bytes = new byte[n * n];
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++)
+                    {
+                        double u = 0.06711056 * (x + 0.5) + 0.00583715 * (y + 0.5), g = 52.9829189 * (u - Math.Floor(u));
+                        bytes[y * n + x] = (byte)Math.Min(255, (int)((g - Math.Floor(g)) * 256.0));
+                    }
+                Addon.Log("PluginData/bluenoise.bin is missing: the smoke's steps are begun by the pattern of before 2026-11-22");
+            }
+            var texture = new Texture2D(n, n, TextureFormat.R8, false, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Point, name = "VolumetricExplosions/blue" };
+            texture.LoadRawTextureData(bytes);
+            texture.Apply(false, true);
+            return texture;
+        }
 
         /// <summary>A sprite material drawn by the mod's own shader instead (its picture and queue kept): kind, softening and
         /// whether the smoke in front is left on it, as sprite.glsl reads them, and the game's tint of mid grey.</summary>

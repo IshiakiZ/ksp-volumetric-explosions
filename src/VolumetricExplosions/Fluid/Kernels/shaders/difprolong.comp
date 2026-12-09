@@ -1,0 +1,18 @@
+// Multigrid for the scattered light, on the way up (difjacobi.comp says what for): the coarser level's answer, what
+// was still wrong with this level's values, read between its cell centres and added in this level's smoke cells.
+// uFloor 1 on the finest level: the result is a fluence again, and never under nothing.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uDN;                 // this level's size
+uniform sampler3D uPhi, uE, uK;    // this level's values, the coarser level's answer, this level's coefficients
+uniform float uDH, uEps, uFloor, uShare;
+layout(rgba32f, binding = 0) uniform writeonly image3D oPhi;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec4 p = texelFetch(uPhi, c, 0);
+    if (texelFetch(uK, c, 0).a * uDH >= uEps) {
+        p.rgb += uShare * texture(uE, (vec3(c) + 0.5) / vec3(uDN)).rgb;
+        if (uFloor > 0.5) p.rgb = max(p.rgb, vec3(0.0));
+    }
+    imageStore(oPhi, c, p);
+}

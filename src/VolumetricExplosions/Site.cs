@@ -61,6 +61,19 @@ namespace VolumetricExplosions
         /// </summary>
         const byte Loose = 1;
         float looseTill = -1f;                  // (the site's clock when the last of its loose bits will be gone)
+        /// <summary>
+        /// (Since 2026-11-23; in a bit's "kind".) A bit of a launch's cloud (see PadCloud): as the cloud climbs into cooler air its
+        /// water condenses, where the air is damp as fast as the air the cloud takes in thins it; it lasts minutes, where the
+        /// trench's smoke lasted three; and it stays warm, climbing for a minute or so, where until then each puff's climbing was
+        /// gone within seconds: what the cloud leaves on the ground goes up after it.
+        /// </summary>
+        const byte Cloud = 2;
+        /// <summary>
+        /// (Since 2026-11-23; in a bit's "kind".) A bit of a launch's cloud that runs out from the trench's ends along the ground as a
+        /// jet does along a wall (see the mover, and Site.CloudSheet): all that a Cloud bit is, and its push taken away as a jet's
+        /// is, "kloss" then that law's own number. Both are of a launch's cloud: "kind" at Cloud or more.
+        /// </summary>
+        const byte Sheet = 3;
 
         const byte Ballistic = 1, DiesOnGround = 2, Exhausted = 4;      // (Exhausted: it came out of an engine: see the ships' wash in the mover)
         const byte Raised = 16;              // (an engine's young smoke that has taken up the ground's dust or spray where its jet struck: see the mover)
@@ -75,7 +88,7 @@ namespace VolumetricExplosions
         const double StillAir = 0.9;         // how much of the time the air is still, as it comes (see Wind)
         const float Downhill = 4f;           // metres a second: how fast heavy smoke lying on the ground would run down a slope that was all but sheer (see the mover)
 
-        struct Thermal { public float x, y, z, a, w, top, turn; public bool led, stem; public float ah, av, eh, ev, lx, lz; }      // (led, stem, and what follows them: a nuclear explosion's, see SiteNuke.cs)
+        struct Thermal { public float x, y, z, a, w, top, turn; public bool led, stem, pad; public float ah, av, eh, ev, lx, lz; }      // (led, stem, and what follows them: a nuclear explosion's, see SiteNuke.cs; pad: a launch's cloud's, see PadCloud)
         struct Lamp { public float x, y, z, vx, vy, vz, r, peak, power, age, life, climb, flash, seed; public byte tint; public bool steady, quiet; public int owner; public float flashFor, reach, pulse, lx, ly, lz; }      // (vx, vy, vz: the fire it is the light of was thrown on at this speed, which the air takes away; lx, ly, lz, since 2026-11-20: a lamp that is a line, a rocket's flame over its pad, its light coming from all along from x, y, z to so much further on, on the smoke alone, see lampFrom in volume.glsl; nought, a point)
         struct Fire { public float x, y, z, r, left, total, rate, due, soot, shade, scale, puff, tall, lick, smoky, ember; public byte tint; public int lamp; public bool patch; }      // (smoky: the share of its bits that turn to smoke; patch: one of the patches of spilt fuel burning round about the pool, see AddFire; ember: the next ember due, see Ember)
         struct Frag { public float x, y, z, vx, vy, vz, age, life, due, size, downAt; public byte tint; public bool white, down, lit; }
@@ -84,7 +97,7 @@ namespace VolumetricExplosions
         // (cloud: the blast's size, the cube root of its charge in kilograms of TNT, in metres, where its front leaves a cloud behind it in damp air, else 0;
         // dew: how far the air at its middle is above its dew point, kelvin; lapse: how much less that is a metre higher; fire: its fireball's radius;
         // gone: how far the front has spread when the last of its cloud is gone. See Shock.)
-        struct Wave { public float x, y, z, start, radius, reach, age, power, cloud, dew, lapse, fire, gone; public bool ground; public float dust, dustSize, dustFrom, dustReach, dustCarry; public Color dustColour; public float charge, over; }      // (charge, over: a nuclear explosion's front, see NukeWave)
+        struct Wave { public float x, y, z, start, radius, reach, age, power, cloud, dew, lapse, fire, gone; public bool ground; public float dust, dustSize, dustFrom, dustReach, dustCarry; public Color dustColour; public float charge, over, tnt; }      // (charge, over: a nuclear explosion's front, see NukeWave)
         static readonly int weatherSun = Shader.PropertyToID("_WeatherShadowSun"), weatherFade = Shader.PropertyToID("_WeatherShadowFade");
 
         // ---- where
@@ -125,6 +138,13 @@ namespace VolumetricExplosions
         Vector3 wasSize, wasMiddle, boxSize;
         float showAt, showGap = 0.05f;
         bool wasOk;
+        // (where the cells have just stepped, since 2026-11-23: when the first grid after the step came, by the unscaled clock, the grid
+        // from before it kept as the grid before till stepFor seconds after that, below nought not so; when the cells last stepped;
+        // and the cells of the grid shown: see ShowVolume)
+        float stepFrom = -1f, stepFor = StepFade, steppedAt = -1f;
+        Vector3 shownCells;
+        float gridAtG = -1f, gridGapG = 0.05f;     // (when the last grid was shown, by the game's clock, and the time between grids by it: for the fade where the cells step)
+        internal const float StepFade = 0.4f;
         static readonly int amountNote = Shader.PropertyToID("_Amount"), amountWasNote = Shader.PropertyToID("_AmountWas"),
             fireWasSizeNote = Shader.PropertyToID("_VolFireWasSize"), fireWasOffsetNote = Shader.PropertyToID("_VolFireWasOffset");
         readonly Texture3D[] rests = new Texture3D[5];          // eighteen numbers of sixteen bits, four to a texture
@@ -195,6 +215,7 @@ namespace VolumetricExplosions
 
         // ---- this frame
         float time, stepDt, lastBlast, lastRing = -10f, nextLook, scale = 4f;
+        float fluidAt = -1000f;          // (since 2026-11-24) when a blast went off here whose fire and smoke the simulated air makes: see Burst
         // (how long after the last blast the grid still takes in what strays far from the rest of the cloud: an explosive's thrown
         // earth stands that far for seconds, see Thrown and Fit)
         float openFor = 0.6f;
@@ -339,7 +360,7 @@ namespace VolumetricExplosions
                 box.transform.SetParent(t, false);
                 box.AddComponent<MeshFilter>().sharedMesh = Assets.Cube;
                 boxRenderer = box.AddComponent<MeshRenderer>();
-                boxRenderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;      // (see the shadow's box, TuneShadow)
+                boxRenderer.motionVectorGenerationMode = Recipe.OwnMotion;      // (see the shadow's box, TuneShadow, and Recipe.OwnMotion)
                 boxMaterial = new Material(Assets.Volume) { renderQueue = 3000 };
                 // (each from a patch that has ended, where there is one: see Spares)
                 volume = Spares.Volume(G, TextureFormat.RGBA32, FilterMode.Bilinear);
@@ -355,7 +376,7 @@ namespace VolumetricExplosions
                 boxMaterial.SetTexture("_AmountWas", amountsWas);
                 boxMaterial.SetTexture(volumeWasNote, volumeWas);
                 boxMaterial.SetTexture(aroundWasNote, aroundWas);
-                wasOk = false;
+                wasOk = false; stepFrom = -1f; steppedAt = -1f; shownCells = Vector3.zero; gridAtG = -1f;
                 boxMaterial.SetTexture("_Around", around);
                 boxMaterial.SetTexture("_Detail", Assets.Detail);
                 boxMaterial.SetTexture("_Flow", flow);
@@ -537,7 +558,47 @@ namespace VolumetricExplosions
 #endif
             // (the grid before's amounts kept for its fire, the new grid sent to the other texture: see FireWas)
             Quaternion turnNow = turned ? Quaternion.LookRotation(turnZ, turnY) : Quaternion.identity;
-            if (Settings.TestFireBlend != 1f && amountsWas != null)
+            // (A patch's cells come in set sizes a quarter apart, see Rung, and where its cloud outgrows them they step to the next
+            // all at once. Gone over from the grid before over the time between grids, as below, that was a change in one frame: in
+            // Engine Flames' ignite film the trail over the pad turned from a streaked column into a broad soft mass between two
+            // frames as its patch's cells along the climb stepped from 2.52 to 3.18 m (2026-11-23, TODO.md item 8: not the laying
+            // of the puffs, the coarser grid itself). So since then, where the cells have just stepped, the grid from before the
+            // step is kept as the grid before for StepFade seconds, the grids that come meanwhile each going in place of the one
+            // shown, and the picture goes over from it to them over that time. Only where the smoke goes over from grid to grid at
+            // all (its box standing and not turned anew) and there is no fire in the patch, whose flame would be as late (an
+            // engine's flames' lamps light the smoke as they are each frame, not from the grids: a trail's patch has them); not in
+            // a ship's own patch, whose cells step every few tenths of a second as it begins; else at once, as until then, and so
+            // with TestStepFade 1. The fade lasts half as long as it has been since the cells last stepped, or since the patch began,
+            // StepFade at the most, and is not made where that is no longer than going over from grid to grid takes anyway: a young
+            // cloud growing fast steps its cells every few frames, and a fade still going when the next step came ended at once, the
+            // grid from before the first step gone in a frame (the first film of it, effade, at 1.30 s: 7.7 % of the picture).)
+            Vector3 cellsNow = new Vector3(1f / gix, 1f / giy, 1f / giz);
+            bool stepped = shownCells.x > 0f && (Stepped(cellsNow.x, shownCells.x) || Stepped(cellsNow.y, shownCells.y) || Stepped(cellsNow.z, shownCells.z));
+            Vector3 cellsWere = shownCells;
+            shownCells = cellsNow;
+            // (The fade is timed by the game's clock, as the smoke itself goes, since later the same day: by the clock on the wall,
+            // as at first, a film whose frames came slower (129 ms each against 60, the shaders being compiled beside it) went
+            // over in three of its frames instead of six or seven, and the motion tool counted three jumps (rec23, ef_ignite).
+            // In play the two clocks go alike. So is the time between grids it is set against.)
+            float stepNow = Time.time;
+            if (gridAtG >= 0f) gridGapG = Mathf.Lerp(gridGapG, Mathf.Clamp(stepNow - gridAtG, 0.016f, 0.5f), 0.5f);
+            gridAtG = stepNow;
+            if (stepped)
+            {
+                stepFor = Mathf.Min(StepFade, 0.5f * (steppedAt >= 0f ? stepNow - steppedAt : time));
+                steppedAt = stepNow;
+            }
+            bool fadeCan = Settings.TestStepFade != 1f && Settings.TestSmokeBlend != 1f && !riding && fireCount == 0 && flameCarried >= 0.999f && shownDrift.sqrMagnitude < 1e-6f
+                           && stepFor > 1.5f * Mathf.Max(gridGapG, 0.016f);
+            bool holding = stepFrom >= 0f && !stepped && fadeCan && wasOk && boxRenderer.enabled && box.transform.localRotation == turnNow;
+            if (holding)
+            {
+                // (the grid before kept as it is; only the time between grids reckoned, for after)
+                float nowU = Time.unscaledTime;
+                showGap = Mathf.Lerp(showGap, Mathf.Clamp(nowU - showAt, 0.016f, 0.5f), 0.5f);
+                showAt = nowU;
+            }
+            else if (Settings.TestFireBlend != 1f && amountsWas != null)
             {
                 Texture3D keep = amounts; amounts = amountsWas; amountsWas = keep;
                 boxMaterial.SetTexture(amountNote, amounts);
@@ -563,8 +624,15 @@ namespace VolumetricExplosions
                 float nowU = Time.unscaledTime, gap = Mathf.Clamp(nowU - showAt, 0.016f, 0.5f);
                 showGap = wasOk ? Mathf.Lerp(showGap, gap, 0.5f) : gap;
                 showAt = nowU;
+                stepFrom = stepped && wasOk && wasStill && fadeCan ? stepNow : -1f;
             }
-            else wasOk = false;
+            else { wasOk = false; stepFrom = -1f; }
+#if DEV
+            if (stepped)
+                Debug.Log("[VolumetricExplosions] (dev) a " + (riding ? "ship's" : vented ? "trail's or pad's" : "blast's") + " patch's cells stepped at " + time.ToString("F2") + " s, frame " + Time.frameCount
+                          + ", from " + cellsWere.ToString("F2") + " to " + cellsNow.ToString("F2") + (stepFrom >= 0f ? ": the grid before kept " + stepFor.ToString("F2") + " s" : ": shown at once (fade " + stepFor.ToString("F2") + " s, fire " + fireCount + ", lamps " + lampCount
+                          + ", drift " + shownDrift.magnitude.ToString("F2") + ", was ok " + wasOk + ", still " + wasStill + ")"));
+#endif
             // (sent from the render thread by the library where it can, see Sending; else, and the first time for each texture,
             // through Unity, which also makes the texture known to the library for the next)
             if (SendByLibrary())
@@ -582,7 +650,7 @@ namespace VolumetricExplosions
                 // two where that cannot be seen: see SlowFieldsGo.)
                 bool slow = SlowFieldsGo();
                 // (the billows' places of the grid before kept, where they are sent anew; gone over from only where the grid before sent its own too)
-                if (slow && restsWas[0] != null && Settings.TestFireBlend != 1f)
+                if (slow && restsWas[0] != null && Settings.TestFireBlend != 1f && !holding)
                 {
                     for (int n = 0; n < rests.Length && n < restsWas.Length; n++)
                     {
@@ -591,7 +659,7 @@ namespace VolumetricExplosions
                         boxMaterial.SetTexture("_Rest" + (char)('A' + n) + "Was", restsWas[n]);
                     }
                 }
-                restsWasOk = wasOk && slow && slowWentBefore && restsWas[0] != null && Settings.TestFireBlend != 1f;
+                if (!holding) restsWasOk = wasOk && slow && slowWentBefore && restsWas[0] != null && Settings.TestFireBlend != 1f;
                 slowWentBefore = slow;
                 volume.SetPixelData(cellsA, 0);
                 amounts.SetPixelData(cellsB, 0);
@@ -668,9 +736,22 @@ namespace VolumetricExplosions
         // held still, `surf1`: a least of 0.25 and 0.4 took a third and a half of the cloud away with the fringe; a cut of 0.7 left the grid's
         // own soft lumps, 1.3 lobes; coming on over 0.08, the lobes' edges were soft again from 75 m.)
         internal const float Surface = 1f, SurfaceLeast = 0.15f, SurfaceDeep = 1.3f, SurfaceRamp = 0.03f, SurfaceThick = 2f, SurfaceAbout = 0.12f;
+        // (The smoke's outline, since 2026-11-23, the owner: "what if we have hard edges for everything except for the very outer
+        // edges of where the player can currently see?". Where little smoke lies behind a place along the ray, the outline against
+        // the sky or the ground beyond, the surface comes on over RimSoft where it does over SurfaceRamp within the outline; the
+        // smoke behind looked for RimNear and RimFar cells of the coarse grids on. See the shader. Settings.TestRim 1: as hard all
+        // round, as until then; TryRim another width.)
+        internal const float RimSoft = 0.2f, RimNear = 3f, RimFar = 8f;
+        static readonly int rimNote = Shader.PropertyToID("_VolRim");
         // (The big billows' size, as so many to what there were, and the small billows' share of the shade: see the shader. Tried on a launch's
         // cloud held still, `lit2`: at 0.4 of them the cloud was a few smooth balls; with none of the small billows' shade, a cumulus, too smooth.)
         internal const float BigBillows = 0.6f, SmallShade = 0.4f;
+        // (And an engine's smoke's, since 2026-11-22: beside NASA's film of the Demo-2 launch from the berm, whose pad cloud is heaps of
+        // large round domes, a launch's cloud at 0.6 and 0.4 was crusted all over with small lumps that changed as it went; at 0.4 and
+        // 0.15, the domes, and 0.78 of the picture kept over 8 frames where it had kept 0.71: see EngineRound. A patch's look goes
+        // between the two by how much of its smoke came out of an engine: see engineShare.)
+        internal const float EngineBigBillows = 0.4f, EngineSmallShade = 0.15f;
+        float engineShare = -1f;                // how much of this patch's smoke came out of an engine, by its mass (below nought: not yet looked at)
         internal const float EdgeHard = 1f, EdgeFull = 0.15f;
         /// <summary>How far the daylight on a nuclear explosion's cap is put out where its gas still glows (see the smoke's light in volume.glsl).</summary>
         internal const float CapFirelit = 1f;
@@ -782,8 +863,21 @@ namespace VolumetricExplosions
             Func<float, float, float> tryOr = (v, d) => v >= 0f ? v : d;
             boxMaterial.SetVector("_VolSurface", new Vector4(Settings.TestMass == 1f ? 0f : tryOr(Settings.TryG, Surface), tryOr(Settings.TryH, SurfaceLeast), tryOr(Settings.TryI, SurfaceDeep), tryOr(Settings.TryJ, SurfaceRamp)));
             bool asBefore = Settings.TestMass == 1f;
-            boxMaterial.SetVector("_VolSurfaceIn", new Vector4(tryOr(Settings.TryK, SurfaceThick), tryOr(Settings.TryN, SurfaceAbout), asBefore ? 1f : tryOr(Settings.TryT, BigBillows), asBefore ? 1f : tryOr(Settings.TryU, SmallShade)));
+            // (an engine's smoke's billows larger, and less of the small ones' shade: see EngineBigBillows. Looked at every eighth frame.)
+            if (engineShare < 0f || (Time.frameCount & 7) == 0)
+            {
+                float all = 0f, engines = 0f;
+                for (int i = 0; i < count; i++)
+                    if (p[i].life >= 0f && p[i].mass > 0f) { all += p[i].mass; if ((p[i].flags & Exhausted) != 0) engines += p[i].mass; }
+                if (all > 0f) engineShare = engineShare < 0f ? engines / all : engineShare + (engines / all - engineShare) * 0.3f;
+            }
+            float engined = engineShare < 0f ? 0f : engineShare;
+            float big = BigBillows + (EngineBigBillows - BigBillows) * engined, smallShade = SmallShade + (EngineSmallShade - SmallShade) * engined;
+            boxMaterial.SetVector("_VolSurfaceIn", new Vector4(tryOr(Settings.TryK, SurfaceThick), tryOr(Settings.TryN, SurfaceAbout), asBefore ? 1f : tryOr(Settings.TryT, big), asBefore ? 1f : tryOr(Settings.TryU, smallShade)));
             boxMaterial.SetVector("_VolUpLocal", new Vector4(upTurned.x, upTurned.y, upTurned.z, nuke != null || Settings.TestMass == 1f ? 0f : SkyByBillows));
+            // (The outline, since 2026-11-23: see RimSoft and the shader. Looked for so many cells of the coarse grids on along the ray.)
+            float coarseCell = Mathf.Max(boxSize.x, Mathf.Max(boxSize.y, boxSize.z)) / 32f;
+            boxMaterial.SetVector(rimNote, new Vector4(Settings.TestRim == 1f || Settings.TestMass == 1f ? 0f : tryOr(Settings.TryRim, RimSoft), RimNear * coarseCell, RimFar * coarseCell, 0f));
             // Out of doors a good deal of light comes from the whole sky, more than the game's own fill light allows for.
             // (A patch of cloud, high in the air, is lit in its shade by the sky and not by the ground's light, which is what the
             // scene's fill light near the ground mostly is: a heap of thermals had an orange-brown underside by it.)
@@ -882,7 +976,16 @@ namespace VolumetricExplosions
         /// </summary>
         void FireWas()
         {
-            float on = wasOk && Settings.TestFireBlend != 1f ? Mathf.Clamp01((Time.unscaledTime - showAt) / Mathf.Max(showGap, 0.016f)) : 1f;
+            float on;
+            // (where the cells have just stepped, over stepFor seconds from the first grid after the step, the grid from before it
+            // kept till then: see ShowVolume; then this grid alone until the next comes)
+            bool stepHeld = stepFrom >= 0f;
+            if (stepHeld)
+            {
+                on = Mathf.Clamp01((Time.time - stepFrom) / Mathf.Max(stepFor, 0.016f));
+                if (on >= 1f) { stepFrom = -1f; wasOk = false; }
+            }
+            else on = wasOk && Settings.TestFireBlend != 1f ? Mathf.Clamp01((Time.unscaledTime - showAt) / Mathf.Max(showGap, 0.016f)) : 1f;
             boxMaterial.SetVector(fireWasSizeNote, new Vector4(Mathf.Max(wasSize.x, 1e-3f), Mathf.Max(wasSize.y, 1e-3f), Mathf.Max(wasSize.z, 1e-3f), on));
             // (Since 2026-11-16 the smoke too, and flame that is carried on with its gas: each goes over from the grid before's to this
             // one's over the time between grids, the grid before's carried on to now as this one's is (w: twice how far its fastest
@@ -898,8 +1001,9 @@ namespace VolumetricExplosions
             boxMaterial.SetVector(fireWasOffsetNote, new Vector4(wasMiddle.x, wasMiddle.y, wasMiddle.z, smokeToo ? 2f * shownFastest * sinceWas : -1f));
             // (for the smoke's shadow on the ground, which goes over the same way: see TuneShadow)
             wasMix = smokeToo ? 1f - on : 0f; wasFlow = 2f * shownFastest * sinceWas;
-            // (and the billows' places: how far the pattern had been carried along with the smoke as a whole when the grid before was made; w: 1 where they go over too)
-            boxMaterial.SetVector(detailWasNote, new Vector4(wasGone.x, wasGone.y, wasGone.z, smokeToo && restsWasOk && Settings.TestSmokeBlend != 2f ? 1f : 0f));
+            // (and the billows' places: how far the pattern had been carried along with the smoke as a whole when the grid before was made; w: 1 where they go over too.
+            // Not from a grid kept from before the cells stepped: tenths of a second old, it can say where the smoke "was" by a reckoning that has begun afresh since.)
+            boxMaterial.SetVector(detailWasNote, new Vector4(wasGone.x, wasGone.y, wasGone.z, smokeToo && restsWasOk && Settings.TestSmokeBlend != 2f && !stepHeld ? 1f : 0f));
         }
         float wasShownTime, beforeTime;
         bool wasStill;
@@ -1292,8 +1396,10 @@ namespace VolumetricExplosions
                 // from the sun, whose picture jumped a pixel at a time (the user: "as the smoke is generating and expanding,
                 // the areas around the smoke shift"; there since the shadow was made; measured, some forty such jumps in
                 // twelve seconds, eight with the shadow off, and as many with the shadow drawing nothing at all). It has no
-                // motion of its own to give.
-                drawn.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+                // motion of its own to give: the camera's alone (Recipe.OwnMotion; until 2026-11-23 ForceNoMotion, which Unity
+                // takes for standing still on the screen, so that with the camera moving the same box's outline was pulled
+                // from where it was a frame before).
+                drawn.motionVectorGenerationMode = Recipe.OwnMotion;
                 drawn.receiveShadows = false;
             }
             if (!shade.activeSelf) shade.SetActive(true);
@@ -1705,6 +1811,12 @@ namespace VolumetricExplosions
         public float AwayNow => awayNow;
         public bool SunUp => sunUp;
         public Vector3 BoxCentre => box.transform.position;
+        /// <summary>The point of the patch's box nearest a place: the place itself, inside the box. (For the turn the sheet the smoke is put on the screen by takes, see Layers.Frame.)</summary>
+        public Vector3 BoxNearest(Vector3 place)
+        {
+            Vector3 inBox = box.transform.InverseTransformPoint(place);
+            return box.transform.TransformPoint(new Vector3(Mathf.Clamp(inBox.x, -0.5f, 0.5f), Mathf.Clamp(inBox.y, -0.5f, 0.5f), Mathf.Clamp(inBox.z, -0.5f, 0.5f)));
+        }
         public Material Marching => boxMaterial;
 
         Material motionMaterial;
@@ -1971,6 +2083,26 @@ namespace VolumetricExplosions
             return inside;
         }
 
+#if DEV
+        /// <summary>(Development build, 2026-11-23: what this patch's light is made of this frame; see Air's trace after a long frame.)</summary>
+        public string LightTrace()
+        {
+            var t = new System.Text.StringBuilder(Role());
+            t.Append(" ").Append(count).Append(" puffs, ").Append(time.ToString("F2")).Append(" s old, shown ").Append(Shown);
+            t.Append(", sun ").Append(sunR.ToString("F3")).Append(" ").Append(sunG.ToString("F3")).Append(" ").Append(sunB.ToString("F3"));
+            t.Append(" (hidden ").Append(sunHidden.ToString("F2")).Append(", day ").Append(daylight.ToString("F2")).Append(", up ").Append(sunUp).Append(")");
+            if (boxMaterial != null)
+            {
+                t.Append(", drawn with sun ").Append(boxMaterial.GetVector("_VolSun").ToString("F3"));
+                t.Append(", sun's-eye ").Append(boxMaterial.GetVector("_VolSunMapAlong").w.ToString("F0"));
+                t.Append(", grid before ").Append(boxMaterial.GetVector(fireWasSizeNote).w.ToString("F2"));
+            }
+            t.Append(", step from ").Append(stepFrom.ToString("F2")).Append(" for ").Append(stepFor.ToString("F2")).Append(", was ok ").Append(wasOk);
+            t.Append(", grid ").Append((time - shownTime).ToString("F2")).Append(" s old");
+            if (shadeMaterial != null) t.Append(", ground shade ").Append(shadeMaterial.GetVector(shadowSun).w.ToString("F2")).Append(shade != null && shade.activeSelf ? " on" : " off");
+            return t.ToString();
+        }
+#endif
         public string Describe() =>
             count + " particles, " + thermalCount + " thermals, " + lampCount + " lamps, " + fireCount + " fires, " + fragCount + " burning fragments, " + pieces.Count + " pieces (" + toBreak.Count + " parts still to break up), " + ballCount + " hull spheres, " + jetCount +
             " jets, air " + air.ToString("F3") + (vacuum ? " (vacuum)" : "") + (space ? " (space)" : "") + ", wind " + wind10.ToString("F1") + " m/s, ground " +
@@ -2077,18 +2209,25 @@ namespace VolumetricExplosions
         void Wind(Plan plan)
         {
             if (space || plan.vacuum || Settings.Wind <= 0f) return;
-            int seed = body.bodyName.GetHashCode() ^ (int)(body.GetLatitude(plan.world) * 20.0) * 7919 ^ (int)(body.GetLongitude(plan.world) * 20.0) * 104729 ^ (int)(Planetarium.GetUniversalTime() / 1800.0) * 15485863;
+            MadeUpWind(body, plan.world, out double angle, out wind10);
+            windX = (float)Math.Cos(angle);
+            windZ = (float)Math.Sin(angle);
+            calm = (0.35f + 0.18f * wind10) * Mathf.Min(1f, grip);
+            Weathered(true);
+        }
+
+        /// <summary>(Wind, and since 2026-11-24 the simulated air's wind too: see Fluid/Lab.cs.) The wind made up for a place and half hour: which way it blows, round from east through north, and how fast ten metres up.</summary>
+        internal static void MadeUpWind(CelestialBody body, Vector3d world, out double angle, out float wind10)
+        {
+            int seed = body.bodyName.GetHashCode() ^ (int)(body.GetLatitude(world) * 20.0) * 7919 ^ (int)(body.GetLongitude(world) * 20.0) * 104729 ^ (int)(Planetarium.GetUniversalTime() / 1800.0) * 15485863;
             var random = new System.Random(seed);
-            double angle = random.NextDouble() * Math.PI * 2.0, how = random.NextDouble(), still = random.NextDouble(), kind = random.NextDouble();
+            angle = random.NextDouble() * Math.PI * 2.0;
+            double how = random.NextDouble(), still = random.NextDouble(), kind = random.NextDouble();
             float strength = body.bodyName == "Eve" ? 0.45f : body.bodyName == "Duna" ? 1.5f : body.bodyName == "Jool" ? 2.5f : 1f;
             bool calmNow = Settings.Breeze == 0 || (Settings.Breeze == 1 && still < StillAir);
             double speed = calmNow ? 0.0 : kind < 0.9 ? 0.5 + 2.0 * Math.Pow(how, 1.4) : kind < 0.98 ? 2.5 + 3.5 * how : 6.0 + 4.0 * how;
             wind10 = (float)speed * strength * Settings.Wind;
             if (Settings.TestWind >= 0f) { angle = Settings.TestWind * Math.PI / 180.0; wind10 = Settings.TestWindSpeed; }      // (for testing: the same wind every time)
-            windX = (float)Math.Cos(angle);
-            windZ = (float)Math.Sin(angle);
-            calm = (0.35f + 0.18f * wind10) * Mathf.Min(1f, grip);
-            Weathered(true);
         }
 
         /// <summary>
@@ -2279,6 +2418,7 @@ namespace VolumetricExplosions
         /// </summary>
         public void Step(float dt)
         {
+            dt = Stepped(dt);                                      // (on rails it steps by the game's clock, as far as it goes in one step, and skips the rest: see SiteWarp.cs)
             if (Settings.TestFreeze >= 3f) dt = 0f;                // (for testing: nothing whatever changes, so that two pictures can be compared exactly)
             long began = System.Diagnostics.Stopwatch.GetTimestamp(), lap = began;
 #if DEV
@@ -2318,7 +2458,7 @@ namespace VolumetricExplosions
 #endif
             Air.Lap(1, ref lap);
             Air.Lap(2, ref lap);
-            windGoneX += windX * wind10 * dt; windGoneZ += windZ * wind10 * dt;
+            windGoneX += windX * wind10 * (dt + skip); windGoneZ += windZ * wind10 * (dt + skip);
             // Where the smoke is drawn as a volume none of it is drawn as sprites. (They were once left in with no colour:
             // nothing to see, but thousands of them, each metres across, still to be drawn over one another.)
             // (nor while a patch taking two others' smoke has no grid of it yet: they are drawing it meanwhile, see Air.Merging)
@@ -2329,7 +2469,7 @@ namespace VolumetricExplosions
             time += dt;
             tick++;
             flameWeight *= 1f / (1f + dt * 0.25f);
-            frame.Coast(dt);
+            frame.Coast(dt, skip);
             frame.Refresh();
             if (riding) { Under(); Grates(); Hand(dt); }
             if (time >= nextLook) { nextLook = time + 0.5f; Look(); Weathered(false); }
@@ -2360,6 +2500,7 @@ namespace VolumetricExplosions
             Vents(dt);
             Air.SubLap(2, ref sub);
             if (trenches.Count > 0) Ends(dt, Air.SmokeQuality);
+            PadCloud(dt);
             Air.SubLap(3, ref sub);
             Air.Lap(7, ref lap);
             Pieces(dt);
@@ -2381,7 +2522,7 @@ namespace VolumetricExplosions
 
             // Under pressure for room, old smoke goes sooner.
             hurry = Air.Alive > Settings.MaxParticles * 0.85f ? 2.5f : 1f;
-            stepDt = dt;
+            stepDt = dt; stepSkip = skip;
             chunks = count < 1500 ? 1 : Settings.Threads > 0 ? Settings.Threads : Air.Threads;
             // (which of the rounds that the billows' turns keep to begin afresh in this frame: see Turn)
             int rounds = (int)(time * PerRound[0]);
@@ -2396,9 +2537,9 @@ namespace VolumetricExplosions
                 // particles out of: see Hollow. The cell is the grid on show's.)
                 stepFeetCount = SunkFeet(stepFeet);
                 stepFeetCell = gix > 0f && giz > 0f ? Mathf.Max(1f / gix, 1f / giz) : 0f;
-                airGone += (Vector3d)airGoing * dt;
+                airGone += (Vector3d)airGoing * (dt + skip);
                 // (and the same in the grid's own axes, as they lie now: see airGoneTurned)
-                airGoneTurned += (Vector3d)(wantTurned ? new Vector3(Vector3.Dot(wantX, airGoing), Vector3.Dot(wantY, airGoing), Vector3.Dot(wantZ, airGoing)) : airGoing) * dt;
+                airGoneTurned += (Vector3d)(wantTurned ? new Vector3(Vector3.Dot(wantX, airGoing), Vector3.Dot(wantY, airGoing), Vector3.Dot(wantZ, airGoing)) : airGoing) * (dt + skip);
                 job = Task.Run(jobBody);
             }
             else if (Settings.TestFreeze < 2f) TurnsOnly(dt);      // (for testing: the particles are held still, but their billows go on taking turns)
@@ -2718,6 +2859,8 @@ namespace VolumetricExplosions
             // Everything the loop needs, taken out of the object once.
             // (A patch that goes along with a ship: nothing in it lasts long enough to fall, and the air it is in goes by at the ship's speed.)
             float dt = stepDt, g = riding ? 0f : gravity, hold = grip, still = calm, rush = hurry;
+            float skips = stepSkip;                                            // (on rails: what is skipped before the step, see Skipped)
+            bool skipping = skips > 0f;
             float rMost = nuke != null ? 3000f : 80f;                          // (a nuclear explosion's cloud is kilometres across: see SiteNuke.cs)
             float byX = ridesGoing.x, byY = ridesGoing.y, byZ = ridesGoing.z;
             float joltX = jolt.x, joltY = jolt.y, joltZ = jolt.z;
@@ -2752,12 +2895,18 @@ namespace VolumetricExplosions
             float[] pulled = gridReady ? strainNow : null;
             bool oneRound = Settings.TestTurns >= 1f;                          // (for testing: every bit of smoke on the same round, as it used to be)
             int wrapped = turnsWrapped;
-            float goingX = stepGoing.x, goingY = stepGoing.y, goingZ = stepGoing.z, alongX = goingX * dt, alongY = goingY * dt, alongZ = goingZ * dt;
+            float goingX = stepGoing.x, goingY = stepGoing.y, goingZ = stepGoing.z, alongX = goingX * (dt + skips), alongY = goingY * (dt + skips), alongZ = goingZ * (dt + skips);
             const float perBearable = 1f / Bearable;
+            float engineCap = EngineCap, engineStir = Settings.TryStir >= 0f ? Settings.TryStir : EngineStir;      // (an engine's smoke's: see EngineRound)
             float sx0 = gx0 + slid.x, sy0 = gy0 + slid.y, sz0 = gz0 + slid.z, six = gix * 0.5f, siy = giy * 0.5f, siz = giz * 0.5f;
             bool tilt = turned;
             Vector3 tX = turnX, tY = turnY, tZ = turnZ;
             Thermal[] th = thermals;
+            // (a launch's cloud swelling as one: what is in it swells with it, see PadCloud)
+            float pcX = 0f, pcY = 0f, pcZ = 0f, pcA2 = 0f, pcSwells = cloudGrows, pcKeeps = cloudKeeps;
+            // (and how fast the smoke a trench blows out along the ground may still be running when its own warmth lifts it off: see SheetLifts)
+            float pcLift2 = Settings.TestSheet == 2f ? 0f : sheetLift * sheetLift;
+            if (pcSwells > 0f) for (int n = 0; n < nThermals; n++) if (th[n].pad) { pcX = th[n].x; pcY = th[n].y; pcZ = th[n].z; pcA2 = th[n].a * th[n].a; break; }
             Ball[] bl = balls;
             Jet[] jt = jets;
             // (what is left turning behind things that have gone through the smoke, and the way things are about to go: see Wakes.cs)
@@ -2772,6 +2921,8 @@ namespace VolumetricExplosions
             for (int i = from; i < to; i++)
             {
                 ref P q = ref a[i];
+                bool laid = skipping && q.age == 0f;
+                if (skipping && !Skipped(ref q, skips, rMost)) { q.life = -1f; continue; }
                 q.age += q.heat < 0.1f && q.age > 5f ? dt * rush : dt;
                 if (q.age >= q.life) { q.life = -1f; continue; }
                 // (the patch has changed its own speed since the last step, with the ship it goes along with: what is in it has not, see Jolt;
@@ -2791,7 +2942,7 @@ namespace VolumetricExplosions
                 q.ax += alongX; q.ay += alongY; q.az += alongZ; q.bx += alongX; q.by += alongY; q.bz += alongZ; q.ex += alongX; q.ey += alongY; q.ez += alongZ;
                 q.cx += alongX; q.cy += alongY; q.cz += alongZ; q.dx += alongX; q.dy += alongY; q.dz += alongZ; q.fx += alongX; q.fy += alongY; q.fz += alongZ;
                 int turn = (i + now) & 3;
-                bool fresh = q.age <= dt * 1.5f;                 // its first frame: everything is worked out at once
+                bool fresh = laid || q.age <= dt * 1.5f;         // its first frame: everything is worked out at once
 
                 if ((q.flags & Ballistic) == 0)
                 {
@@ -2832,6 +2983,7 @@ namespace VolumetricExplosions
                         float swing = (0.2f * sin[(int)((0.31f * tm - 0.012f * down + 0.011f * across) * 651.8986f) & 4095] + 0.12f * sin[(int)((0.11f * tm + 2.1f) * 651.8986f) & 4095]) * w;
                         float ux = dX * w * gust - dZ * swing, uy = 0f, uz = dZ * w * gust + dX * swing;
                         float stir = still;
+                        float inCloudW = -1f;      // (in a launch's cloud: how fast it climbs, see below)
 
                         for (int n = 0; n < nThermals; n++)
                         {
@@ -2840,6 +2992,14 @@ namespace VolumetricExplosions
                             // back down round the outside (Hill's vortex), which is what rolls a fireball into a mushroom.
                             float dx = q.x - th[n].x, dy = q.y - th[n].y, dz = q.z - th[n].z;
                             float r2 = dx * dx + dy * dy + dz * dz, ta = th[n].a, a2 = ta * ta, tw = th[n].w;
+                            // (A launch's cloud swells as a whole as it climbs: what is in it goes out from its middle as fast as the cloud
+                            // widens, as well as swelling itself (see the end of the mover), and so the cloud keeps its shape as it grows. Without
+                            // this its smoke went up its middle in a column and the cloud never broadened: `cloud2`, 2026-11-23. See PadCloud.)
+                            if (th[n].pad && r2 < 2f * a2)
+                            {
+                                float outward = pcSwells * (r2 < a2 ? 1f : 2f - r2 / a2);
+                                ux += outward * dx; uy += outward * dy; uz += outward * dz;
+                            }
                             if (r2 < a2)
                             {
                                 // (a blast's turns itself over as hard as such a bubble can; one going up from a fire, more gently)
@@ -2848,6 +3008,7 @@ namespace VolumetricExplosions
                                 ux += k * dy * dx;
                                 uz += k * dy * dz;
                                 if (stir < 0.32f * tw) stir = 0.32f * tw;                // the gas inside it is churning
+                                if (th[n].pad) inCloudW = tw;
                             }
                             else if (r2 < a2 * 30f)
                             {
@@ -2861,6 +3022,7 @@ namespace VolumetricExplosions
                         }
 
                         float amp = q.turb;
+                        if ((q.flags & Exhausted) != 0) amp *= engineStir;
                         if (amp > 0.02f)
                         {
                             // Eddies at three sizes. Each is a flow that neither piles the air up nor thins it out. They are carried
@@ -2883,7 +3045,20 @@ namespace VolumetricExplosions
                             uy += amp * (0.40f * e2 + 0.30f * f2 + 0.22f * g2);
                             uz += amp * (0.40f * e3 + 0.30f * f3 + 0.22f * g3);
                         }
-                        uy += q.rise > 0f ? q.rise * (0.3f + q.heat) : q.rise;
+                        float ownClimb = q.rise > 0f ? q.rise * (0.3f + q.heat) : q.rise;
+                        // (A launch's cloud running out fast along the ground stays on it, since 2026-11-23: a jet along a wall clings to the
+                        // wall while its push far outweighs its warmth, and lifts off where it has slowed so that the two are even. Climbing
+                        // by its own warmth from the moment it left the trench, the sheet sloped up from the ends and was off the ground by
+                        // eight seconds. See Site.SheetLifts.)
+                        if (q.kind == Sheet && pcLift2 > 0f && ownClimb > 0f)
+                        {
+                            float u2 = q.kx * q.kx + q.kz * q.kz;
+                            if (u2 > pcLift2) { float f = pcLift2 / u2; ownClimb *= f * f; }
+                        }
+                        // (In a launch's cloud a bit's own warmth is the cloud's, once the cloud climbs faster than the bit would by itself:
+                        // counted again, it carried the bits up through the cloud and out of its top. See PadCloud.)
+                        if (inCloudW >= 0f && ownClimb > 0f) ownClimb = ownClimb > inCloudW ? ownClimb - inCloudW : 0f;
+                        uy += ownClimb;
                         if (floored)
                         {
                             // Smoke that has cooled, and dust, and cold vapour, are heavier than the air round them: lying on
@@ -2958,6 +3133,7 @@ namespace VolumetricExplosions
                                 at += A * A;
                                 float high = (pulled[at] + (pulled[at + 1] - pulled[at]) * fu) * (1f - fv) + (pulled[at + A] + (pulled[at + A + 1] - pulled[at + A]) * fu) * fv;
                                 float wanted = (low + (high - low) * fw) * perBearable;
+                                if ((q.flags & Exhausted) != 0 && wanted > engineCap) wanted = engineCap;
                                 float rx = q.vx + q.kx - goingX, ry = q.vy + q.ky - goingY, rz = q.vz + q.kz - goingZ;
                                 float least = Root(rx * rx + ry * ry + rz * rz) * (1f / FarthestBack);
                                 if (wanted < least) wanted = least;
@@ -2971,7 +3147,9 @@ namespace VolumetricExplosions
                                 if (on > 0 && q.pace > PerRound[on]) q.octave = on - 1;
                             }
                         }
-                        if (q.rise > 0f) q.rise *= 1f / (1f + 0.24f * dt);
+                        // (A small puff's warmth is gone within seconds; a launch's cloud's, a body of warm steam hundreds of metres across,
+                        // over a minute or so: see Cloud.)
+                        if (q.rise > 0f) q.rise *= 1f / (1f + (q.kind >= Cloud ? CloudCools : 0.24f) * dt);
                     }
                     float airX = q.ux - byX, airY = q.uy - byY, airZ = q.uz - byZ;
 
@@ -3055,10 +3233,34 @@ namespace VolumetricExplosions
                         // (fewer of its bits are kept the slower it goes: each that is, burns for those that are not. JetKept is a half: the root.)
                         q.flame /= Root(keep);
                     }
+                    else if (q.kind == Sheet)
+                    {
+                        // (A launch's cloud runs out from the trench's ends along the ground as a jet does along a wall: slowed by the
+                        // air it draws in, the more the faster it goes, its speed falling off as one over how far it has come and its
+                        // front going out as the root of the time. Slowed by so much of its speed a second, as a blast's smoke is, it
+                        // stopped dead some 40 m out and piled up there. See Site.CloudSheet.)
+                        float u2 = q.kx * q.kx + q.ky * q.ky + q.kz * q.kz;
+                        keep = 1f / Root(1f + 2f * q.kloss * u2 * (hold < 0.55f ? 0.55f : hold) * dt);
+                        // (and what the ramp out of the trench gave it upward gone in a moment, since 2026-11-23: it clings to the ground)
+                        if (pcLift2 > 0f && q.ky > 0f) q.ky /= 1f + SheetClings * dt;
+                    }
                     else keep = 1f / (1f + q.kloss * (hold < 0.55f ? 0.55f : hold) * dt);
                     q.kx *= keep; q.ky *= keep; q.kz *= keep;
                     // It spreads by mixing with the air round it: quickly while small, ever more slowly as it widens.
                     q.r += (q.grow / q.r + 0.012f * q.turb) * dt;
+                    // (and in a launch's cloud, as the cloud does: see PadCloud)
+                    if (pcSwells > 0f)
+                    {
+                        float ox = q.x - pcX, oy = q.y - pcY, oz = q.z - pcZ, o2 = ox * ox + oy * oy + oz * oz;
+                        if (o2 < 2f * pcA2)
+                        {
+                            float swells = pcSwells * dt * (o2 < pcA2 ? 1f : 2f - o2 / pcA2);
+                            q.r += q.r * swells;
+                            // (and its water condensing as the cloud climbs into cooler air: in damp air as fast as the air it takes in thins
+                            // it, so that it is as thick to look through as it was; see PadCloud)
+                            if (q.kind >= Cloud) q.mass += q.mass * 2f * pcKeeps * swells;
+                        }
+                    }
                 }
                 else
                 {
@@ -3671,14 +3873,43 @@ namespace VolumetricExplosions
         // length or more for a twentieth of it at 1, a tenth at 1.5, a sixth at 2.)
         const float Bearable = 1.5f;
         const float Lenient = 0.3f;
-        const float FarthestBack = 110f;                          // metres: nor does a round last longer than takes the smoke this far from the rest (the place it "was" must stay within what the grid can tell: see RestFar)
+        // An engine's smoke, since 2026-11-22. The owner, of Rocket Smoke's liftoff loop: "The texture on it or whatever moves so
+        // fast, and it's kind of jittery. It morphs so fast, and it doesn't behave like real smoke." Measured by
+        // tools/motion/churn.py (how much of the texture is still there so many frames on, once its motion is allowed for) on the
+        // pad's cloud 5 to 10 s into the liftoff (pages.py rs_liftoff), and on NASA's film of the Demo-2 launch from the berm: the
+        // real cloud kept 0.94 of itself over 8 frames and 0.86 over 32; ours 0.66 and 0.62. The blast-driven smoke's strain at
+        // the cells asked for rounds of 0.6 to 1.2 s, and one set of billows dissolving into the next so often was most of
+        // what the eye saw: with the smoke held still and its billows going on with their turns, the picture kept 0.76 over 8
+        // frames. Rounds four times as long by the strain alone kept 0.70, the billows then drawn out by the smoke's own going.
+        // So an engine's smoke turns no quicker than once in EngineRound in the air (RidingRound in a ship's patch, where it is
+        // young and pours out at a hundred metres a second), goes over to a slower round more readily (EngineLenient), is
+        // stirred by the eddies at EngineStir of what the rest is (the jets stir it at up to 8 m/s, and its lumps were shuffled
+        // about by that), and its billows are drawn larger (EngineBigBillows). All four (`rsbaked1`): 0.85 over 8 frames and 0.74
+        // over 32, and from 2 to 5 s, while the cloud spreads, 0.88 and 0.79 where it had kept 0.73 and 0.69. Rounds of 4.75 s
+        // kept 0.91 and 0.76, but drew the spreading cloud's edge out into flat streaks (`rslonger`); stirred at 0.15, nothing
+        // more kept (`rsstir15`). TryEngineRound, TryRidingRound, TryLenient and TryStir others.
+        const float EngineRound = 2.375f, RidingRound = 1.1875f;     // seconds: two of the rounds of PerRound
+        const float EngineLenient = 0.45f;
+        const float EngineStir = 0.3f;
+        /// <summary>(An engine's smoke goes over to a slower round when the air would have it this much slower than its own: Lenient for the rest.)</summary>
+        static float LenientFor(byte flags) => (flags & Exhausted) == 0 ? Lenient : Settings.TryLenient >= 0f ? Mathf.Clamp(Settings.TryLenient, 0.05f, 0.49f) : EngineLenient;
+        /// <summary>(The most an engine's smoke's billows' pace may be, in rounds a second: a little under its quickest round's, so that it goes over to that round.)</summary>
+        float EngineCap
+        {
+            get
+            {
+                float tried = riding ? Settings.TryRidingRound : Settings.TryEngineRound;
+                return tried < 0f ? 1e6f : 0.8f / (tried > 0f ? tried : riding ? RidingRound : EngineRound);
+            }
+        }
+        const float FarthestBack = 440f;                          // metres: nor does a round last longer than takes the smoke this far from the rest (the place it "was" must stay within what the grid can tell: see RestFar)
         const float Slowest = 0.8f * Lenient / 19f;               // rounds a second: the least the air is taken to want (little enough for smoke to go over to the slowest round of all)
         Vector3 stepGoing;                                        // (which way the pattern is carried in the frame being worked out: see airGoing)
         readonly Vector4[] stepFeet = new Vector4[8];             // (and the fires burning lower than a ship's patch's plane, for the mover's ground: see SunkFeet and Hollow)
         int stepFeetCount;
         float stepFeetCell;
         int turnsCounted, turnsWrapped = -1;                      // how many of the quickest rounds there have been at this site, and the slowest round that began afresh in this frame (-1: none did)
-        const float RestFar = 128f;                               // metres: the farthest smoke can be told to be from where it "was"
+        const float RestFar = 512f;                               // metres: the farthest smoke can be told to be from where it "was" (128 until 2026-11-22, FarthestBack 110: an engine's smoke's longer rounds, see EngineRound. In sixteen bits, to 1.6 cm.)
         const float Ahead = 0.15f;                                // seconds: the longest a grid is in use before the next is ready
         float[][] carryNext = new float[Carried][], carryNow = new float[Carried][];
         float[][] carryTemp;                                      // (room for the smoothing of each to be worked out in)
@@ -4272,6 +4503,15 @@ namespace VolumetricExplosions
             }
             shadeFar = vented ? Math.Min(300f, Math.Max(15f, 4f * typical)) : 0f;
             float cx = (x1 - x0) / (G - 6f), cy = (y1 - y0) / (G - 6f), cz = (z1 - z0) / (G - 6f);       // the cells that leave room for the band on both sides
+            // (Settings.TestHoldCells 1, for finding out what a ship's patch's cells stepping up to the next size does to the look: they
+            // don't, and what the grid covers is narrowed about its middle to what the cells in use can hold, the band at its ends with it.
+            // 2: every patch with an engine's smoke in it, a trail's too.)
+            if ((riding && Settings.TestHoldCells == 1f) || ((riding || vented) && Settings.TestHoldCells == 2f))
+            {
+                if (heldX > 0f && cx > heldX) { float m = (x0 + x1) * 0.5f; x0 = m - 0.5f * (G - 6f) * heldX; x1 = m + 0.5f * (G - 6f) * heldX; cx = heldX; }
+                if (heldY > 0f && cy > heldY) { float m = (y0 + y1) * 0.5f; y0 = m - 0.5f * (G - 6f) * heldY; y1 = m + 0.5f * (G - 6f) * heldY; cy = heldY; }
+                if (heldZ > 0f && cz > heldZ) { float m = (z0 + z1) * 0.5f; z0 = m - 0.5f * (G - 6f) * heldZ; z1 = m + 0.5f * (G - 6f) * heldZ; cz = heldZ; }
+            }
             keepX0 = x0 - 2.5f * cx; keepX1 = x1 + 2.5f * cx; keepY0 = y0 - 2.5f * cy; keepY1 = y1 + 2.5f * cy; keepZ0 = z0 - 2.5f * cz; keepZ1 = z1 + 2.5f * cz;
             fadeX = 1f / (2.5f * cx); fadeY = 1f / (2.5f * cy); fadeZ = 1f / (2.5f * cz);
             float wx = keepX1 - keepX0, wy = keepY1 - keepY0, wz = keepZ1 - keepZ0;
@@ -4306,6 +4546,7 @@ namespace VolumetricExplosions
             // whole cells, so that as it follows the cloud its cells stay where they were.
             float test = Settings.TestCell, nudge = Settings.TestShift;
             dX = Rung(cx, ref heldX) * test; dY = Rung(cy, ref heldY) * test; dZ = Rung(cz, ref heldZ) * test;
+            fineX = Math.Max(cx * test, dX / 1.26f); fineY = Math.Max(cy * test, dY / 1.26f); fineZ = Math.Max(cz * test, dZ / 1.26f);
             wx = dX * G; wy = dY * G; wz = dZ * G;
             // (the box starts on a whole cell at or before the start of that stretch, and being a cell longer than it, reaches past its end)
             x0 = ((float)Math.Floor(keepX0 / dX) + nudge) * dX; y0 = ((float)Math.Floor(keepY0 / dY) + nudge) * dY; z0 = ((float)Math.Floor(keepZ0 / dZ) + nudge) * dZ;
@@ -4467,12 +4708,20 @@ namespace VolumetricExplosions
             var stirs = new List<float>();
             var pushes = new List<float>();
             var on = new int[Octaves];
+            int fromEngines = 0;
+            var speeds = new List<float>();
+            var owns = new List<float>();
             float[] re = new float[A3], im = new float[A3], much = new float[A3];
             float sx0 = gx0 + slid.x, sy0 = gy0 + slid.y, sz0 = gz0 + slid.z, six = gix * 0.5f, siy = giy * 0.5f, siz = giz * 0.5f;
             for (int i = 0; i < count; i++)
             {
                 if (p[i].life < 0f || p[i].r <= 0.01f || p[i].mass <= 0f || (p[i].flags & Ballistic) != 0) continue;
                 rounds.Add(1f / Mathf.Max(p[i].pace, 1e-4f));
+                if ((p[i].flags & Exhausted) != 0) fromEngines++;
+                {
+                    float rx = p[i].vx + p[i].kx - stepGoing.x, ry = p[i].vy + p[i].ky - stepGoing.y, rz = p[i].vz + p[i].kz - stepGoing.z;
+                    speeds.Add(Mathf.Sqrt(rx * rx + ry * ry + rz * rz)); owns.Add(Mathf.Sqrt(p[i].vx * p[i].vx + p[i].vy * p[i].vy + p[i].vz * p[i].vz));
+                }
                 stirs.Add(p[i].turb);
                 pushes.Add(Mathf.Sqrt(p[i].kx * p[i].kx + p[i].ky * p[i].ky + p[i].kz * p[i].kz));
                 on[Mathf.Clamp((int)p[i].octave, 0, Octaves - 1)]++;
@@ -4577,7 +4826,8 @@ namespace VolumetricExplosions
                     if (quick.Count > 0) shape += "; in the fastest tenth of the smoke (" + quick[quick.Count - 1].z.ToString("F1") + " m/s and up): " + say(quick, some);
                 }
             }
-            return rounds.Count + " puffs: " + each + shape + "; the air would have a round last (seconds) " + at(0.05f) + " for the quickest twentieth, " + at(0.25f) + " at a quarter, " + at(0.5f) + " half-way, " + at(0.75f) + " at three quarters, " + at(0.95f) + " for the slowest twentieth; stirred at (m/s, least twentieth / half-way / most twentieth) " + range(stirs) + ", pushed by a blast at " + range(pushes) + "; "
+            speeds.Sort(); owns.Sort();
+            return rounds.Count + " puffs (" + (100 * fromEngines / rounds.Count) + "% from engines" + (riding ? ", riding" : "") + (gridReady ? "" : ", no grid") + "; against the pattern's going " + stepGoing.magnitude.ToString("F0") + " m/s: " + range(speeds) + " m/s, their own " + range(owns) + "): " + each + shape + "; the air would have a round last (seconds) " + at(0.05f) + " for the quickest twentieth, " + at(0.25f) + " at a quarter, " + at(0.5f) + " half-way, " + at(0.75f) + " at three quarters, " + at(0.95f) + " for the slowest twentieth; stirred at (m/s, least twentieth / half-way / most twentieth) " + range(stirs) + ", pushed by a blast at " + range(pushes) + "; "
                 + (all > 0 ? "agreement about whose turn it is, cell by cell: " + (agree / all).ToString("F2") + " on the whole, " + (100.0 * mixed / all).ToString("F0") + "% of the smoke in cells under 0.5" : "none of it inside the grid");
         }
 
@@ -4587,6 +4837,12 @@ namespace VolumetricExplosions
             new Vector3(0.7071f, 0.7071f, 0f), new Vector3(0.7071f, -0.7071f, 0f), new Vector3(0.7071f, 0f, 0.7071f), new Vector3(0.7071f, 0f, -0.7071f), new Vector3(0f, 0.7071f, 0.7071f), new Vector3(0f, 0.7071f, -0.7071f),
             new Vector3(0.5774f, 0.5774f, 0.5774f), new Vector3(0.5774f, 0.5774f, -0.5774f), new Vector3(0.5774f, -0.5774f, 0.5774f), new Vector3(-0.5774f, 0.5774f, 0.5774f),
         };
+
+        /// <summary>(What this patch made of the sun and the sky when it last looked: for Air.SunNow.)</summary>
+        internal string SunSays() =>
+            "sun " + sunR.ToString("F3") + " " + sunG.ToString("F3") + " " + sunB.ToString("F3") + " (lamp " +
+            (sunLamp == null ? "none" : "'" + sunLamp.name + "' " + sunLamp.color.ToString() + " x " + sunLamp.intensity.ToString("G4")) + "), day " +
+            daylight.ToString("F2") + ", clouds keep " + sunHidden.ToString("F2") + ", sky " + ambR.ToString("F4") + " " + ambG.ToString("F4") + " " + ambB.ToString("F4");
 
         /// <summary>For the development build: keep the picture of the smoke as it was drawn in the last frame (before it is enlarged and put on the screen), to compare a later one against.</summary>
         public string Keep()
@@ -4858,8 +5114,12 @@ namespace VolumetricExplosions
         }
 
         float heldX, heldY, heldZ;                                // the cell sizes in use
+        float fineX, fineY, fineZ;                                // (for Settings.TestFloors: the cells as the cloud would have them, growing smoothly, never less than a step under those in use; see Deposit)
         float detailRepeat = 9f, fullLength = 1.5f;               // metres before the detail repeats, and of the thickest smoke that count as "full": set by the first blast
         bool seaBorn;                                             // whether that blast was at the sea's surface, throwing up water: a splash, not smoke (see TuneVolume)
+
+        /// <summary>Whether a cell's size has gone to another of the set sizes (see Rung), either way.</summary>
+        static bool Stepped(float now, float was) => now > was * 1.1f || was > now * 1.1f;
 
         /// <summary>The smallest of the set sizes that is big enough; the size already in use is kept unless too small or much too big.</summary>
         static float Rung(float wanted, ref float held)
@@ -4935,7 +5195,7 @@ namespace VolumetricExplosions
             int from = (int)((long)lightCount * part / lightParts), to = (int)((long)lightCount * (part + 1) / lightParts);
             float x0 = nx0, y0 = ny0, z0 = nz0, hx = dX, hy = dY, hz = dZ, least = leastReach;
             float widest = Math.Max(hx, Math.Max(hy, hz)), ihx = 1f / hx, ihz = 1f / hz;
-            bool drawn = box != null, floored = lightFloored;
+            bool drawn = box != null, floored = lightFloored, floorsSmooth = Settings.TestFloors >= 1f, allSmooth = Settings.TestFloors == 2f;
             int contactWay = lightWays & ContactWay;
             float[] lieOf = floors, stand = stands[part];
             int[] rowsOf = rows[part];
@@ -4997,13 +5257,21 @@ namespace VolumetricExplosions
                         resting = true;
                     }
                 }
+                // (Settings.TestFloors 2: all that goes by the cells' size in laying a puff taken from the cells as the cloud would have
+                // them, which grow smoothly: the level it is laid at, how much narrower it is laid for the grid's own blurring, the least
+                // size each way (below) and how far under the ground smoke lying on it goes. Only the cells' places stay the grid's.)
+                float sx = allSmooth ? fineX : hx, sy = allSmooth ? fineY : hy, sz = allSmooth ? fineZ : hz;
                 int level = 0;
-                float span = 4.5f * widest;
+                float span = 4.5f * (allSmooth ? Math.Max(sx, Math.Max(sy, sz)) : widest);
                 while (level < Levels - 1 && wide > span) { level++; span *= 2f; }
                 float times = 1 << level, narrow = Narrowing[level];
                 float lx = hx * times, ly = hy * times, lz = hz * times;
-                float rx = wide * wide - narrow * hx * hx, ry = tall * tall - narrow * hy * hy, rz = wide * wide - narrow * hz * hz;
+                float rx = wide * wide - narrow * sx * sx, ry = tall * tall - narrow * sy * sy, rz = wide * wide - narrow * sz * sz;
                 float fx = 1.05f * lx, fy = 1.05f * ly, fz = 1.05f * lz;
+                // (Settings.TestFloors 1, for finding out what the cells' stepping does to the smoke where they are as big as its puffs, as
+                // along a trail: the least each way taken from the cells as the cloud would have them, which grow smoothly, not from those
+                // in use, which step. Here only, where the grid is made in the game's own runtime: a film of it wants Settings.Native off.)
+                if (floorsSmooth) { fx = 1.05f * fineX * times; fy = 1.05f * fineY * times; fz = 1.05f * fineZ * times; }
                 rx = rx > fx * fx ? Root(rx) : fx;
                 ry = ry > fy * fy ? Root(ry) : fy;
                 rz = rz > fz * fz ? Root(rz) : fz;
@@ -5035,7 +5303,7 @@ namespace VolumetricExplosions
                 else if (resting && py - ry < ground) py = ground + (tall > 0.5f * ry ? tall : 0.5f * ry);
                 // (how much its lower half is drawn out, so how far down it reaches; and how far under the ground of each column
                 // the lowest cell it is put in may be: as good as without end, where nothing is left out)
-                float squash = contact && contactWay == ContactFlat ? 1f - follows * (1f - Squash) : 1f, down = ry / squash, cut = contact ? ly : 1e30f;
+                float squash = contact && contactWay == ContactFlat ? 1f - follows * (1f - Squash) : 1f, down = ry / squash, cut = contact ? (allSmooth ? sy * times : ly) : 1e30f;
                 int side = G >> level;
                 float ix = 1f / lx, iy = 1f / ly, iz = 1f / lz;
                 int i0 = (int)((px - rx - x0) * ix), i1 = (int)((px + rx - x0) * ix), j0 = (int)((py - ry - y0) * iy), j1 = (int)((py + ry - y0) * iy), k0 = (int)((pz - rz - z0) * iz), k1 = (int)((pz + rz - z0) * iz);
@@ -5085,7 +5353,7 @@ namespace VolumetricExplosions
                         // under its middle pi/3 (low - low^3/down^2 + 0.6 low^5/down^4 - low^7/(7 down^6)). Set against the weights
                         // counted cell by cell, either way of laying it, it is within a hundredth on the whole (a cell less, taking
                         // the lowest cell's middle for its foot, it was 2 to 6 hundredths too little).
-                        float low = py - ground + ly;
+                        float low = py - ground + (allSmooth ? sy * times : ly);
                         if (low > down) low = down;
                         float u2 = low * low / (down * down);
                         total = rx * rz * ix * iy * iz * (0.47872f * ry + 1.0471976f * low * (1f - u2 * (1f - u2 * (0.6f - u2 * 0.14285714f))));
@@ -5318,7 +5586,9 @@ namespace VolumetricExplosions
                 if (shows < 1e-6f) continue;
                 float px = a[i].x, py = a[i].y, pz = a[i].z;
                 // A blast's push is dying away all the while: what counts is what is left of it on the whole while this grid is in use.
-                float dies = a[i].kloss * hold * 0.4f * Ahead, left = 1f / (1f + dies);
+                float dies = a[i].kloss * hold * 0.4f * Ahead;
+                if (a[i].kind == Sheet) dies *= a[i].kx * a[i].kx + a[i].ky * a[i].ky + a[i].kz * a[i].kz;      // (slowed as a jet along a wall, see the mover)
+                float left = 1f / (1f + dies);
                 float ux = a[i].vx + a[i].kx * left - goesX, uy = a[i].vy + a[i].ky * left - goesY, uz = a[i].vz + a[i].kz * left - goesZ;
                 // How much each of its six reckonings counts for just now, by where it is in its round (see Afresh). Where it
                 // "was" by a reckoning goes into the sums for as much as that reckoning counts with it: so what a cell ends
@@ -5640,9 +5910,10 @@ namespace VolumetricExplosions
         static void Turn(ref P q, float tm, float dt, int wrapped, bool oneRound)
         {
             int k = (int)q.octave;
-            if (k < wrapped && q.pace < Lenient * PerRound[k])
+            float lenient = LenientFor(q.flags);
+            if (k < wrapped && q.pace < lenient * PerRound[k])
             {
-                do k++; while (k < wrapped && q.pace < Lenient * PerRound[k]);
+                do k++; while (k < wrapped && q.pace < lenient * PerRound[k]);
                 q.octave = k;
             }
             float per = oneRound ? 1f / UsualRound : PerRound[k];

@@ -34,26 +34,39 @@ namespace VolumetricExplosions
         public float made;                                   // smoke a second (as a puff's mass reckons smoke: see Site.SmokeMade)
         public float fill;                                   // 0 to 1: how full the trench is (it takes a moment to fill when engines light, and to empty when they stop)
         public float strongest;                              // how hard the hardest-burning engine over it is burning
+        public float power;                                  // (since 2026-11-23) how big and how hard-burning the engines over it are between them, square metres of nozzle at full thrust: what warms the launch's cloud (see Site.PadCloud)
         public float shade = 0.8f, warm, lasts = 10f, nozzle = 0.5f;
         public int tint;
         public Site site;                                    // the patch of air its smoke goes into
         // (Since 2026-11-20: 0 to 1, how much the flame over it lights its cloud. Up as the trench fills while an engine burns over the
         // pad, its jet down the grate or not, and less as the flame climbs away, out between 250 and 400 m; down over 1.2 s after.)
         public float shine;
-        bool fedNow, shoneNow;
-        float nextMade, nextStrongest, most, shineMost, shineReach, shineLong, shineStrongest;
+        // (Since 2026-11-23: what of the jets over it lands on the deck round the grate, missing it, smoke a second as made is; and
+        // how much of the jet landing hardest there does, 0 to 1. See Lands, and Site.DeckSpill.)
+        public float spill, lands;
+        bool fedNow, shoneNow, landedNow;
+        float nextMade, nextStrongest, nextPower, most, shineMost, shineReach, shineLong, shineStrongest, nextSpill, nextLands;
         Vector3d shineAt, shineAlong;
 
-        public void Begin() { fedNow = false; shoneNow = false; nextMade = 0f; nextStrongest = 0f; most = 0f; shineMost = 0f; shineReach = 0f; }
+        public void Begin() { fedNow = false; shoneNow = false; landedNow = false; nextMade = 0f; nextStrongest = 0f; nextPower = 0f; most = 0f; shineMost = 0f; shineReach = 0f; nextSpill = 0f; nextLands = 0f; }
 
         /// <summary>An engine sends this share of its jet, and of the smoke it makes a second, down the grate this frame.</summary>
         public void Feed(in Exhaust e, float share, float smoke)
         {
             fedNow = true;
             nextMade += smoke * share;
+            nextPower += e.running * e.nozzle * e.nozzle * share;
             if (e.running > nextStrongest) nextStrongest = e.running;
             // (the colour of the trench's smoke is that of the engine putting the most down it)
             if (smoke * share > most) { most = smoke * share; shade = e.shade; warm = e.warm; lasts = e.lasts; tint = e.tint; nozzle = e.nozzle; flameAt = e.rim; flameAlong = e.along; flameLong = e.flame; }
+        }
+
+        /// <summary>(Since 2026-11-23.) An engine's jet lands this share of itself, and of the smoke it makes a second, on the deck round the grate this frame, missing the grate: see Pads.Into.</summary>
+        public void Lands(in Exhaust e, float share, float smoke)
+        {
+            landedNow = true;
+            nextSpill += smoke * share;
+            if (share > nextLands) nextLands = share;
         }
 
         /// <summary>
@@ -80,18 +93,32 @@ namespace VolumetricExplosions
             {
                 // (smoothly: as a rocket rises off the grate less and less of its jet goes down it)
                 made += (nextMade - made) * (1f - Mathf.Exp(-dt / 0.25f));
+                power += (nextPower - power) * (1f - Mathf.Exp(-dt / 0.25f));
                 strongest = nextStrongest;
                 fill = Mathf.Min(1f, fill + dt / 0.35f);
             }
             else
             {
                 fill = Mathf.Max(0f, fill - dt / 1.2f);
-                if (fill <= 0f) made = 0f;
+                if (fill <= 0f) { made = 0f; power = 0f; }
                 // (the flame of an engine burning over it all the same, for its light: see Shine)
                 if (shoneNow) { flameAt = shineAt; flameAlong = shineAlong; flameLong = shineLong; strongest = shineStrongest; }
             }
             float towards = fedNow ? 1f : shoneNow ? shineReach : 0f;
             shine = towards > shine ? Mathf.Min(towards, shine + dt / 0.35f) : Mathf.Max(towards, shine - dt / 1.2f);
+            // (what lands on the deck, smoothly as what goes down the grate; and gone over a second or so once nothing does)
+            if (landedNow)
+            {
+                float to = 1f - Mathf.Exp(-dt / 0.25f);
+                spill += (nextSpill - spill) * to;
+                lands += (nextLands - lands) * to;
+            }
+            else
+            {
+                float keep = Mathf.Exp(-dt / 0.6f);
+                spill *= keep; lands *= keep;
+                if (lands < 0.01f) { spill = 0f; lands = 0f; }
+            }
 #if DEV
             // (development: say in the log when a jet begins and stops going down the grate, and how high its nozzle is then)
             if (fedNow != fedDev)
@@ -99,10 +126,15 @@ namespace VolumetricExplosions
                 fedDev = fedNow;
                 Debug.Log("[VolumetricExplosions] (dev) a pad's grate " + (fedNow ? "fed" : "no longer fed") + " at " + Time.time.ToString("F2") + " s: nozzle " + Vector3d.Dot(flameAt - (Vector3d)middle, (Vector3d)up).ToString("F0") + " m over the grate, flame " + flameLong.ToString("F1") + " m, shine " + shine.ToString("F2") + (shoneNow ? ", reach " + shineReach.ToString("F2") : ""));
             }
+            if (landedNow != landedDev)
+            {
+                landedDev = landedNow;
+                Debug.Log("[VolumetricExplosions] (dev) a pad's deck " + (landedNow ? "landed on" : "no longer landed on") + " at " + Time.time.ToString("F2") + " s: spill " + spill.ToString("F2") + ", lands " + lands.ToString("F2") + ", nozzle " + Vector3d.Dot(flameAt - (Vector3d)middle, (Vector3d)up).ToString("F0") + " m over the grate");
+            }
 #endif
         }
 #if DEV
-        bool fedDev;
+        bool fedDev, landedDev;
 #endif
     }
 
@@ -174,25 +206,41 @@ namespace VolumetricExplosions
         /// top, the jet as wide there as it has spread by then (a tenth or so of the way it has come), and less of it the
         /// further it has come, until a rocket fifty metres up is pushing its smoke out over the pad and not down the trench.
         /// </summary>
-        public static float Into(in Exhaust e, out Pad which)
+        public static float Into(in Exhaust e, out Pad which, out float spill)
         {
             which = null;
-            float best = 0f;
+            spill = 0f;
+            float best = 0f, most = 0f;
             Vector3 rim = (Vector3)e.rim, along = (Vector3)e.along;
+            // (how far down the jet reaches the pad: see JetReachFrom)
+            bool longer = Settings.TestFeed != 1f;
+            float from = longer ? JetReachFrom : 35f, to = longer ? JetReachTo : 90f, near = to + 70f;
             foreach (Pad pad in all)
             {
-                if (pad.grate == null || (pad.middle - rim).sqrMagnitude > 160f * 160f) continue;
+                if (pad.grate == null || (pad.middle - rim).sqrMagnitude > near * near) continue;
                 float down = -Vector3.Dot(along, pad.up);
                 if (down < 0.4f) continue;                                          // (not pointing down at it)
                 float t = Vector3.Dot(rim - pad.middle, pad.up) / down;            // how far along the jet the grate's top is
-                if (t < -1f || t > 95f) continue;
+                if (t < -1f || t > to + 5f) continue;
                 Vector3 hit = rim + along * t - pad.middle;
                 float r = e.nozzle * 2.1f + 0.12f * Mathf.Max(t, 0f);
-                float share = Overlap(Vector3.Dot(hit, pad.axisA), r, pad.halfA) * Overlap(Vector3.Dot(hit, pad.axisB), r, pad.halfB) * (1f - Mathf.SmoothStep(0f, 1f, (t - 35f) / 55f));
-                if (share > best) { best = share; which = pad; }
+                float grate = Overlap(Vector3.Dot(hit, pad.axisA), r, pad.halfA) * Overlap(Vector3.Dot(hit, pad.axisB), r, pad.halfB);
+                float reach = 1f - Mathf.SmoothStep(0f, 1f, (t - from) / (to - from));
+                float share = grate * reach;
+                // (and what misses the grate lands on the deck round it, where it lands on the pad: see Site.DeckSpill)
+                float misses = longer ? (1f - grate) * reach * (1f - Mathf.SmoothStep(0f, 1f, (hit.magnitude - DeckFrom) / (DeckTo - DeckFrom))) : 0f;
+                if (share + misses > most) { most = share + misses; best = share; spill = misses; which = pad; }
             }
             return best;
         }
+
+        // (Since 2026-11-23: how far down an engine's jet reaches a pad, all of it to JetReachFrom metres along the jet and none
+        // past JetReachTo: so far does a jet's push outweigh its warmth, the researchers' 01 has it, M^(3/4)/F^(1/2), 100 to
+        // 120 m for a rocket of two meganewtons. Until then from 35 m to 90 m: a Kerbal X's trench unfed 4.3 s after it lit,
+        // its nozzle 84 m up, where a real launch's ground cloud is fed for 7 to 15 s (Apollo 11's) and grows for 10 to 20 s
+        // after lift-off (their 04). And what of a jet lands within DeckFrom metres of the grate's middle lands on the pad's
+        // deck, none of it past DeckTo. TestFeed 1: as until then, nothing landing on the deck.)
+        const float JetReachFrom = 40f, JetReachTo = 160f, DeckFrom = 25f, DeckTo = 50f;
 
         /// <summary>
         /// (Since 2026-11-20.) The pad an engine burns over, near enough for its flame to light the pad's cloud whether its jet goes

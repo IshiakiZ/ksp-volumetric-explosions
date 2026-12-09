@@ -79,7 +79,7 @@ uniform vec4 hlslcc_mtx4x4unity_MatrixV[4];
 uniform vec4 _VolParams;     // x: how much a metre of the thickest smoke blocks, y: how many steps may be spent on smoke, z: how deep the billows are cut into the edge of the smoke (0 to 1), w: how much a metre of the thickest flame blocks
 uniform vec4 _VolCamera;     // x: 1 if the camera drawing this has a depth picture of the scene, y: the angle one of its pixels covers (both set for each camera)
 uniform vec4 _VolStep;       // x: length of the finest step in metres, y: how hard the smoke's cut edge is (0: it comes on gently, as until 2026-11-16; 1: at once), z: how wide the band it comes on over then is, as a share of the smoke's whole thickness, w: how much paler dark smoke is where it is thin
-uniform vec4 _VolGrid;       // x: fine steps to a step through clear air (a power of two, about a cell of the grid), y: how many of the screen's pixels wide a step may look, z: cells of the detail to a metre, times how many of the screen's pixels the smallest lump drawn should cover, w: (for testing) 1: the smoke on the grid alone, 2: with its puffs but unlit, 3: lit but without puffs
+uniform vec4 _VolGrid;       // x: fine steps to a step through clear air (a power of two, about a cell of the grid), y: how many of the screen's pixels wide a step may look, z: cells of the detail to a metre, times how many of the screen's pixels the smallest lump drawn should cover, w: (for testing) 1: the smoke on the grid alone, 2: with its puffs but unlit, 3: lit but without puffs; -1: thinned towards the box's walls by where the smoke was carried from, as until 2026-11-22, and -2 as since, both through this shader (see where the walls thin it); -3: each pixel's steps begun as until 2026-11-22, -4: by that pattern but so far into every step (see where the steps begin)
 uniform vec4 _VolSize;       // xyz: size of the box in metres
 uniform vec4 _VolOffset;     // xyz: the middle of the box, in metres from the site's origin
 uniform vec4 _VolDetail;     // xyz: how far the billows' pattern had been carried along with the smoke as a whole when the grid in use was made, in metres, w: repeats of the pattern per metre
@@ -93,6 +93,7 @@ uniform vec4 _VolAmb;        // rgb: light from the sky
 uniform vec4 _VolUpLocal;    // xyz: straight up, in the grid's own axes; w: how far the sky's light on the smoke goes by the billows and comes in from the side (0: not at all, as until 2026-11-16)
 uniform vec4 _VolSurface;    // (since 2026-11-16) the smoke's surface, see the walk: x how far the smoke is drawn as a thing with a surface (0: not at all, as until then), y the least smoke there is any of (as "fill": 0 to 1), z how deep the billows cut into it, w over how much more smoke than that least the surface comes on
 uniform vec4 _VolSurfaceIn;  // x: how thick the smoke is at the least just inside its surface (so much hidden over the length that counts as thick), y: how much smoke round about there must be for a surface at all (below three tenths of it: none, the smoke thins away as before), z: the big billows' size, as so many of them to what there were until 2026-11-16 (0.6: each 1.7 times as large), w: how much the small billows count for in the billows' shade (1 until then)
+uniform vec4 _VolRim;        // (since 2026-11-23) the smoke's outline, see the walk: x over how much more smoke than its least the surface comes on where little smoke lies behind it along the ray (no more than _VolSurface.w: as hard as within, as until then), y and z how far on along the ray the smoke behind is looked for, metres, w unused
 uniform vec4 _VolGlow;       // rgb: light from the fire; w: the camera's shoulder, how far light over the top goes over to white (0: none)
 uniform vec4 _VolSteamTone;  // (since 2026-11-20, a launch's steam by night) x: how much of its flame's light the steam sends on inside itself to where the straight way does not reach (0: none), y: how far that goes, as a share of the straight way's stopping, z: how much of the top of the picture's range a camera's tone curve bends, colour by colour (0: none), w: how much whiter the flame's light the straight way is than what comes round (0: none)
 uniform vec4 _VolLampA;      // xyz: where the strongest fire is, in metres from the site's origin, w: its size squared;
@@ -208,6 +209,7 @@ uniform sampler3D _Clear;    // r: how many cells of the coarser grid it is from
 uniform sampler2D _VolSunMap;    // how far along the sun's light, from that picture's plane, the nearest solid thing is at each dot of it
 uniform sampler3D _Detail;   // r: how much the smoke is gathered (lumps upon lumps), gba: the slope of that, each way
 uniform sampler2D _CameraDepthTexture;
+uniform sampler2D _VolBlue;  // (since 2026-11-22) 64 by 64 pixels of blue noise, one number a pixel, 0 to 1 (Assets.LoadBlue): how far into each step this pixel's steps are taken (see where the steps begin)
 in vec3 vs_TEXCOORD0;
 in vec4 vs_TEXCOORD1;
 layout(location = 0) out vec4 SV_Target0;
@@ -542,13 +544,25 @@ void main()
     float perCell = 1.0 / (max(max(size.x, size.y), size.z) * 64.0 * finest);
     float fineHere = clamp(exp2(floor(log2(max(t0 * perMetre, 1.0)) + 0.25)), 2.0, fineMost);
     float coarse = max(_VolGrid.x, fineHere);
-    float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + _VolPeak.z);
+    // (Since 2026-11-22 each step is taken so far into it, of however many fine steps it is, as a tile of blue noise has it
+    // for the pixel. Until then every pixel began its steps a part of eight fine steps in, by a pattern made of the pixel's
+    // place, and kept that part of eight for steps of any length. Steps are made longer in thin smoke and where they run
+    // short, to sixteen fine steps and far more; for those no pixel began in the rest of the step, and through thin dust
+    // the steps of a whole stretch of pixels fell together, in rings round the camera like a tree's. Steps shorter than
+    // eight fine steps were begun by the pattern folded over on itself, which at two fine steps is nearly no pattern at
+    // all, a fine checker through thin smoke walked whole (the crash along the runway of 2026-11-22, TODO.md, its entry
+    // 20:3x-22:5x). TestView -3: as until then; -4: so far into every step, by the pattern of until then.)
+    bool beganAsWas = _VolGrid.w < -2.5 && _VolGrid.w > -3.5;
+    float grain = _VolGrid.w < -2.5 && _VolGrid.w > -4.5 ? fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + _VolPeak.z)
+                : fract(texelFetch(_VolBlue, ivec2(mod(gl_FragCoord.xy, 64.0)), 0).r + 0.5 / 256.0 + _VolPeak.z);
     float shift = grain * 8.0;
-    float kFirst = t0 / finest - shift, kLast = t1 / finest - shift;
-    float k = ceil(kFirst / coarse) * coarse;
+    // (where the ray begins and ends, counted in fine steps from the camera; the first step, and those after it, are each
+    // taken where the step's own part, below, has them)
+    float tFirst = t0 / finest, tLast = t1 / finest;
+    float k = ceil((tFirst - (beganAsWas ? shift : grain * coarse)) / coarse) * coarse;
     float stride = coarse;
     bool fine = false, ended = false;
-    float left = _VolParams.y, clear = 0.0, last = -1.0e9, longer = 1.0, coarser = 0.0;
+    float left = _VolParams.y, clear = 0.0, lastAt = -1.0e9, prevAt = -1.0e9, longer = 1.0, coarser = 0.0;    // (lastAt, prevAt: where the last two steps were taken, in fine steps)
     float passed = 0.0;       // the most that the smoke passed over so far could have hidden (see _VolThin)
     float thinLonger = 1.0, thinRun = 0.0;     // how many times longer the steps are for thin smoke, and for how many steps it has been thin (see where they are made longer)
 
@@ -564,20 +578,24 @@ void main()
     vec4 heldGoing = vec4(0.5), heldTone = vec4(0.0), heldTurn = vec4(0.0), heldR1 = vec4(0.0), heldR2 = vec4(0.0), heldR3 = vec4(0.0), heldR4 = vec4(0.0), heldR5 = vec4(0.0);
     vec4 heldW1 = vec4(0.0), heldW2 = vec4(0.0), heldW3 = vec4(0.0), heldW4 = vec4(0.0), heldW5 = vec4(0.0);     // (the same of the grid before: see _VolDetailWas)
     float heldPlacesWas = 0.0;
+    float rimAt = -1.0e9, heldRim = 0.0;      // (where along the ray the smoke behind was last looked for, and how much of an outline that made it: see the smoke's surface)
     for (int i = 0; i < 288; i++)
     {
         rounds.x += 1.0;
         if (through < 0.02) break;
-        if (k >= kLast)
+        float part = beganAsWas ? shift : grain * stride;
+        if (k + part >= tLast)
         {
             // At the end of the ray, one more look right in front of whatever stopped it: smoke lying thin against a surface is not to be stepped over.
             if (fine || ended) break;
             ended = true;
-            k = floor((kLast - 0.01) / fineHere) * fineHere;
-            if (k < kFirst || k <= last) break;
+            part = beganAsWas ? shift : grain * fineHere;
+            k = floor((tLast - part - 0.01) / fineHere) * fineHere;
+            if (k + part < tFirst || k + part <= lastAt) break;
         }
-        last = k;
-        float t = (k + shift) * finest;
+        prevAt = lastAt;
+        lastAt = k + part;
+        float t = (k + part) * finest;
         vec3 p = ro + rdo * t;
         if (!fine)
         {
@@ -611,6 +629,7 @@ void main()
         if (reread) { heldGoing = textureLod(_Flow, p + 0.5, 0.0); heldAt = t; }
         vec4 going = heldGoing;
         vec2 wakeShown = vec2(0.0);      // (testing: see TestView 17 below)
+        float rimShown = 0.0;            // (testing: see TestView 25 below)
         vec3 gone = (going.xyz - 0.5) * _VolFlow.x;
         gone *= min(1.0, _VolFlow.z / max(length(gone), 1e-4));
         vec3 here = p * _VolSize.xyz + _VolOffset.xyz;
@@ -665,8 +684,14 @@ void main()
             smoke = mix(smoke, before4.r * 0.99611 + before4.g * 0.0038911, smokeFromWas);
             if (_VolFireGone.w >= 0.999) flame = mix(flame, before4.b * 0.99611 + before4.a * 0.0038911, smokeFromWas);
         }
-        vec3 fromWall = min(at, 1.0 - at);
-        smoke *= clamp(min(min(fromWall.x, fromWall.z), 1.0 - at.y) * 20.0, 0.0, 1.0);
+        // (Since 2026-11-22 by where the walk itself is in the box, not by where the smoke now here was when the grid was made:
+        // going by that, smoke carried on towards a wall, as a crash's cloud spreading fast is, came to the wall unthinned and
+        // ended on it, the wall's edge a straight line down the cloud on the screen, hard, and fixed there while the camera was
+        // (the crash along the runway of 2026-11-22, TODO.md 11:3x-19:2x item 8: its dust cut off down one side). TestView -1:
+        // as until then; -2: as now, through the same shader.)
+        vec3 inBox = _VolGrid.w < -0.5 && _VolGrid.w > -1.5 ? at : p + 0.5;
+        vec3 fromWall = min(inBox, 1.0 - inBox);
+        smoke *= clamp(min(min(fromWall.x, fromWall.z), 1.0 - inBox.y) * 20.0, 0.0, 1.0);
         // (A fire that burns where it is, fed from its fuel as fast as its gas rises off it, is the same from one grid to the next:
         // carried on with its gas between them, as smoke is, it rose off its fuel and dropped back on to it with each new grid. So
         // its flame, and how hot that is, are read where it is carried on to by less, or not at all: see _VolFireGone.w.)
@@ -755,7 +780,8 @@ void main()
             if (fineNow < stride)
             {
                 // Smoke. Its edge is somewhere since the last step, which was clear: back to just after that one, and on in fine steps.
-                k = max(k - stride + fineNow, ceil(kFirst / fineNow) * fineNow);
+                float partNow = beganAsWas ? shift : grain * fineNow;
+                k = max(beganAsWas ? k - stride + fineNow : (floor((k - stride + part - partNow) / fineNow) + 1.0) * fineNow, ceil((tFirst - partNow) / fineNow) * fineNow);
                 stride = fineNow;
                 fine = true;
                 clear = 0.0;
@@ -953,7 +979,34 @@ void main()
                 // whole until it was gone, a booster's column as it spread broke up into hard-edged tufts hanging in a haze,
                 // each the top of a lump still over the least: filmed, `srb2`.)
                 float surface = _VolSurface.x * smoothstep(0.3 * _VolSurfaceIn.y, _VolSurfaceIn.y, about);
-                float solid = smoothstep(_VolSurface.y * surface, _VolSurface.y * surface + mix(0.35, max(_VolSurface.w, 0.01), surface), fill - eaten * edge * _VolSurface.z - cut);
+                float over = fill - eaten * edge * _VolSurface.z - cut, ramp = max(_VolSurface.w, 0.01);
+                // The outline (since 2026-11-23). Cut as hard all round, the edge where a cloud meets the sky or the ground beyond
+                // it was a line cut round a card: "hard edge looks just a little too unrealsitic on the actual edges of the smoke
+                // from wherre the player can visibly see", the owner. In NASA's photographs of the Shuttle's launch clouds
+                // (KSC01pp0447, KSC-07pp2291, KSC-02pp0483) the lobes within a cloud are told from each other by their light
+                // and shade, crisp, while round its outline the smoke thins into the sky over a narrow rim, a few hundredths of
+                // a lobe. A real cloud's skin is as thin all over; it shows only where nothing of the cloud lies behind it. So:
+                // where, along the ray on from here, there is little smoke round about (looked for twice, so far and so much
+                // farther, never beyond what the ray stops at), the surface comes on over a wider band. Within the outline, the
+                // cloud behind, it is as hard as before. (Looked for again only once the ray has gone on a tenth of a coarse
+                // cell, as the coarse grids are read; and only in the band itself: inside the smoke's body none of this is done.)
+                if (_VolRim.x > ramp && over < _VolSurface.y * surface + _VolRim.x)
+                {
+                    if (abs(t - rimAt) > holdFor)
+                    {
+                        float rest = max(tLast * finest - t, 0.0);
+                        float d1 = min(_VolRim.y, rest), d2 = min(_VolRim.z, rest);
+                        vec3 a1 = at + rdo * d1, a2 = at + rdo * d2;
+                        float b1 = d1 > 0.0 && all(greaterThanEqual(a1, vec3(0.0))) && all(lessThanEqual(a1, vec3(1.0))) ? textureLod(_Around, a1, 0.0).r : 0.0;
+                        float b2 = d2 > 0.0 && all(greaterThanEqual(a2, vec3(0.0))) && all(lessThanEqual(a2, vec3(1.0))) ? textureLod(_Around, a2, 0.0).r : 0.0;
+                        float most = max(b1, b2);
+                        heldRim = 1.0 - smoothstep(0.3 * _VolSurfaceIn.y, _VolSurfaceIn.y, 1.0 - exp(-most * most * _VolParams.x * _VolPeak.w));
+                        rimAt = t;
+                    }
+                    ramp = mix(ramp, _VolRim.x, heldRim);
+                    rimShown = heldRim;
+                }
+                float solid = smoothstep(_VolSurface.y * surface, _VolSurface.y * surface + mix(0.35, ramp, surface), over);
                 sigma = mix(sigma, max(smoke * _VolParams.x, surface * _VolSurfaceIn.x / _VolPeak.w) * solid * shows, surface);
             }
             if (_VolGrid.w > 0.5 && (_VolGrid.w < 1.5 || _VolGrid.w > 2.5)) sigma = smoke * _VolParams.x * shows;      // (testing: the smoke as it is on the grid, not cut into)
@@ -1073,7 +1126,7 @@ void main()
             // flame the ray goes back to just after the last step, which was in thin smoke, so that the flame begins where it does: begun a
             // long step late, flame inside thin smoke was speckled. Thick smoke's edge is not gone back for: inside a cloud, where the steps
             // are made longer most, going back for it cost more time than it saved and made the picture no better.)
-            if (thinLonger > 1.5 && (burning > 0.0 || (sigma + burning) * stride * finest > 0.030)) { float strideWas = stride; stride /= thinLonger; thinLonger = 1.0; thinRun = 0.0; if (burning > 0.0) { k += stride - strideWas; continue; } }
+            if (thinLonger > 1.5 && (burning > 0.0 || (sigma + burning) * stride * finest > 0.030)) { float strideWas = stride; stride /= thinLonger; thinLonger = 1.0; thinRun = 0.0; if (burning > 0.0) { k = beganAsWas ? k + stride - strideWas : (floor((prevAt - grain * stride) / stride) + 1.0) * stride; continue; } }
             if (_VolGrid.w < 0.5 && sigma + burning <= 0.0)
             {
                 thinRun = flame > 0.0 ? 0.0 : thinRun + 1.0;
@@ -1279,7 +1332,8 @@ void main()
                 lit += hotS * ((0.55 + 2.2 * h * h * h) * smoothstep(_VolFireShine.x, _VolFireShine.x + 0.27, heatS) * _VolFireShine.y);
             }
             if (_VolGrid.w > 0.5 && _VolGrid.w < 2.5) { lit = vec3(0.45); burning = 0.0; }                      // (testing: no light and no flame)
-            if (_VolGrid.w > 23.5 && _VolGrid.w < 24.5) { lit = mapSeen; burning = 0.0; }      // (testing: 24 the sun's-eye picture as looked up: off it, where on it in stripes; on it, red as far behind the nearest solid thing, green as far in front, blue the distance in hundreds of metres)
+            if (_VolGrid.w > 24.5 && _VolGrid.w < 25.5) { lit = mix(lit, vec3(1.0, 0.1, 0.7), rimShown); burning = 0.0; }      // (testing: 25 where the outline is softened, magenta by how much)
+            else if (_VolGrid.w > 23.5 && _VolGrid.w < 24.5) { lit = mapSeen; burning = 0.0; }      // (testing: 24 the sun's-eye picture as looked up: off it, where on it in stripes; on it, red as far behind the nearest solid thing, green as far in front, blue the distance in hundreds of metres)
             else if (_VolGrid.w > 22.5 && _VolGrid.w < 23.5) { lit = vec3(1.0 - solidLit, solidLit, 0.0) * (_VolSunMapAlong.w > 0.5 ? 1.0 : 0.3); burning = 0.0; }      // (testing: 23 what stands in the sun's way: red in its shadow, green not, dim where this patch has no sun's-eye picture)
             else if (_VolGrid.w > 16.5) { lit = mix(lit, vec3(1.0, 0.12, 0.08), min(wakeShown.x * 1.5, 1.0)) + vec3(0.0, min(wakeShown.y * 0.3, 0.8), 0.0); burning = 0.0; }      // (testing: 17 where the wakes are)
             else if (_VolGrid.w > 14.5) burning = 0.0;                 // (testing: 15 everything but the flame,

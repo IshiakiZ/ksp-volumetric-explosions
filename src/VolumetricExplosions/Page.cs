@@ -35,6 +35,7 @@ namespace VolumetricExplosions
         static float writeAt = -1f;
         static readonly CultureInfo Plain = CultureInfo.InvariantCulture;
         static readonly string[] Breezes = { "still", "as it comes", "always some" };
+        static readonly string[] FluidQualities = { "auto", "lowest", "low", "medium", "high" };
 
         static One Toggle(string key, string label, bool installed, Func<bool> get, Action<bool> set, string hint, bool fine = false) =>
             new One { Key = key, Fine = fine, Get = () => get(), Set = v => set((bool)v), Written = () => get() ? "true" : "false", Made = new object[] { "toggle", label, installed, hint } };
@@ -88,6 +89,13 @@ namespace VolumetricExplosions
 
                 One on = Toggle("enabled", "Volumetric Explosions", true, () => Settings.Enabled, v => Settings.Enabled = v, "Off: the game's own explosions, from the next flight.");
                 Add(on);
+                // (since 2026-11-24: the simulated air, see Fluid/Lab.cs)
+                Add(Toggle("simulated_air", "Fire and smoke as simulated air", true, () => Settings.Fluid, v => Settings.Fluid = v, "A blast's fireball, its cloud, its burning fragments and the fire it leaves, and rocket engines' smoke, worked out as moving air on the graphics card (Direct3D 11 so far). Off, or where that cannot run: as particles, as before. From the next flight."));
+                One fluidQuality = new One { Key = "simulated_air_quality", Get = () => Mathf.Max(0, Array.IndexOf(FluidQualities, (Settings.FluidQuality ?? "auto").Trim().ToLowerInvariant())),
+                                             Set = v => Settings.FluidQuality = FluidQualities[Mathf.Clamp((int)v, 0, FluidQualities.Length - 1)], Written = () => Settings.FluidQuality };
+                fluidQuality.Made = choice.Invoke(mod, new object[] { "simulated_air_quality", "How finely the air is worked out", 0, FluidQualities, "auto times the graphics card at this work when the game starts and takes the finest level it is fast enough for (the log says which); on a card too slow for any, fire and smoke are made of particles as before. A level named here is used whatever the card. lowest: 24 cells of 5 m each way, for a laptop's built-in graphics; low: 32 of 3.5 m, for a laptop's graphics card; medium: 48 of 2.5 m; high: 64 of 2 m, for a fast desktop graphics card. From the next flight." });
+                fluidQuality.Value = fluidQuality.Made.GetType().GetProperty("Value");
+                all.Add(fluidQuality);
                 Head("How they look");
                 Add(Slider("quality", "Quality", 1f, 0.2f, 3f, 2, () => Settings.Quality, v => Settings.Quality = v, "How many particles, and how finely the smoke is stepped through: 0.2 light to 3 heavy."));
                 Add(Slider("max_particles", "Most particles at once", 30000f, 2000f, 120000f, 0, () => Settings.MaxParticles, v => Settings.MaxParticles = Mathf.RoundToInt(v), "The most particles alive in the scene at once.", true));

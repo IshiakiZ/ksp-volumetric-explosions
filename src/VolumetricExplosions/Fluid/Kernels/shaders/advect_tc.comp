@@ -1,0 +1,34 @@
+// Texture coordinates carried by the air, for detail finer than the grid.
+// Fine noise drawn at fixed places would stand still while the smoke blew through it. So two layers of coordinates
+// are advected with the velocity: each remembers where its air was when the layer last started afresh, and the noise
+// is looked up there, so its lumps travel, shear and roll with the flow. A layer is started afresh every period (the
+// flow would otherwise stretch it into streaks); the two do so half a period apart and are cross-faded, each at
+// full weight when it is mid-life and at none when it restarts.
+// Stored as a displacement in metres (where the air was, minus where the cell is): small numbers, so half floats
+// keep centimetres wherever the window is.
+// The fourth number is the strain the air has been through since the layer's fresh start: the strain rate summed
+// along its path (uStrainPer times what sgs.comp wrote is one step's worth, in units of the strain at which the
+// picture counts a layer for half: detail.glsl; 0 = not kept).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "grid.glsl"
+#include "round.glsl"
+uniform sampler3D uTc0, uTc1;
+uniform vec2 uFresh;        // per layer: 1 = start afresh this step
+uniform sampler3D uSgsT;    // the speed of the eddies the grid cannot hold (sgs.comp): the strain rate times a length
+uniform float uStrainPer;
+layout(rgba16f, binding = 0) uniform writeonly image3D oTc0;
+layout(rgba16f, binding = 1) uniform writeonly image3D oTc1;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uN))) return;
+    vec3 p = vec3(c + uShift) + 0.5;                         // this cell's place in the window as it was, cells
+    vec3 q = trace(p, uDt / uH);                             // where its air was a step ago
+    vec3 uvw = q / vec3(uN);
+    bool inside = all(greaterThan(uvw, vec3(0.0))) && all(lessThan(uvw, vec3(1.0)));
+    vec3 moved = (q - p) * uH;                               // metres from here to there
+    vec4 more = vec4(moved, uStrainPer * texelFetch(uSgsT, c, 0).r);
+    vec4 was0 = vec4(0.0), was1 = vec4(0.0);
+    if (inside) { was0 = texture(uTc0, uvw); was1 = texture(uTc1, uvw); }
+    imageStore(oTc0, c, uFresh.x > 0.5 ? vec4(0.0) : toHalf(more + was0, c, 14));
+    imageStore(oTc1, c, uFresh.y > 0.5 ? vec4(0.0) : toHalf(more + was1, c, 15));
+}

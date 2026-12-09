@@ -1,0 +1,53 @@
+// (p159, Tune.HoldBack) The hold's take-back, block by block. The carrying's second stage holds MacCormack's answer
+// between the least and the most of the eight cells it was read between (advect_scalar.comp), and where that answer
+// rippled under nothing by a sharp edge, the hold made smoke from nothing: 0.59 kg of a young nuclear cloud's 157 kg of
+// white a step (session 256, hr1 at 20 s, replayed offline by carry_check.py), and a launch's pad cloud nothing to
+// speak of. Here each block of 4 x 4 x 4 smoke cells adds up what the hold changed in it (uDA, uDB: per volume, from
+// the second stage, HOLD 1) and what it then holds (per volume, from the carried volumes), and react.comp scales the
+// block's cells by 1 - the one over the other: what was made is taken back where it was made, from what is there in
+// proportion to how much, so nothing goes under nothing and the rest of the window is not touched. Offline, block by
+// block it gave back MacCormack's own sums to the gram (white -0.051 % a step where the hold made +0.324 %), the
+// middle cell holding any white scaled by 0.06 %. Fuel and burnt gas (y, z) and the four smokes; the heat and the water
+// vapour are kept over the air round them and may be under nothing: with Tune.HoldSigned (p159b) each cell gives back
+// in proportion to the size of its excess (x, w here: the per-volume heat 1 - Ta/T and the vapour per volume).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uM;           // smoke cells
+uniform ivec3 uHN;          // blocks: uM / 4, rounded up
+uniform float uTAmb;
+uniform sampler3D uDA, uDB, uA, uB;
+// (p189, Tune.HoldOpen) 1 = the open cells alone. A solid cell (the ground inside a window: a pad's deck, the land round
+// it) is carried like any other, but react.comp then puts in it a copy of the open cell over it, for the carrying to
+// read, and scales only the open cells by the block's take-back: what the hold changed in the copies, and what they
+// held, are thrown away, yet counted here they set how much the open cells of a block on the ground gave back.
+// (Found 2026-12-08: p186b held 7 to 13% less white smoke in the pad's 2 m window than as shipped, all in the lowest
+// 6 m, where the window reaches under the land; session 358. With this the ways of carrying held the same to 2%,
+// session 359; on by default from then.)
+uniform sampler3D uSolid;
+uniform float uHoldOpen;
+// (p191, Tune.GroundBack: what the carrying left in the land's cells given back to the open cells over them, through
+// this take-back. Tried 2026-12-08 and taken out: the land's cells' gains are the copies' bookkeeping, session 361.)
+layout(rgba32f, binding = 0) uniform writeonly image3D oHDA;
+layout(rgba32f, binding = 1) uniform writeonly image3D oHDB;
+layout(rgba32f, binding = 2) uniform writeonly image3D oHPA;
+layout(rgba32f, binding = 3) uniform writeonly image3D oHPB;
+void main() {
+    ivec3 h = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(h, uHN))) return;
+    vec4 dA = vec4(0.0), dB = vec4(0.0), pA = vec4(0.0), pB = vec4(0.0);
+    for (int k = 0; k < 64; k++) {
+        ivec3 c = h * 4 + ivec3(k & 3, (k >> 2) & 3, k >> 4);
+        if (all(lessThan(c, uM))) {
+            if (uHoldOpen > 0.5 && texture(uSolid, (vec3(c) + 0.5) / vec3(uM)).r > 0.5) continue;
+            vec4 A = texelFetch(uA, c, 0), B = texelFetch(uB, c, 0);
+            float w = uTAmb / max(uTAmb + A.x, 0.25 * uTAmb);      // per kilogram to per volume, as cons.comp
+            dA += texelFetch(uDA, c, 0);
+            dB += texelFetch(uDB, c, 0);
+            pA += vec4(abs(A.x) * w / uTAmb, A.y * w, A.z * w, abs(A.w) * w);
+            pB += B * w;
+        }
+    }
+    imageStore(oHDA, h, dA);
+    imageStore(oHDB, h, dB);
+    imageStore(oHPA, h, pA);
+    imageStore(oHPB, h, pB);
+}

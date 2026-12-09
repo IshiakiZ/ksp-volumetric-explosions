@@ -419,8 +419,11 @@ def packed_shader(which, programs, pattern, number_base):
     one["m_NameIndices"] = [{"first": name, "second": number[name]} for name in sorted(number)]
     state = one["m_State"]
     source, dest = spec.get("blend", (1.0, 10.0))
-    for key, value in (("srcBlend", source), ("destBlend", dest), ("srcBlendAlpha", source), ("destBlendAlpha", dest)):
-        state["rtBlend0"][key]["val"] = value
+    # (every render target alike: the blend is the pattern's one for all, but a shader drawing to several, as spraysplat's
+    # two volumes, must add on each; p173b)
+    for rt in range(8):
+        for key, value in (("srcBlend", source), ("destBlend", dest), ("srcBlendAlpha", source), ("destBlendAlpha", dest)):
+            state["rtBlend%d" % rt][key]["val"] = value
     state["zWrite"]["val"] = spec.get("zwrite", 0.0)                 # (1: the sea, which is solid and writes how far off it is)
     state["zTest"]["val"] = spec.get("ztest", 8.0)
     state["culling"]["val"] = spec.get("cull", 1.0)

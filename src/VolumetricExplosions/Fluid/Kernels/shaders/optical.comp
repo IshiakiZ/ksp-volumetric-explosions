@@ -1,0 +1,118 @@
+// Simulation scalars -> optical properties per fine cell.
+// O = (extinction 1/m, absorption 1/m, dust extinction 1/m, absorption x T excess of what glows, kK/m): all linear, so
+// mip levels and every interpolation average correctly. The temperature is carried times the absorption because it
+// is the soot's temperature that matters: half-way between a glowing cell and clear air there is half the soot, and
+// it is as hot as before, not half as hot (read it back with hotK() in scene.glsl).
+// Absorption is stored directly: for albedo 0.9999 the difference extinction - scattering would vanish in half floats.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uM;
+uniform float uRhoAmb, uTAmb;
+uniform sampler3D uA, uB;
+uniform vec4 uMEC;      // mass extinction coefficient m2/g: soot, white, water, dust
+// Of a heavy load of dust it is the fine part that is seen: a grain's share of the light goes with its face, its
+// weight with its bulk, and a gram of millimetre grains hides a two-hundredth of what a gram of fine dust hides.
+// The load counts in full while it is light and for no more than this, g/kg, however heavy (0 = all of it counts).
+// (A collapse's cloud at its true weight, 300 g/kg, was eight hundred optical depths to the cell: black, with pale
+// flecks where the lumps thinned it. ksp/build/run_s101, v_building2.)
+uniform float uDustSeen;
+uniform vec4 uAbs;      // 1 - single-scattering albedo of each
+uniform float uSeg, uSegFuel, uSegMax, uSegAir;    // as in react.comp: flame gas glows at its own temperature
+uniform float uClump;       // thickness of the sheets the soot of a flame lies in, m (0 = spread evenly through the cell)
+// (p103) uOwnNear: the own-gas rule holds only where a fire's gas this many kelvin over the air is in the cell or next
+// to it (0 = wherever fuel is near). uOwnTrue: 1 = no more heat is taken for a gas's own than a fire's gas can carry.
+uniform float uOwnNear, uOwnTrue;
+// (p137b, a blast's windows only) how far a fire's gas with no fuel left counts as flame gas, as in react.comp
+uniform float uOwnBurnt;
+
+// ---- the gas of a flame, at its own temperature ----
+// A cell at the edge of a fireball is part fireball and part air, not an even lukewarm mix: the grid cannot hold the
+// edge, but the edge is there. How much of the cell is not fresh air is known (fuel + products, by mass), so the
+// temperature of that part is known too: the cell's excess over the air divided by that share. It is that gas which
+// ignites, glows, burns its soot and radiates. This holds while a flame is near (fuel in this cell or one next to
+// it); smoke whose fire is out has had time to mix and is taken at the cell's own temperature.
+// Returns how many times hotter (above the air) the cell's own gas is than the cell's mean; w = how far the cell
+// counts as flame gas (0 to 1); lab = how far it holds gas of a fire at all, burning or burnt out (0 to 1).
+// (p103) How far a cell's heat can be its own gas's: in full up to the hottest a fire's gas is, with the excess air it
+// carries (SegMax, FlameAir), and not at all at twice that. Past it the heat came from elsewhere: a fragment's or a
+// wreck's fire, which brands.comp lays with no gas of its own, in smoke holding a trace of an exhaust's (on Duna, where
+// nothing burns, the climb's unburnt fuel stays in the column for good). 1 with uOwnTrue off.
+float ownTrue(vec4 A) {
+    if (uOwnTrue < 0.5) return 1.0;
+    float hot = uSegMax * (1.0 + uSegAir);
+    return 1.0 - smoothstep(hot, 2.0 * hot, A.x / max(A.y + A.z, 1e-6));
+}
+float ownGas(ivec3 c, vec4 A, out float w, out float lab) {
+    w = 0.0; lab = 0.0;
+    float p = A.y + A.z;
+    if (uSeg <= 0.0 || p <= 0.5 * uSeg) return 1.0;
+    lab = smoothstep(0.5 * uSeg, uSeg, p);
+    if (A.x <= 0.0) return 1.0;
+    float f = A.y / p;
+    float tr = ownTrue(A), near = lab * tr * A.x;      // (p103) the hottest fire's gas here or next door, K over the air
+    for (int k = 0; k < 6; k++) {
+        ivec3 n = c + ivec3(k == 0 ? 1 : k == 1 ? -1 : 0, k == 2 ? 1 : k == 3 ? -1 : 0, k == 4 ? 1 : k == 5 ? -1 : 0);
+        if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uM))) continue;
+        vec4 An = texelFetch(uA, n, 0);
+        f = max(f, An.y / max(An.y + An.z, 1e-4));
+        if (uOwnNear > 0.0) near = max(near, smoothstep(0.5 * uSeg, uSeg, An.y + An.z) * ownTrue(An) * An.x);
+    }
+    w = max(clamp(f / uSegFuel, 0.0, 1.0), uOwnBurnt) * lab * tr;
+    // (p103) An edge that has not mixed is the edge of a fresh, hot fire: smoke far from any has had time to mix,
+    // whatever fuel is left in it (a trace of the climb's exhaust in a Duna crash's smoke, +7 to +94 K, was drawn at
+    // 2,830 K: session 192, ksp/build/owngas_rules.py)
+    if (uOwnNear > 0.0) w *= smoothstep(0.5 * uOwnNear, uOwnNear, near);
+    // (A flame in air is not at the temperature of a perfect mixture: its gas carries excess air with it, a fixed
+    // share of its own mass, which is what puts sooty air-fed flames near 1,700 K and not 2,400 K.)
+    return min(mix(1.0, 1.0 / min(p * (1.0 + uSegAir), 1.0), w), max(uSegMax / A.x, 1.0));
+}
+// The thin tail. A real cloud of smoke or steam ends within centimetres: turbulence folds clean air and smoke together
+// without mixing them, and the edge of a launch cloud in a photograph is as hard as a cauliflower's. A grid cannot
+// hold that: every step of carrying the smoke leaks a little into the next cell, and round each dense cloud lies a
+// skirt a few cells wide at a few hundredths of its density, which the eye sees as fog (a dense cloud's visible
+// edge is where it is a hundredth as dense as inside). So smoke far thinner than the smoke around it is taken for
+// that leak and dropped: thinner than uHazeCut of the mean over the 8 or the 32 cells about (whichever is more),
+// fading out below that to nothing at 0.15 of it. Thin smoke with nothing dense near it is left alone.
+uniform sampler3D uOwasA, uOwasB;      // the optical volume as it was last made, averaged over 8 cells and over 32
+uniform float uHazeCut;                // 0 = keep everything
+uniform float uHfO;                    // a smoke cell's size, m
+// (p173, Tune.SeaParts) A blast at sea's drops, flown as parcels (sprayparts.comp) and laid into the window's air cells
+// (spraysmooth.comp): x the light they stop there, m2. Scattered all but uAbs.z of it, as the air's own water is.
+uniform sampler3D uSprayD;
+uniform vec4 uSprayOpt;                // x 1: there are some, y 1 / an air cell's room, m-3, z the most extinction they add, 1/m
+layout(rgba16f, binding = 0) uniform writeonly image3D oO;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uM))) return;
+    vec4 A = texelFetch(uA, c, 0), B = max(texelFetch(uB, c, 0), vec4(0.0));
+    float rho = uRhoAmb * uTAmb / (uTAmb + A.x);
+    if (uDustSeen > 0.0) B.w = uDustSeen * (1.0 - exp(-B.w / uDustSeen));
+    vec4 ext = B * rho * uMEC;                       // (g/kg * kg/m3) * m2/g = 1/m
+    float st = ext.x + ext.y + ext.z + ext.w;
+    float w, lab;
+    float own = ownGas(c, A, w, lab), ex = A.x * own;
+    if (w > 0.0 && uClump > 0.0 && ex > 0.0) {
+        // the soot of a flame lies in thin sheets with gaps between: far more gets through than if it were spread out
+        // (react.comp, kirOf). The sheets fill the share of the cell's volume that its own gas does.
+        float q = 1.0 / own, Th = uTAmb + ex;
+        float fv = q * Th / (q * Th + (1.0 - q) * uTAmb);
+        float tc = ext.x * uClump / max(fv, 1e-3);
+        ext.x *= mix(1.0, tc > 1e-3 ? (1.0 - exp(-tc)) / tc : 1.0, w);
+        st = ext.x + ext.y + ext.z + ext.w;
+    }
+    float ab = dot(ext, uAbs);
+    if (uSprayOpt.x > 0.5) {
+        float es = min(max(texture(uSprayD, (vec3(c) + 0.5) / vec3(uM)).x, 0.0) * uSprayOpt.y, uSprayOpt.z);
+        st += es;
+        ab += es * uAbs.z;
+    }
+    float keep = 1.0;
+    if (uHazeCut > 0.0 && st > 0.0) {
+        vec3 uvw = (vec3(c) + 0.5) / vec3(uM);
+        float around = max(texture(uOwasA, uvw).r, texture(uOwasB, uvw).r);
+        keep = smoothstep(0.15 * uHazeCut, uHazeCut, st / max(around, 1e-9));
+        // (only what is see-through cell by cell: beside a very dense core, smoke at a tenth of its density is still
+        // a solid face, and cutting it left dark bites in a launch cloud's foot)
+        keep = max(keep, smoothstep(0.1, 0.4, st * uHfO));
+    }
+    imageStore(oO, c, vec4(st, ab, ext.w, ab * ex * 1e-3) * keep);
+}

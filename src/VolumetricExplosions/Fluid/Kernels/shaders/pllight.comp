@@ -1,0 +1,33 @@
+// Light from the analytic plume(s) arriving at each lighting cell, as a vector irradiance (lux, luminance-weighted):
+// sum over plume segments of I * l / |l|^3, attenuated by the smoke in between (one cone through the mip chain).
+// The diffusion solve takes it as boundary irradiance on faces that look at the flame, so the flame lights the
+// billows facing it, and that light then diffuses through the cloud like any other.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "scene.glsl"
+#include "plume.glsl"
+uniform ivec3 uDN;
+uniform int uDR;
+uniform float uDH, uGeff;
+layout(rgba16f, binding = 0) uniform writeonly image3D oPL;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec3 P = (vec3(c) + 0.5) * uDH;
+    vec3 E = vec3(0.0);
+    for (int i = 0; i < uNumPl; i++) for (int s = 0; s < PL_SEG; s++) {
+        vec4 seg = plumeSegment(i, s);
+        vec3 l = seg.xyz - P;
+        float d = max(length(l), 2.0 * uDH);
+        vec3 ld = l / max(length(l), 1e-6);
+        // smoke between here and the flame: start beyond this cell's own surface layer
+        float tau = 0.0, t = 2.0 * uDH, step = 1.5 * uDH;
+        for (int k = 0; k < 10 && t < d; k++) {
+            vec3 q = (P + ld * t) / uBox;
+            vec2 o = textureLod(uO, q, log2(float(uDR)) + log2(step / uDH)).rg;
+            tau += (o.r - uGeff * max(o.r - o.g, 0.0)) * min(step, d - t);
+            t += step; step *= 1.5;
+        }
+        E += ld * seg.w / (d * d) * exp(-tau);
+    }
+    imageStore(oPL, c, vec4(E, 0.0));
+}

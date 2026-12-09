@@ -45,7 +45,10 @@ namespace VolumetricExplosions
         /// </summary>
         public static bool Smoking(in Trail trail)
         {
-            if (Air.Instance == null || Assets.Volume == null || !Settings.Volume) return false;
+            if (Air.Instance == null) return false;
+            // (since 2026-11-24: the simulated air's, where that runs: see Fluid/Lab.cs)
+            if (Lab.On) return Lab.Trail(trail);
+            if (Assets.Volume == null || !Settings.Volume) return false;
             int f = Time.frameCount;
             if (f != frame)
             {
@@ -144,13 +147,34 @@ namespace VolumetricExplosions
         }
 
         // (at most so many puffs a frame for all the trails together, as the air has room: a crash's hundred pieces are a few hundred particles a
-        // second, not thousands)
+        // second, not thousands. Since 2026-11-23 so many more as the air's room shortens each puff's life, as many alive at once: see
+        // Site.Laying. Settings.TestTrail 1 or 3: as until then.)
         const int MostPuffs = 120;
         static int puffFrame = -1, puffsLeft, held;          // (held: puffs promised this frame to bursts not laid yet, see Burst)
+        static float asked, askedLast, left = -1f, leftLast = -1f;  // (what the trails asked for this frame and the last, and what was left for them: see Share)
         static void PuffFrame()
         {
             int f = Time.frameCount;
-            if (f != puffFrame) { puffFrame = f; puffsLeft = Mathf.RoundToInt(MostPuffs * Air.Room()); held = 0; }
+            if (f == puffFrame) return;
+            askedLast = asked; leftLast = left; asked = 0f; left = -1f;
+            puffFrame = f;
+            bool before = Settings.TestTrail == 1f || Settings.TestTrail == 3f;
+            puffsLeft = Mathf.RoundToInt(MostPuffs * Air.Room() / (before ? 1f : Site.Shortened()));
+            held = 0;
+        }
+
+        /// <summary>
+        /// (Since 2026-11-23, for Site.TakeTrails.) The share of what it asks for this frame (ASKS, puffs) that each trail may have, all
+        /// alike: nine tenths of what was left for the trails in the frame before, over what they all asked for in it. Where a crash's
+        /// pieces ask for more than the frame's puffs, each is laid the sparser and its puffs the wider (Site.Laying). Until then the
+        /// first in the list had all it asked for and the last none: whole trails missing.
+        /// </summary>
+        internal static float Share(float asks)
+        {
+            PuffFrame();
+            if (left < 0f) left = Mathf.Max(0, puffsLeft - held);
+            asked += asks;
+            return askedLast > 0.9f * leftLast && askedLast > 0f ? Mathf.Clamp(0.9f * Mathf.Max(leftLast, 0f) / askedLast, 0.05f, 1f) : 1f;
         }
 
         internal static bool Puff()
@@ -204,6 +228,32 @@ namespace VolumetricExplosions
             return !(Mathf.Abs(at.x - mx) > hx + margin || Mathf.Abs(at.y - my) > hy + margin || Mathf.Abs(at.z - mz) > hz + margin);
         }
 
+        /// <summary>
+        /// (Since 2026-11-23, for every trail laid by a thing as it flies: a blast's thrown pieces (Pieces), a burning wreck's
+        /// (Wreckage), and those other mods say (TakeTrails).) How many puffs a second a thing going SPEED lays for them to lie
+        /// SPACING apart: at least LO and at most HI a second, as the air has room; WIDE how much wider each is then to be laid, so
+        /// that they touch still where it may not have as many as that takes, and SHORTER how much shorter-lived, the fuller the
+        /// air. (A widened puff is the fainter: see Trail and TrailPuff.)
+        /// Until then the air's room thinned a trail by its puffs alone: in a big crash's fire, twenty-odd thousand particles of
+        /// thirty thousand, to a fifth of them, as far apart as five: strings of dark beads across the sky, in
+        /// ksp-volumetric-explosions issue 3's pictures and in the films of 2026-11-23, where the photographs of falling wreckage
+        /// (Challenger's pieces, 28 January 1986) show each piece drawing one unbroken line. Now a full air shortens a trail first
+        /// and widens its puffs up to twice, and only past that lays them apart. Settings.TestTrail 3: as until then. SHARE: what
+        /// share of the frame's puffs the trails other mods say may have (Trails.Share), 1 for the rest.
+        /// </summary>
+        internal static float Laying(float speed, float spacing, float lo, float hi, out float wide, out float shorter, float share = 1f)
+        {
+            float q = Mathf.Clamp(Settings.Quality * Air.Room(), 0.15f, 1.5f);
+            float want = speed / Mathf.Max(spacing, 0.01f);
+            float most = hi * Mathf.Clamp(q, 0.4f, 1.5f) * share;
+            wide = want > most ? Mathf.Min(2f, want / Mathf.Max(most, 1e-3f)) : 1f;
+            shorter = Shortened();
+            return Mathf.Max(lo * q * share, Mathf.Min(want, most));
+        }
+
+        /// <summary>(Since 2026-11-23.) How much shorter-lived a trail's puffs are laid as the air fills: see Laying.</summary>
+        internal static float Shortened() => Mathf.Clamp(Settings.Quality * Air.Room(), 0.35f, 1f);
+
         /// <summary>Each trail said this frame that is in or near this patch of air, and not had by another: puffs along the way it came. And each burst said that is (see Trails.Burst): all its puffs at once.</summary>
         void TakeTrails(float dt)
         {
@@ -213,6 +263,9 @@ namespace VolumetricExplosions
             if (FlightGlobals.currentMainBody != body) return;
             float lasting = Mathf.Max(0.3f, Settings.Smoke);
             int f = Time.frameCount;
+            // (what lies and burns under time warp lays the smoke of the time skipped as well, up to eight steps' worth, as a fire does:
+            // see Warp)
+            float over = Mathf.Min(dt + skip, 8f * dt);
             // (the bursts first: their puffs were promised them when they were said, see Trails.Burst)
             if (Trails.Bursts.Count > 0) TakeBursts(f, lasting);
             if (!trails) return;
@@ -235,23 +288,47 @@ namespace VolumetricExplosions
                 // A puff for every so much of the way (so that a fast piece leaves a trail and not a row of balls), and so many a second
                 // where it is still: more for flame than for smoke, and few for a wisp.
                 float size = Mathf.Clamp(tr.size, 0.05f, 2f);
-                // (flame is laid closer than smoke, and a wisp sparsely: a hundred pieces each laying a puff every few metres is a few hundred
-                // particles a second)
-                float spacing = tr.fire > 0.01f ? Mathf.Max(0.6f, size * 1.6f) : Mathf.Max(1.2f, size * 2.4f);
                 float rate = (tr.fire > 0.01f ? 14f * tr.fire : 0f) + 7f * Mathf.Clamp01(tr.smoke);
-                float due = was.due + (moved / spacing) * Mathf.Lerp(0.15f, 1f, Mathf.Clamp01(tr.smoke + tr.fire)) + rate * dt;
-                due *= q;
-                int n = Mathf.Min(6, (int)due);
+                // (Since 2026-11-23 as many along the way as it takes for its puffs to touch, nine tenths of a puff's radius apart, each
+                // where the thing was when it fell due; a wisp as close, and the thinner for it, not the sparser; and the air's room
+                // shortening the trail before it thins it: see Laying. Until then a puff every 1.2 m and more for smoke, six times as
+                // far for a wisp, every one of a step's at its end, and a fifth as many where a crash's fire filled the air, its puffs
+                // half a metre across: a string of dark beads behind each piece. Settings.TestTrail 1 or 3: as until then.)
+                bool before = Settings.TestTrail == 1f || Settings.TestTrail == 3f;
+                float wide = 1f, shorter = 1f, thin = 1f, due, began = was.due;
+                if (before)
+                {
+                    // (flame is laid closer than smoke, and a wisp sparsely: a hundred pieces each laying a puff every few metres is a few
+                    // hundred particles a second)
+                    float spacing = tr.fire > 0.01f ? Mathf.Max(0.6f, size * 1.6f) : Mathf.Max(1.2f, size * 2.4f);
+                    due = (was.due + (moved / spacing) * Mathf.Lerp(0.15f, 1f, Mathf.Clamp01(tr.smoke + tr.fire)) + rate * over) * q;
+                }
+                else
+                {
+                    // (a puff's radius as TrailPuff lays it, on the mean: a flame's narrower than a smoke's, a slow thing's narrower; at
+                    // most 20 a second for a speck of grit, 80 for a piece a metre across, half as many again with flame)
+                    float slow = Mathf.Clamp01(1f - going.magnitude / 8f);
+                    float r0 = (tr.fire > 0.01f ? 1.1f * size * (1f + 0.6f * tr.fire) + 0.05f : 1.4f * size + 0.12f) * Mathf.Lerp(1f, 0.6f, slow);
+                    float most = Mathf.Lerp(20f, 80f, Mathf.Clamp01((size - 0.05f) / 0.45f)) * (tr.fire > 0.01f ? 1.5f : 1f);
+                    // (all the trails alike the sparser where together they ask for more puffs than the frame has: see Trails.Share)
+                    float speed = moved / dt;
+                    float share = Trails.Share(Laying(speed, 0.9f * r0, 0f, most, out _, out _) * dt + rate * over * q);
+                    due = was.due + Laying(speed, 0.9f * r0, 0f, most, out wide, out shorter, share) * dt + rate * over * q * share;
+                    // (lying two deep along the way, each puff about half what one alone was: as dark as a bead was, not twice)
+                    thin = Mathf.Lerp(0.55f, 1f, slow);
+                }
+                int n = Mathf.Min(skip > 0f ? 24 : 6, (int)due);
                 for (int j = 0; j < n; j++)
                 {
-                    float s = n == 1 ? 1f : (j + 1f) / n;
-                    if (!Trails.Puff() || !TrailPuff(Vector3.Lerp(from, at, s), going, size, tr, lasting)) { n = j; break; }
+                    // (as until 2026-11-23 a step's puffs spread evenly over it; since, each where the count fell due on the way)
+                    float s = before ? (n == 1 ? 1f : (j + 1f) / n) : Mathf.Clamp01((j + 1f - began) / Mathf.Max(due - began, 1e-4f));
+                    if (!Trails.Puff() || !TrailPuff(Vector3.Lerp(from, at, s), going, size, tr, lasting, wide, shorter, thin)) { n = j; break; }
                 }
                 // (and the flame at the head of a thing that flies burning, in every frame: see Head)
                 if (tr.fire > 0.01f && going.sqrMagnitude > 1f && !vacuum && Settings.TestSoot < 1f && Settings.TryX != 0f)
                     Head(at.x, at.y, at.z, going.x, going.y, going.z, size * Mathf.Clamp01(0.4f + tr.fire), (byte)Mathf.Clamp(tr.tint, 0, FireKinds - 1));
                 // (what could not be laid this frame is not saved up: a trail is thinner when the air is full, not laid in a lump later)
-                Trails.laid[tr.id] = new Trails.Laid { last = tr.at, due = Mathf.Min(1f, (due - n) / Mathf.Max(q, 0.01f)), seen = f };
+                Trails.laid[tr.id] = new Trails.Laid { last = tr.at, due = before ? Mathf.Min(1f, (due - n) / Mathf.Max(q, 0.01f)) : Mathf.Min(1f, due - n), seen = f };
             }
         }
 
@@ -282,8 +359,12 @@ namespace VolumetricExplosions
             }
         }
 
-        /// <summary>One puff of a trail: flame that turns to smoke where it was, or smoke alone, or a wisp.</summary>
-        bool TrailPuff(Vector3 at, Vector3 going, float size, in Trail tr, float lasting)
+        /// <summary>
+        /// One puff of a trail: flame that turns to smoke where it was, or smoke alone, or a wisp. WIDE: so many times as wide and
+        /// so much the fainter (as much smoke to the metre in fewer puffs: see Laying); SHORTER: its life so much shorter; THIN: its
+        /// smoke so much the lighter (puffs laid to overlap).
+        /// </summary>
+        bool TrailPuff(Vector3 at, Vector3 going, float size, in Trail tr, float lasting, float wide = 1f, float shorter = 1f, float thin = 1f)
         {
             int i = Add();
             if (i < 0) return false;
@@ -349,6 +430,8 @@ namespace VolumetricExplosions
                 o.life = Random.Range(1.5f, 4f) * Mathf.Lerp(0.6f, 1.6f, smoke) * tr.lasts / 8f * lasting;
                 o.fadeIn = 0.15f;
             }
+            // (its mass went as its radius squared: widened, as much smoke over more of the way, so as wide and the thinner)
+            o.r *= wide; o.mass *= wide * thin; o.life *= shorter;
             if (o.kind == Loose) looseTill = Mathf.Max(looseTill, time + o.life + 0.5f);
             Born(i);
             return true;

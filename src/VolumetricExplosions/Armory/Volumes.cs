@@ -49,6 +49,8 @@ namespace VolumetricArmory
             public int Id;
             public Hidden Smoke = Hidden.None, Flame = Hidden.None;
             public bool Built, Burning, Counted, Refused;
+            // (p139) its cruise flown on a turbojet (BD Armory's homing "Cruise": the RBS-15s, the AGM-86B), not a rocket motor
+            public bool Jet;
             public readonly List<Transform> Nozzles = new List<Transform>(), Boosters = new List<Transform>();
             public float SmokeAt = -100f, FlameAt = -100f, BurnedAt = -100f, Lit;
         }
@@ -60,6 +62,7 @@ namespace VolumetricArmory
             public int Id;
             public Hidden Smoke = Hidden.None;
             public readonly List<Transform> Muzzles = new List<Transform>();
+            public readonly List<Transform> Barrels = new List<Transform>();      // (p149) its fireTransforms: the bullets go along each one's forward
             public bool Built, Known, Firing, Counted, Refused;
             public float Fired, ShotAt = -100f, TakenAt = -100f, BurstAt;
         }
@@ -371,10 +374,11 @@ namespace VolumetricArmory
         /// taken, its flame where our flame was. Below the explosions mod's Level 6 nothing tells the two apart: the thing was said with no flame,
         /// and whether it was taken at all is whether its smoke was.
         /// </summary>
-        void Answer(Fx f, bool taken, bool six, bool cutting)
+        void Answer(Fx f, bool taken, bool six, bool cutting, bool air = false)
         {
             int flags = six ? Feed.Took(f.Id) : -1;
             if (flags < 0) flags = !six && taken ? 1 : 0;
+            if (air) flags |= 1;                     // (p142: its smoke the simulated air's)
             if ((flags & 1) != 0) f.SmokeAt = now;
             if ((flags & 2) != 0) f.FlameAt = now;
             bool smoke = now - f.SmokeAt < Hold, flame = now - f.FlameAt < Hold;
@@ -421,8 +425,13 @@ namespace VolumetricArmory
             // (as big as BD Armory draws it: its particles are its burnScale to 1.2 times that across)
             float size = Mathf.Clamp(0.6f * scale, 0.25f, 2f);
             bool six = Feed.Knows;
-            bool taken = Feed.Burn(f.Id, at, Leaning(up, going), going, size, size * 4.5f, 0.35f * grow, 0.7f * grow, 0.07f, 0.25f, 14f, 0, six ? grow : 0f, p.transform, Feed.Burning);
-            Answer(f, taken, six, cutting);
+            // (p146, SmokeLab.Tune.ArmoryFires, ArmorySoot: standing still near the ground, a window of the simulated air made for it if
+            // none holds it, which then lays it as it is said; moving, its soot a dark tube and the old engine given its flame alone)
+            // (p146b: its share burning as Burn is told it, 0.35 of its growth, as HostFire reckons it when a window lays it; session 239
+            // gave the tube its growth whole, nearly three times the soot of the same fire laid by a window)
+            int air = Feed.FireAir(f.Id, at, going, size, 0.35f * grow);
+            bool taken = Feed.Burn(f.Id, at, Leaning(up, going), going, size, size * 4.5f, 0.35f * grow, air == 2 ? 0f : 0.7f * grow, 0.07f, 0.25f, 14f, 0, six ? grow : 0f, p.transform, Feed.Burning);
+            Answer(f, taken, six, cutting, air == 2);
         }
 
         // ---------------------------------------------------------------- a holed tank's spray (FuelLeakFX)
@@ -440,9 +449,49 @@ namespace VolumetricArmory
             // (in vacuum, BD Armory's own: there is no air to hold a mist)
             if (v.staticPressurekPa < 1.0) { Release(f); return; }
             Vector3 along = t.up;
+            Vector3d going = GoingOf(p, v);
+            // (p153, SmokeLab.Tune.ArmoryLeaks: the air going past fast enough tears the fuel into a mist, laid by the explosions mod's own
+            // tubes as a white trail that evaporates, BD Armory's own spray hidden where the most of it is mist; slower, it pours out as a
+            // stream of liquid that falls, which is no smoke: BD Armory's own spray shows it. The old engine told nothing of it either way;
+            // where the tubes cannot lay it, as before p153)
+            if (Feed.LeakOn)
+            {
+                float mist = Feed.LeakMist((float)going.magnitude);
+                if (mist <= 0f) { Answer(f, false, false, cutting); return; }
+                // (BD Armory's hole as big as it sized its spray, calibre^2 / 200: as wide its mist, LeakWidth for a 20 mm hole)
+                float scale = Mathf.Max(Mathf.Abs(t.lossyScale.x), 0.05f);
+                float rate = Bda.LeakRate != null ? Bda.LeakRate(f.It) : scale;
+                float kgs = mist * LeakLoss(p, rate);
+                if (Feed.LeakTube(f.Id, t.position + along * 0.1f, going, kgs, (float)v.atmosphericTemperature, SmokeLab.Tune.LeakWidth * Mathf.Sqrt(scale / 2f)))
+                {
+                    Answer(f, false, false, cutting, mist >= 0.5f);
+                    return;
+                }
+            }
             float nozzle = Mathf.Clamp(0.05f * Mathf.Abs(t.lossyScale.x), 0.05f, 0.5f);
-            bool taken = Feed.Burn(f.Id, t.position + along * 0.1f, along, GoingOf(p, v), nozzle, 1.5f, 0.7f, 0.35f, 0.82f, 0f, 4f, 0, 0f, null, Feed.Spray);
+            bool taken = Feed.Burn(f.Id, t.position + along * 0.1f, along, going, nozzle, 1.5f, 0.7f, 0.35f, 0.82f, 0f, 4f, 0, 0f, null, Feed.Spray);
             Answer(f, taken, Feed.Knows, cutting);
+        }
+
+        /// <summary>
+        /// (p153) The kilograms a second a holed tank loses, as BD Armory drains it (FuelLeakFX.FixedUpdate): of its liquid fuel, oxidizer
+        /// and monopropellant each, <paramref name="rate"/> (its drainRate) units a second times its amount held between 40 and 400 over
+        /// its size, 400 at least.
+        /// </summary>
+        static float LeakLoss(Part p, float rate)
+        {
+            if (p == null || rate <= 0f) return 0f;
+            float kgs = 0f;
+            PartResourceList rs = p.Resources;
+            for (int i = 0; i < rs.Count; i++)
+            {
+                PartResource r = rs[i];
+                if (r == null || r.info == null || r.amount <= 0.0) continue;
+                string n = r.resourceName;
+                if (n != "LiquidFuel" && n != "Oxidizer" && n != "MonoPropellant") continue;
+                kgs += rate * Mathf.Clamp((float)r.amount, 40f, 400f) / Mathf.Max((float)r.maxAmount, 400f) * r.info.density * 1000f;
+            }
+            return kgs;
         }
 
         // ---------------------------------------------------------------- a missile into a tank: flames that die down (FlameEffect2, its DecalEmitterScript)
@@ -461,8 +510,9 @@ namespace VolumetricArmory
             Vector3d going = GoingOf(p, v);
             float r = Mathf.Clamp(0.35f * size, 0.1f, 1.5f);
             bool six = Feed.Knows;
-            bool taken = Feed.Burn(f.Id, at, Leaning(up, going), going, r, r * 4.5f, 0.35f * left, 0.6f * left, 0.07f, 0.25f, 12f, 0, six ? left : 0f, p.transform, Feed.Burning);
-            Answer(f, taken, six, cutting);
+            int air = Feed.FireAir(f.Id, at, going, r, 0.35f * left);    // (p146, p146b: as SayFire's)
+            bool taken = Feed.Burn(f.Id, at, Leaning(up, going), going, r, r * 4.5f, 0.35f * left, air == 2 ? 0f : 0.6f * left, 0.07f, 0.25f, 12f, 0, six ? left : 0f, p.transform, Feed.Burning);
+            Answer(f, taken, six, cutting, air == 2);
         }
 
         // ---------------------------------------------------------------- a hit (BulletHitFX: up to 30 mm, and PenFX, darker, past it)
@@ -485,6 +535,9 @@ namespace VolumetricArmory
             // (its sparks the explosions mod's own, thrown off the face it struck, which BD Armory turns the hit to, and going on with what
             // it struck, whatever becomes of its smoke; BD Armory's own hidden where ours were thrown)
             if (HitSparks.Throw(t.position, t.forward, HitSparks.Carried(t.position), caliber, f.Dark, now)) { f.Flame.Set(true, false); anyHidden = true; HitSparks.Thrown++; }
+            // (p147, SmokeLab.Tune.ArmoryHits: its smoke the explosions mod's own simulated air's where a window holds it, or a puff of its
+            // tubes anywhere else in the air; BD Armory's own hidden, and nothing said to the old engine's patches)
+            if (Feed.Hit(t.position, t.forward, caliber, f.Dark)) { f.Smoke.Set(true, cutting); anyHidden = true; Ours[Hit]++; return; }
             if (!Feed.Knows) { Theirs[Hit]++; return; }
             float size = Mathf.Clamp(0.02f * caliber, 0.3f, 2.5f);
             int puffs = Mathf.Clamp(2 + Mathf.RoundToInt(caliber / 15f), 3, 10);
@@ -513,9 +566,15 @@ namespace VolumetricArmory
             // (BD Armory leaves no trail out of the air, nor do we)
             if (FlightGlobals.getStaticPressure((Vector3d)rim) <= 0.0) { Release(f); return; }
             Vector3d going = Bda.RocketGoing != null ? (Vector3d)Bda.RocketGoing(f.It) : (Vector3d)(-t.forward * 300f);
+            // (p142, SmokeLab.Tune.ArmoryAir: said to the simulated air too, as a missile's motor is; its thrust guessed from its calibre, a
+            // 70 mm rocket's motor burning some 5.5 kg a second (13 kN); where that air lays its smoke, none is given to the old engine)
+            bool air = Feed.Air(f.Id, rim, -t.forward, going, 13f * (caliber / 70f) * (caliber / 70f), now - f.Start < 0.25f);
+            // (p143, SmokeLab.Tune.ArmoryTubes: where no window lays it, its trail is the explosions mod's own, laid as a chain of
+            // tubes from its nozzle on, and the old engine is given its flame alone)
+            bool tube = !air && Feed.Tube(f.Id, rim, -t.forward, going, 13f * (caliber / 70f) * (caliber / 70f), r);
             // (a rocket a second long is not worth a place among the flames: its smoke only, laid straight into the air)
-            bool taken = Feed.Burn(f.Id, rim, -t.forward, going, r, Armory.SolidFlame(r), 1f, 0.8f, 0.82f, 0.06f, 10f, 1, 0f, null, Feed.Engine);
-            Answer(f, taken, Feed.Knows, cutting);
+            bool taken = !air && Feed.Burn(f.Id, rim, -t.forward, going, r, Armory.SolidFlame(r), 1f, tube ? 0f : 0.8f, 0.82f, 0.06f, 10f, 1, 0f, null, Feed.Engine);
+            Answer(f, taken, Feed.Knows, cutting, air || tube);
         }
 
         // ---------------------------------------------------------------- a flare's trail of white smoke (CMFlare)
@@ -535,8 +594,11 @@ namespace VolumetricArmory
             Vector3 v = Bda.FlareGoing != null ? Bda.FlareGoing(f.It) : Vector3.zero;
             float speed = v.magnitude;
             Vector3 along = speed > 1f ? -v / speed : Vector3.up;
-            bool taken = Feed.Burn(f.Id, at, along, (Vector3d)v, 0.12f, 0.6f, 1f, 0.5f, 0.85f, 0f, 10f, 1, 0f, null, Feed.Engine);
-            Answer(f, taken, Feed.Knows, cutting);
+            // (p144, SmokeLab.Tune.ArmoryFlares: its trail the explosions mod's own tubes, white smoke laid from the flare on, and the
+            // old engine given its flame alone)
+            bool tube = Feed.FlareTube(f.Id, at, (Vector3d)v);
+            bool taken = Feed.Burn(f.Id, at, along, (Vector3d)v, 0.12f, 0.6f, 1f, tube ? 0f : 0.5f, 0.85f, 0f, 10f, 1, 0f, null, Feed.Engine);
+            Answer(f, taken, Feed.Knows, cutting, tube);
         }
 
         // ---------------------------------------------------------------- a smoke screen (CMSmoke)
@@ -550,8 +612,18 @@ namespace VolumetricArmory
                 if (!f.Counted && !f.Refused) { f.Refused = true; Theirs[Screen]++; }
                 return;
             }
-            if (!Feed.Knows) return;
             Vector3 v = Bda.SmokeGoing != null ? Bda.SmokeGoing(f.It) : Vector3.zero;
+            // (p145, SmokeLab.Tune.ArmoryScreens: laid into the simulated air where a window holds it, or one is made under it at its first
+            // moment; the old engine told nothing of it then)
+            if (Feed.ScreenAir(f.Id, f.Go.transform.position, (Vector3d)v + frameGoing, now - f.Began))
+            {
+                f.SmokeAt = now;
+                f.Smoke.Set(true, cutting);
+                anyHidden = true;
+                if (!f.Counted) { f.Counted = true; Ours[Screen]++; }
+                return;
+            }
+            if (!Feed.Knows) return;
             // (a screen as wide as BD Armory's own blocks the sight of sensors: 16 m round; white-grey, as a screen's smoke is: at amount 1 and shade .78
             // it lay so thick that its own shadow made it a dark grey thunderhead, darker than a burning tank's, tried 2026-11-04)
             Feed.Screen(f.Id, f.Go.transform.position, (Vector3d)v + frameGoing, 16f, 30f, 0.92f, 0.03f, 0.6f);
@@ -655,6 +727,17 @@ namespace VolumetricArmory
                 if (!m.Built) Build(m, p);
                 if (!m.Burning) { m.Burning = true; m.Lit = now; Seen[Missile]++; m.Counted = m.Refused = false; }
                 m.BurnedAt = now;
+                // (p139, Tune.JetCruise: a cruise missile cruises on a small turbojet, after the boosters that threw it off have burnt
+                // out: its exhaust is clear, no smoke and by day no flame to be seen, where BD Armory draws a smoke trail for all of its
+                // two minutes. Its boost (state 2) is a solid motor's and is drawn as one. 0 = the cruise drawn as a solid motor's.)
+                if (state == 3 && m.Jet && SmokeLab.Tune.JetCruise > 0f)
+                {
+                    m.Smoke.Set(true, cutting);
+                    m.Flame.Set(true, cutting);
+                    anyHidden = true;
+                    if (!m.Counted) { m.Counted = true; Ours[Missile]++; }
+                    continue;
+                }
                 Transform t = p.transform;
                 Vector3 rim = Nozzle(state == 2 ? m.Boosters : m.Nozzles, state == 2 ? m.Nozzles : m.Boosters, t);
                 // (as big as a solid motor of its thrust, as Keystone's Engines guesses a nozzle: an AIM-120's boost about 0.18 m; its flame as Engine
@@ -662,10 +745,18 @@ namespace VolumetricArmory
                 float r = Mathf.Clamp(0.0245f * Mathf.Sqrt(kN), 0.08f, 0.5f);
                 float flame = Armory.SolidFlame(r) * (0.3f + 0.7f * Mathf.Sqrt(throttle));
                 bool six = Feed.Knows;
+                // (p142, SmokeLab.Tune.ArmoryAir: said to the simulated air too; where that air lays its smoke (a window holds its
+                // motor: on the ground under it as it leaves its rail, for its launch cloud), the old engine is given its flame alone,
+                // and BD Armory's own smoke stays hidden all the same)
+                bool air = Feed.Air(m.Id, rim, -t.forward, v.srf_velocity, kN * Mathf.Clamp01(throttle), now - m.Lit < 0.25f);
+                // (p143, SmokeLab.Tune.ArmoryTubes: where no window lays it, as it flies on, its trail is the explosions mod's own,
+                // laid as a chain of tubes from its nozzle on; the old engine is given its flame alone there too)
+                bool tube = !air && Feed.Tube(m.Id, rim, -t.forward, v.srf_velocity, kN * Mathf.Clamp01(throttle), r);
                 // (it thrusts along its part's forward: its exhaust goes back)
-                bool taken = Feed.Burn(m.Id, rim, -t.forward, v.srf_velocity, r, flame, throttle, 1f, 0.82f, 0.06f, 16f, 1, six ? throttle : 0f, t, Feed.Engine);
+                bool taken = Feed.Burn(m.Id, rim, -t.forward, v.srf_velocity, r, flame, throttle, air || tube ? 0f : 1f, 0.82f, 0.06f, 16f, 1, six ? throttle : 0f, t, Feed.Engine);
                 int flags = six ? Feed.Took(m.Id) : -1;
                 if (flags < 0) flags = !six && taken ? 1 : 0;
+                if (air || tube) flags |= 1;
                 if ((flags & 1) != 0) m.SmokeAt = now;
                 if ((flags & 2) != 0) m.FlameAt = now;
                 bool smoke = now - m.SmokeAt < Hold, lit = now - m.FlameAt < Hold;
@@ -699,6 +790,8 @@ namespace VolumetricArmory
             foreach (Transform t in p.FindModelTransforms("exhaustTransform")) if (t != null) m.Nozzles.Add(t);
             string boost = Bda.MissileBoostNozzles != null ? Bda.MissileBoostNozzles(m.Module) : null;
             if (!string.IsNullOrEmpty(boost)) foreach (Transform t in p.FindModelTransforms(boost)) if (t != null) m.Boosters.Add(t);
+            string homing = Bda.MissileHoming != null ? Bda.MissileHoming(m.Module) : null;
+            m.Jet = homing != null && string.Equals(homing.Trim(), "Cruise", StringComparison.OrdinalIgnoreCase);
         }
 
         static void Release(Launcher m) { m.Smoke.Show(); m.Flame.Show(); }
@@ -722,11 +815,13 @@ namespace VolumetricArmory
                 // (a shot is told by the time it was fired changing)
                 float fired = Bda.GunFired(module);
                 if (!g.Known) { g.Known = true; g.Fired = fired; continue; }
+                bool shotNow = false;
                 if (fired != g.Fired)
                 {
                     g.Fired = fired;
                     if (!g.Firing) { Seen[Gun]++; g.Counted = g.Refused = false; g.BurstAt = now; }
                     g.ShotAt = now;
+                    shotNow = true;
                 }
                 g.Firing = now - g.ShotAt < 0.3f;
                 if (!g.Firing)
@@ -736,17 +831,45 @@ namespace VolumetricArmory
                     continue;
                 }
                 if (!g.Built) Build(g, p);
-                if (g.Muzzles.Count == 0) continue;
+                if (g.Muzzles.Count == 0 && g.Barrels.Count == 0) continue;
                 float caliber = Bda.GunCaliber != null ? Bda.GunCaliber(module) : 30f;
-                float size = Mathf.Clamp(0.012f * caliber, 0.15f, 1.5f);
-                bool taken = true;
-                for (int k = 0; k < g.Muzzles.Count && k < 8; k++)
+                bool taken = true, tried = true;
+                if (Feed.GunsOn)
                 {
-                    Transform t = g.Muzzles[k];
-                    if (t == null) continue;
-                    if (!Feed.Smoking(g.Id + k, t.position, v.srf_velocity, size, 0.6f, 0.7f, 0.04f, 5f)) taken = false;
+                    // (p149) the rounds this frame: a slow gun's (two a second or fewer) each as BD Armory fires it; a fast one's at its
+                    // rate while it fires (its last round within a round and a half of its rate, or a physics step or two: BD Armory
+                    // fires several in one step, and none in a frame that has no step)
+                    float rpm = Bda.GunRpm != null ? Bda.GunRpm(module) : 0f;
+                    if (rpm <= 0f) rpm = 600f;
+                    float shots = rpm <= 120f ? (shotNow ? 1f : 0f) : now - g.ShotAt < Mathf.Max(90f / rpm, 0.05f) ? rpm / 60f * Time.deltaTime : 0f;
+                    tried = shots > 0f;
+                    if (tried)
+                    {
+                        float charge = Feed.Charge(Bda.GunShellMass != null ? Bda.GunShellMass(module) : 0f, Bda.GunShellSpeed != null ? Bda.GunShellSpeed(module) : 0f, caliber);
+                        List<Transform> ends = g.Barrels.Count > 0 ? g.Barrels : g.Muzzles;
+                        int nb = Mathf.Min(ends.Count, 8), laid = 0;
+                        for (int k = 0; k < nb; k++)
+                        {
+                            Transform t = ends[k];
+                            if (t != null && Feed.Gun(g.Id + k, t.position, t.forward, v.srf_velocity, rpm, shots / nb, charge)) laid++;
+                        }
+                        taken = laid > 0;
+                    }
                 }
-                if (taken) g.TakenAt = now;
+                if (!Feed.GunsOn || tried && !taken)
+                {
+                    // (BD Armory's own puffs' place, as before p149: the old engine's, or a window's where one holds it)
+                    float size = Mathf.Clamp(0.012f * caliber, 0.15f, 1.5f);
+                    taken = g.Muzzles.Count > 0;
+                    tried = true;
+                    for (int k = 0; k < g.Muzzles.Count && k < 8; k++)
+                    {
+                        Transform t = g.Muzzles[k];
+                        if (t == null) continue;
+                        if (!Feed.Smoking(g.Id + k, t.position, v.srf_velocity, size, 0.6f, 0.7f, 0.04f, 5f)) taken = false;
+                    }
+                }
+                if (tried && taken) g.TakenAt = now;
                 bool hide = now - g.TakenAt < Hold;
                 g.Smoke.Set(hide, cutting);
                 if (hide) { anyHidden = true; if (!g.Counted) { g.Counted = true; Ours[Gun]++; } }
@@ -761,6 +884,9 @@ namespace VolumetricArmory
             List<KSPParticleEmitter> smoke = Own(p, GunSmokeOf);
             foreach (KSPParticleEmitter e in smoke) g.Muzzles.Add(e.transform);
             g.Smoke = Hidden.Of(smoke);
+            // (p149) its barrels' ends, where its own smoke is made: the bullets go along each one's forward
+            Transform[] ends = Bda.GunBarrels != null && g.Module != null ? Bda.GunBarrels(g.Module) : null;
+            if (ends != null) foreach (Transform t in ends) if (t != null) g.Barrels.Add(t);
         }
 
         // (a gun's smoke lingers: a world-space emitter whose particles live less than half a second is a flash, as the GoalKeeper's is, and

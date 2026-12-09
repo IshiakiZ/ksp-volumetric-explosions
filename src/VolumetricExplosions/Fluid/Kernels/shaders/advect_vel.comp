@@ -1,0 +1,128 @@
+// MacCormack (Selle et al. 2008) advection of the staggered velocity field, in two gather passes.
+// STAGE 0: semi-Lagrangian predictor.  STAGE 1: error correction, clamped to the departure neighbourhood.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "grid.glsl"
+#include "round.glsl"
+layout(rgba16f, binding = 0) uniform writeonly image3D oVel;
+uniform sampler3D uHat;
+// By mass (uMass 1). Read between cells, the wind was the cells' winds weighed by room: thin hot gas going fast and
+// dense cold air standing still came out at the mean of the two speeds, when the hot gas has a third of the mass.
+// (Written to mend a jet's push growing on its way down, which was a misreading: the splash that falls again was
+// counted with the jet. Flown, it changes nothing measured, and Tune.WindByMass is 0.) The predictor reads momentum over
+// density (uMom, uRhoF: wind_mass.comp) and writes what it carried in the same form (oVel = momentum, oRho = density),
+// and the corrector's way back reads those two. The corrector's own sum and its clamp are on the wind as before.
+uniform float uMass;
+uniform sampler3D uMom, uRhoF, uRhoHat;
+#if STAGE == 0
+layout(rgba16f, binding = 1) uniform writeonly image3D oRho;
+#endif
+// The cell beyond a face, for the wind (see advect_scalar.comp for the smoke's): where the point a face's air came from
+// lies past the last stored value before an open face, the outer window's wind stands in for the value beyond it.
+// Component a is stored on the cells' low faces along a (so the last is one cell short of the far face) and at their
+// centres along the other two. Returns the outer value's weight (0 = not near a face) and the point to read it at.
+uniform float uGhostV;      // 1 = on
+// Fresh air. A window that has moved (uShift) has cells it did not hold before, and what was read for them past the
+// last stored value was that value again: the air a climbing window swallowed at its top was given the wind of the
+// row it joined. Whatever went up there was so handed on to all the still air the window climbed into, and the lid
+// lets out what goes up: round a rocket 600 m up the whole of its windows went up at 100 to 170 m/s, a push of 200
+// to 400 MN where the engines' is 2, and the downdraught under it blew the pad's cloud away (ksp/build/run_s141,
+// ksp/downwash.py). 1 = such a cell has the wind of the air outside by as much as its air came from beyond the last
+// stored value: the outer window's, or the steady wind (uWindAmb) for a window that has none.
+uniform float uFresh;
+uniform vec3 uWindAmb;
+float ghostV(int a, vec3 q, out vec3 qg) {
+    float t = 0.0;
+    qg = q;
+    for (int b = 0; b < 3; b++) {
+        float first = b == a ? 0.0 : 0.5, last = float(uN[b]) - (b == a ? 1.0 : 0.5);
+        float hi = q[b] - last, lo = first - q[b];
+        if (hi > t) { t = hi; qg = q; qg[b] = last + 1.0; }
+        if (lo > t && !(b == 1 && uGround == 1)) { t = lo; qg = q; qg[b] = first - 1.0; }
+    }
+    return min(t, 1.0);
+}
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uN))) return;
+    float s = uDt / uH;
+    vec3 inv = 1.0 / vec3(uN);
+    vec3 r, rho = vec3(uMass > 0.5 ? uRhoAmb : 1.0);
+    for (int a = 0; a < 3; a++) {
+        vec3 p = vec3(c + uShift) + 0.5 - OFF[a];       // this face's position in the old window
+        vec3 q = trace(p, s);
+        vec3 qg = q;
+        float tg = uOut == 1 && uGhostV > 0.5 && !outsideWin(q) ? ghostV(a, q, qg) : 0.0;
+        ivec3 co = c + uShift;
+        bool fresh = uFresh > 0.5 && (any(lessThan(co, ivec3(0))) || any(greaterThanEqual(co, uN)));
+        vec3 qf = q;
+        float tf = fresh && !(uOut == 1 && outsideWin(q)) ? ghostV(a, q, qf) : 0.0;
+#if STAGE == 0
+        // (by "if": Direct3D makes both sides' lookups of a "?:", the outer window's three for every component of every cell)
+        if (uOut == 1 && outsideWin(q)) {
+            // (p172e, uOutTotal: by as much as its total pressure carries it to the face; this window's own the rest)
+            if (uOutTotal > 0.5) { vec3 u = velOuter(q); r[a] = mix(velComp(a, q), u[a], outerKeep(q, u)); }
+            else r[a] = velOuter1(a, q);
+        }
+        else if (uMass > 0.5) {
+            rho[a] = max(texture(uRhoF, (q + OFF[a]) * inv)[a], 0.01);
+            r[a] = texture(uMom, (q + OFF[a]) * inv)[a] / rho[a];
+        }
+        else r[a] = velComp(a, q);
+        if (tg > 0.0) r[a] = mix(r[a], velOuter1(a, qg), tg);
+        if (tf > tg) {
+            if (uOut == 1) r[a] = mix(texture(uVel, (q + OFF[a]) * inv)[a], velOuter1(a, qf), tf);
+            else r[a] = mix(r[a], uWindAmb[a], tf);
+        }
+#else
+        vec3 f = trace(p, -s);
+        float hat = texelFetch(uHat, c, 0)[a];
+        float back = texture(uHat, (f - vec3(uShift) + OFF[a]) * inv)[a];
+        if (uMass > 0.5) {
+            hat /= max(texelFetch(uRhoHat, c, 0)[a], 0.01);
+            back /= max(texture(uRhoHat, (f - vec3(uShift) + OFF[a]) * inv)[a], 0.01);
+        }
+        float orig = texelFetch(uVel, clamp(c + uShift, ivec3(0), uN - 1), 0)[a];
+        float v = hat + 0.5 * (orig - back);
+        ivec3 b = ivec3(floor(q + OFF[a] - 0.5));
+        float mn = 1e30, mx = -1e30;
+        for (int k = 0; k < 8; k++) {
+            ivec3 cc = clamp(b + ivec3(k & 1, (k >> 1) & 1, k >> 2), ivec3(0), uN - 1);
+            float t = texelFetch(uVel, cc, 0)[a];
+            mn = min(mn, t); mx = max(mx, t);
+        }
+        // (what came in from the outer window is taken as it is; no `continue` here: Direct3D must unroll this loop)
+        r[a] = (uOut == 1 && outsideWin(q)) || tg > 0.0 || tf > 0.0 ? hat : clamp(v, mn, mx);
+#endif
+    }
+    // (p161, uFar) The far face this cell keeps (grid.glsl's farAxis), carried as the faces inside are: what leaves the
+    // window through it is read from inside, what comes in from the outer window; with no outer window, from the face
+    // itself, as the low faces read the edge (a texture's clamp) and so keep the speed of what comes in through them.
+    // (Given the steady wind instead, the far faces of a window with no outer window let in only what one step's push
+    // gave them, and the low faces all of it: session 259's outermost windows took air in at the west and south and
+    // next to none at the east and north, and the nuclear cloud drifted east.) A cell the window has just moved into
+    // (uFresh) takes the steady wind for air from outside, as its other faces do: read from the face it joined, a
+    // climbing window's new top would hand the old top's updraught on to the still air above (session 141).
+    // The corrector leaves it as the predictor has it, as it leaves what came in from outside. (Kept as a wind, not a
+    // momentum.)
+    float wf = 0.0;
+    int fa = farAxis(c);
+#if STAGE == 0
+    if (fa >= 0) {
+        vec3 pf = vec3(c + uShift) + 0.5 + OFF[fa];       // the far face, in the old window
+        vec3 qf = trace(pf, s);
+        ivec3 cf = c + uShift;
+        bool freshF = uFresh > 0.5 && (any(lessThan(cf, ivec3(0))) || any(greaterThanEqual(cf, uN)));
+        if (uOut == 1 && outsideWin(qf)) {
+            if (uOutTotal > 0.5) { vec3 u = velOuter(qf); wf = mix(velComp(fa, qf), u[fa], outerKeep(qf, u)); }       // (p172e)
+            else wf = velOuter1(fa, qf);
+        }
+        else if (freshF && outsideWin(qf)) wf = uWindAmb[fa];
+        else wf = velComp(fa, qf);
+    }
+    if (uMass > 0.5) r *= rho;
+    imageStore(oRho, c, toHalfWind(vec4(rho, 0.0), c, 21));
+#else
+    if (fa >= 0) wf = texelFetch(uHat, c, 0).w;
+#endif
+    imageStore(oVel, c, toHalfWind(vec4(r, wf), c, 20));
+}

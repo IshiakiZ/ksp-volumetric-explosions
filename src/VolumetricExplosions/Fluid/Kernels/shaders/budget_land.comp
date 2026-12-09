@@ -1,0 +1,33 @@
+// A gauge, no part of a step (Tune.Budget, 2026-12-08): of the white smoke in the land's cells, the part in smoke cells
+// beside open air at their own height. Inside the land the wind's upward part is nothing (the land is marked per wind
+// cell and the wind is nothing on its faces), so a solid smoke cell's carrying reads its own height only: one beside an
+// open cell there (a trench's wall, a step in the ground) can read the air's smoke into the land, where react.comp's
+// copies then put it out, a loss to the air (p191's case); one under a flat floor reads only the copies beside it,
+// moved sideways by the share of the near-ground wind its place takes in the wind's interpolation, which takes nothing
+// from the air. FluidSim.Weigh sums x at each weighing (budget.comp's units: the white weighed by its gas's density as
+// a share of the air's), y the rest of the land's, so the books can split what the carrying left in the ground's cells.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uN;
+uniform int uR;
+uniform float uTAmb;
+uniform sampler3D uA, uB, uSolid;
+layout(rgba32f, binding = 0) uniform writeonly image3D oSum;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uN))) return;
+    if (texelFetch(uSolid, c, 0).r < 0.5) return;
+    ivec3 M = uN * uR;
+    float side = 0.0, under = 0.0;
+    for (int k = 0; k < uR; k++) for (int j = 0; j < uR; j++) for (int i = 0; i < uR; i++) {
+        ivec3 f = c * uR + ivec3(i, j, k);
+        float w = uTAmb / max(uTAmb + texelFetch(uA, f, 0).x, 0.25 * uTAmb);
+        float wh = w * texelFetch(uB, f, 0).y;
+        float byAir = 0.0;
+        for (int n = 0; n < 9; n++) {
+            ivec3 g = f + ivec3(n % 3 - 1, 0, n / 3 - 1);
+            if (n != 4 && all(greaterThanEqual(g, ivec3(0))) && all(lessThan(g, M)) && texelFetch(uSolid, g / uR, 0).r < 0.5) byAir = 1.0;
+        }
+        if (byAir > 0.5) side += wh; else under += wh;
+    }
+    imageStore(oSum, c, vec4(side, under, 0.0, 0.0));
+}

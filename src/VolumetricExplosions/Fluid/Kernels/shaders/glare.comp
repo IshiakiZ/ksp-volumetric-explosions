@@ -1,0 +1,69 @@
+// Camera glare: light far brighter than a display can show (a flame, a fireball) spreads in a lens and on a sensor
+// into a glow around it. Run in a chain: the first pass takes the smoke's light at full size, keeps what exceeds the
+// display's range (after exposure) and halves the picture; each later pass halves it again (MODE 0). Then the levels
+// are added back from the coarsest, each sum widened into the next finer level (MODE 1), and the composite lays the
+// last sum over the picture: a wide soft glow of the over-bright light for the cost of a few small pictures.
+// (p98, 2026-12-04: until then each halving took four looks in a square and the composite added the five levels back
+// by one bilinear look each, and a level 32 times coarser than the picture showed as its texels: the glow round a
+// fireball's brightest frame, the first, ended in straight edges, a box square to the screen and not round the ball
+// (ksp/build/run_s179, every blast's first frame: dc_high_first.jpg, dc0_high_first.jpg, dcc_high_first.jpg). Now as
+// is usual since Jimenez's "Next generation post processing in Call of Duty: Advanced Warfare" (2014): each halving
+// by thirteen looks in a smooth pattern, five overlapping groups of four, the first halving with each group weighted
+// by 1 / (1 + its brightness) so that a lone over-bright pixel, a hot grain the march caught, does not glare as a
+// block and blink; and each sum widened into the next level by a tent of nine looks.)
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uSrc;
+uniform ivec2 uRes;             // this output's size
+layout(rgba16f, binding = 0) uniform writeonly image2D oOut;
+#if MODE == 0
+uniform float uScale;           // first pass: the camera's exposure; later passes: 1
+uniform float uKnee;            // first pass: the exposed value above which light counts as glare; later passes: 0
+uniform float uFirst;           // 1 on the first pass: the groups weighted by 1 / (1 + their brightness)
+vec3 over(vec2 uv) {
+    vec3 c = max(textureLod(uSrc, uv, 0.0).rgb, vec3(0.0)) * uScale;
+    float m = max(c.r, max(c.g, c.b));
+    return c * (m > 1e-9 ? max(m - uKnee, 0.0) / m : 0.0);
+}
+float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(uRes);
+    vec2 t = 0.5 / vec2(uRes);              // a texel of the source, twice this output's size
+    vec3 a = over(uv + t * vec2(-2.0, 2.0)), b = over(uv + t * vec2(0.0, 2.0)), c = over(uv + t * vec2(2.0, 2.0));
+    vec3 d = over(uv + t * vec2(-2.0, 0.0)), e = over(uv), f = over(uv + t * vec2(2.0, 0.0));
+    vec3 g = over(uv + t * vec2(-2.0, -2.0)), h = over(uv + t * vec2(0.0, -2.0)), i = over(uv + t * vec2(2.0, -2.0));
+    vec3 j = over(uv + t * vec2(-1.0, 1.0)), k = over(uv + t * vec2(1.0, 1.0));
+    vec3 l = over(uv + t * vec2(-1.0, -1.0)), m = over(uv + t * vec2(1.0, -1.0));
+    // the middle group counts half, the four corner groups an eighth each
+    vec3 g0 = 0.25 * (j + k + l + m), g1 = 0.25 * (a + b + d + e), g2 = 0.25 * (b + c + e + f);
+    vec3 g3 = 0.25 * (d + e + g + h), g4 = 0.25 * (e + f + h + i);
+    float w0 = 0.5, w1 = 0.125, w2 = 0.125, w3 = 0.125, w4 = 0.125;
+    if (uFirst > 0.5) {
+        w0 /= 1.0 + luma(g0); w1 /= 1.0 + luma(g1); w2 /= 1.0 + luma(g2); w3 /= 1.0 + luma(g3); w4 /= 1.0 + luma(g4);
+    }
+    vec3 s = (w0 * g0 + w1 * g1 + w2 * g2 + w3 * g3 + w4 * g4) / (w0 + w1 + w2 + w3 + w4);
+    imageStore(oOut, px, vec4(min(s, vec3(30000.0)), 1.0));
+}
+#else
+uniform sampler2D uUp;          // the coarser levels' sum (this pass on the level below), half this size
+uniform float uW;               // this level's share of the glow
+uniform float uHasUp;           // 0 on the coarsest level: nothing above it
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(uRes);
+    vec3 s = uW * max(textureLod(uSrc, uv, 0.0).rgb, vec3(0.0));
+    if (uHasUp > 0.5) {
+        // the coarser sum, widened by a tent of nine looks a texel of this level apart
+        vec2 t = 1.0 / vec2(uRes);
+        vec3 u = 4.0 * textureLod(uUp, uv, 0.0).rgb;
+        u += 2.0 * (textureLod(uUp, uv + vec2(t.x, 0.0), 0.0).rgb + textureLod(uUp, uv - vec2(t.x, 0.0), 0.0).rgb
+                  + textureLod(uUp, uv + vec2(0.0, t.y), 0.0).rgb + textureLod(uUp, uv - vec2(0.0, t.y), 0.0).rgb);
+        u += textureLod(uUp, uv + t, 0.0).rgb + textureLod(uUp, uv - t, 0.0).rgb
+           + textureLod(uUp, uv + vec2(t.x, -t.y), 0.0).rgb + textureLod(uUp, uv + vec2(-t.x, t.y), 0.0).rgb;
+        s += max(u, vec3(0.0)) / 16.0;
+    }
+    imageStore(oOut, px, vec4(s, 1.0));
+}
+#endif
