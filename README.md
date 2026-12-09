@@ -20,12 +20,12 @@ as before.
 
 ![Five of this mod's, each beside the photograph it was set against: a launch by day and by night, a rocket falling back on its pad, a blast under the sea and a nuclear cloud](src/VolumetricExplosions/img/explosions-beside-the-real.jpg)
 
-*Left, this mod; right, what it was set against: NASA's photographs of a Falcon 9 lifting off by day (Crew Dragon
-Demo-2, 2020) and by night (2026) and of Antares falling back on its pad (2014), the U.S. Navy's of USS Jackson's shock
-trial (2016), and the Buster-Jangle Dog test (Nevada, 1951), a U.S. government photograph. The launches are with Engine
-Flames and Rocket Smoke, the rocket falling back with Fragmentation too; the blast under the sea is 4.5 tonnes of TNT a
-metre down, the USS Jackson's own charge, its water thrown as drops in the simulated air (0.14.0); the nuclear cloud is
-BD Armory's 1.5 kilotons.*
+*Left, this mod; right, what it was set against: NASA's photographs of a Space Shuttle lifting off by day (2007) and by
+night (2000) and of Antares falling back on its pad (2014), the U.S. Navy's of USS Jackson's shock trial (2016), and the
+Buster-Jangle Dog test (Nevada, 1951), a U.S. government photograph. The launches are the game's own shuttle, the
+Dynawing, with Engine Flames and Rocket Smoke, the rocket falling back with Fragmentation too; the blast under the sea is
+4.5 tonnes of TNT a metre down, the USS Jackson's own charge, its water thrown as drops in the simulated air (0.14.0);
+the nuclear cloud is BD Armory's 1.5 kilotons, three minutes on.*
 
 For Kerbal Space Program 1.12.x. It needs no other mod, and works with [BD Armory](https://github.com/BrettRyland/BDArmory) (0.10.0).
 
