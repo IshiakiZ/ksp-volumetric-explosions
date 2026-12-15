@@ -22,7 +22,7 @@ namespace VolumetricExplosions
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class Addon : MonoBehaviour
     {
-        public const string Version = "0.14.1";
+        public const string Version = "0.14.2";
 
         static GameObject[] ours;            // built once, reused for every flight
         static Transform shelf;              // an inactive parent that keeps the templates from playing
@@ -351,7 +351,38 @@ namespace VolumetricExplosions
         public static float TestMotion;                // (for setting one against the other: 1 has what this mod draws among the solid things (a smoke's shadow box, a burn mark's box, the scorch) say it stands still on the screen, as until 2026-11-23, for things made after it is set: see Recipe.OwnMotion)
         public static float TestBlaze;                 // (for setting one against the other, and for measuring what it costs: 1 leaves the fire a blast leaves on the ground as it was until 0.6.2: out within half a minute whatever was spilt, a pool of its own for every blast, however near the last, and nothing burning round about it. 2 is the new fire without the patches of spilt fuel that burn round about the pool; 3 has those patches after sundown too, when as installed they are left out because they cannot light the ground. See Site.AddFire, and Plan)
 
-        public static string Folder => KSPUtil.ApplicationRootPath + "GameData/VolumetricExplosions/";
+        /// <summary>
+        /// The mod's own folder, ending in a slash: the one its library is in. As installed that is GameData/VolumetricExplosions/,
+        /// but Windows' "Extract All" puts what a zip holds in a folder named after the zip, and the game loads a library from any
+        /// depth under GameData: with the folder taken as fixed, such an install found none of its files and drew nothing of its
+        /// own (a player, 2026-12-09: "got no results"). Since 0.14.2 it is wherever the library is, if a PluginData is there.
+        /// </summary>
+        public static string Folder => folder ?? (folder = Home());
+        static string folder;
+
+        static string Home()
+        {
+            string installed = KSPUtil.ApplicationRootPath + "GameData/VolumetricExplosions/";
+            try
+            {
+                string dll = null;
+                foreach (AssemblyLoader.LoadedAssembly a in AssemblyLoader.loadedAssemblies)
+                    if (a.assembly == typeof(Settings).Assembly) { dll = a.path; break; }
+                if (string.IsNullOrEmpty(dll)) dll = typeof(Settings).Assembly.Location;
+                if (!string.IsNullOrEmpty(dll))
+                {
+                    string at = Path.GetDirectoryName(Path.GetFullPath(dll)).Replace('\\', '/') + "/";
+                    if (Directory.Exists(at + "PluginData"))
+                    {
+                        if (!string.Equals(Path.GetFullPath(at), Path.GetFullPath(installed), StringComparison.OrdinalIgnoreCase))
+                            Debug.Log("[VolumetricExplosions] installed at " + at + ", not GameData/VolumetricExplosions/: its files are read from there");
+                        return at;
+                    }
+                }
+            }
+            catch (Exception) { }
+            return installed;
+        }
 
         public static void Load()
         {

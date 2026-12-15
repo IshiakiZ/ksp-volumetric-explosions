@@ -58,6 +58,12 @@ For Kerbal Space Program 1.12.x. It needs no other mod, and works with [BD Armor
   buildings round it is measured from the fire as drawn, straight down, 45 degrees down and level, and each way gets
   its own: a pad under the black cloud stays in its shadow while the ground off to the side is lit by the fire it
   can see. Until 0.14.1 the lamp sent every way alike and lit the ground yellow by day.
+* **Big parts break into big pieces** (0.14.2): a part reaching more than 8 m from its middle, a long tank or a ship's
+  hull, is cut into sections that together are all of it: across its length into slices with torn edges, or along it
+  into strips where what was in it burst it. A section left hanging over the ground falls over as it drops. The wreckage
+  of any part starts out lying the way the part lay (the game stands an exploding part upright just before it dies).
+* **The size setting reaches the fireball** (0.14.2): `size` makes a blast's fireball and cloud in the simulated air
+  bigger, not only its dust: at 3, about three times as wide and as tall.
 * **What blew up decides the look:** fuel gives an orange fireball and thick dark smoke, solid propellant a white
   flash and pale smoke, a battery a blue-white flash. So does where: thin air, a vacuum, night.
 * **Smoke that behaves like smoke:** it rises and rolls, drifts on the wind, lies on the ground, goes round buildings
@@ -157,6 +163,8 @@ For Kerbal Space Program 1.12.x. It needs no other mod, and works with [BD Armor
 ## Install
 
 Copy the `VolumetricExplosions` folder from the download into your KSP's `GameData`. To remove it, delete that folder.
+(Windows' **Extract All** puts it in a folder named after the zip; since 0.14.2 it works from there too, but
+`GameData/VolumetricExplosions` is its place.)
 
 Fire and smoke worked out as moving air (`simulated_air`) runs on Windows with the game's Direct3D 11. On OpenGL (a Mac,
 Linux, or a Windows game started with `-force-glcore`) and on any card that cannot run it, the mod makes its fire and
@@ -184,8 +192,9 @@ its Advanced view. Where the simulated air runs, most of the older ones that set
 
 * What it costs with the simulated air, on an NVIDIA RTX 4080 SUPER at 1280 x 720, in frames a second on average (with
   `simulated_air = false`, the particles, in brackets; 0.14.0): a Kerbal X's launch, its first 100 s, 43 at `high`, 78 at
-  `medium`, 120 at `low` and 145 at `lowest` (115); the same rocket blown up on its pad 72, 139, 188 and 170 (74). More
-  on [what it costs](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki/What-it-costs).
+  `medium`, 120 at `low` and 145 at `lowest` (115); the same rocket blown up on its pad 72, 139, 188 and 170 (74). At
+  1920 x 1080 and 2560 x 1440 the air costs about as much as at 1280 x 720 (0.14.2: the launch at 34 to 36 at `high`, 62
+  and 63 at `medium`, on a busier day). More on [what it costs](https://github.com/IshiakiZ/ksp-volumetric-explosions/wiki/What-it-costs).
   A launch's first minute has short stutters, in the frames where the air's windows are made, merged or let go. Up to
   0.13.0 the first flight of a game could be slower than the next while the graphics driver made its own versions of the
   smoke's programs; from 0.14.0 they are made ahead of time.

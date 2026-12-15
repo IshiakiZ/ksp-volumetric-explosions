@@ -375,7 +375,7 @@ namespace SmokeLab
         static readonly System.Reflection.FieldInfo stockBlasts =
             typeof(FXMonger).GetField("explosionObjects", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
 
-        public static string Dir { get { return Path.Combine(Path.Combine(Path.Combine(KSPUtil.ApplicationRootPath, "GameData"), "VolumetricExplosions"), "PluginData"); } }
+        public static string Dir { get { return Path.Combine(VolumetricExplosions.Settings.Folder, "PluginData"); } }   // (wherever the mod was put, since 0.14.2: Settings.Folder)
         /// <summary>Stopped after an error (logged): whoever feeds it goes back to doing without it.</summary>
         public bool Broken { get { return broken; } }
         /// <summary>The nozzles said for this frame (emptied by Tick). One with no flow says only that its craft may light an engine: the windows are placed for it ahead.</summary>

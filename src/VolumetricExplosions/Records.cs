@@ -95,6 +95,43 @@ namespace VolumetricExplosions
             why[report.origin.flightID] = new Why { cause = cause, value = withValue ? report.param : 0f, frame = Time.frameCount };
         }
 
+        /// <summary>
+        /// (Since 0.14.2.) The game's Part.explode turns a part to stand upright where it is (its partTransform.up set to the way up
+        /// there, for its own explosion's look) and only then says the part is about to die: what the part looked like, read then,
+        /// stood on end whichever way the part lay, and the sections of a 45 m hull lying on the runway were made standing as a
+        /// tower. Where a part stands just so (Unity's turn from its own up to the way up there, which the game's setting of up
+        /// gives whatever the part's turn was), the turn it had is worked out from its ship: its root's turn now, with the part's
+        /// place in the ship (Part.orgRot); where the root was turned as well, or is this part, the ship's turn as the game last
+        /// kept it (Vessel.srfRelRotation, against the body).
+        /// </summary>
+        static void Unturn(Part p, List<Shell> shells)
+        {
+            if (shells == null || shells.Count == 0 || p == null || p.vessel == null || p.vessel.rootPart == null) return;
+            CelestialBody here = FlightGlobals.currentMainBody;
+            if (here == null) return;
+            Transform t = p.partTransform != null ? p.partTransform : p.transform;
+            if (!Upended(t, here)) return;
+            Part root = p.vessel.rootPart;
+            Transform rt = root.partTransform != null ? root.partTransform : root.transform;
+            Quaternion was;
+            bool kept = root == p || Upended(rt, here);
+            if (!kept) was = rt.rotation * p.orgRot;
+            else
+            {
+                CelestialBody body = p.vessel.mainBody;
+                if (body == null || body.bodyTransform == null) return;
+                was = body.bodyTransform.rotation * p.vessel.srfRelRotation * (root == p ? Quaternion.identity : p.orgRot);
+            }
+            if (Quaternion.Angle(was, t.rotation) < 0.5f) return;
+            Vector3 at = t.position;
+            Matrix4x4 back = Matrix4x4.Translate(at) * Matrix4x4.Rotate(was * Quaternion.Inverse(t.rotation)) * Matrix4x4.Translate(-at);
+            foreach (Shell shell in shells) if (shell != null) shell.toWorld = back * shell.toWorld;
+        }
+
+        /// <summary>Whether a transform stands as the game's Part.explode leaves it: turned from the scene's up to the way up where it is.</summary>
+        static bool Upended(Transform t, CelestialBody here) =>
+            Quaternion.Angle(t.rotation, Quaternion.FromToRotation(Vector3.up, (Vector3)FlightGlobals.getUpAxis(here, t.position))) < 0.05f;
+
         static void OnWillDie(Part p)
         {
             try
@@ -122,6 +159,7 @@ namespace VolumetricExplosions
                 // own before the game destroyed it, those it was drawn with until then, for the shapes of its burning fragments
                 // alone: no wreckage of this mod's is made of them)
                 if (d.shells == null && SmokeLab.Tune.ShellsHidden > 0.5f) d.looks = Shell.Of(p, true);
+                Unturn(p, d.shells ?? d.looks);
                 if (why.TryGetValue(p.flightID, out Why reason) && Time.frameCount - reason.frame <= 3)
                 {
                     d.cause = reason.cause;

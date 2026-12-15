@@ -415,7 +415,12 @@ namespace VolumetricExplosions
                 // What a blast on the ground throws up, by the plan's "dirt" (less off paving, more for an explosive, which
                 // digs): fine dust enough to hang, a gram to each cubic metre of the blast's reach, thirty for an explosive.
                 float bang = Mathf.Clamp01(plan.detonated);
-                float kgs = plan.fire + plan.explosive;
+                // (the settings' "How big explosions are", 0.3 to 3. The particles' blasts are drawn so much wider; the simulated air's fire is
+                // worked out from what burns, so it is laid as if the cube of that times as much had gone up: about that much wider, and
+                // longer-lived, smokier and hotter as a bigger blast is. Until 0.14.2 the slider reached only its dust here, and a tester
+                // found the blasts "kinda small" even with it at the most, 2026-12-11.)
+                float grown = Mathf.Pow(Mathf.Clamp(Settings.Size, 0.1f, 3f), 3f);
+                float kgs = (plan.fire + plan.explosive) * grown;
                 float sooty = Mathf.Lerp(Mathf.Clamp(plan.soot / 0.8f, 0.03f, 1.25f), 1.5f, bang);
                 // (Solid propellant burns nearly clean: its smoke is alumina, white, and what carbon its binder holds is
                 // burnt by its own oxidiser. The plan's figure for it, 0.5, was the particles' shade of grey; taken as soot it
