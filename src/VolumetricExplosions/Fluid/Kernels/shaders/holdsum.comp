@@ -24,30 +24,96 @@ uniform sampler3D uDA, uDB, uA, uB;
 // session 359; on by default from then.)
 uniform sampler3D uSolid;
 uniform float uHoldOpen;
+// (p206, Tune.CopySwell) and the cells this window holds as a finer window's copy this step (taken.glsl, in wind cells of
+// uN): react.comp leaves them as taken, out of its take-back, and the next take writes them over; counted here they set
+// how much the rest of a block the copy's edge cuts gave back.
+#include "taken.glsl"
+#include "seamheld.glsl"
+uniform ivec3 uN;
 // (p191, Tune.GroundBack: what the carrying left in the land's cells given back to the open cells over them, through
 // this take-back. Tried 2026-12-08 and taken out: the land's cells' gains are the copies' bookkeeping, session 361.)
 layout(rgba32f, binding = 0) uniform writeonly image3D oHDA;
 layout(rgba32f, binding = 1) uniform writeonly image3D oHDB;
 layout(rgba32f, binding = 2) uniform writeonly image3D oHPA;
 layout(rgba32f, binding = 3) uniform writeonly image3D oHPB;
+// (p205, Tune.HoldSigned 2) and, for react.comp's take-back toward nothing first: the sizes of the excesses over nothing
+// alone (x the heat's, y the vapour's; those under nothing are pA's less these), and the room the cells under nothing
+// have over the block's least (z, w: the sum of (q - least) over them); oHPD x, y the block's least heat and vapour
+// (per volume, nothing where none is under nothing).
+layout(rgba32f, binding = 4) uniform writeonly image3D oHPC;
+layout(rgba32f, binding = 5) uniform writeonly image3D oHPD;
+// (p223, Tune.HoldCap) and, for react.comp's bound: the most any open cell of the block holds before the take-back (oHMA:
+// x the heat as 1 - Ta/T, y fuel, z burnt, w vapour, per volume), and the share of its room under that each cell is to
+// fill (oHTA), so that what react.comp's take-back would give past the most goes to the cells under it: what would go
+// past, over their room after it, replaying react.comp's take-back cell by cell (holdfn.glsl).
+uniform float uHoldCap, uHoldTo;
+#include "holdfn.glsl"
+layout(rgba32f, binding = 6) uniform writeonly image3D oHMA;
+layout(rgba32f, binding = 7) uniform writeonly image3D oHTA;
 void main() {
     ivec3 h = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(h, uHN))) return;
-    vec4 dA = vec4(0.0), dB = vec4(0.0), pA = vec4(0.0), pB = vec4(0.0);
+    vec4 dA = vec4(0.0), dB = vec4(0.0), pA = vec4(0.0), pB = vec4(0.0), pC = vec4(0.0);
+    vec2 least = vec2(0.0), under = vec2(0.0);         // (p205) the least heat and vapour per volume, and how many cells under nothing
+    vec4 most = vec4(-1e30);                           // (p223) the most per volume
+    int open = 0;
     for (int k = 0; k < 64; k++) {
         ivec3 c = h * 4 + ivec3(k & 3, (k >> 2) & 3, k >> 4);
         if (all(lessThan(c, uM))) {
             if (uHoldOpen > 0.5 && texture(uSolid, (vec3(c) + 0.5) / vec3(uM)).r > 0.5) continue;
+            if (uTakenN > 0 && takenAt(vec3(ivec3((vec3(c) + 0.5) / vec3(uM) * vec3(uN))) + 0.5)) continue;
+            if (uSeamCount > 0 && seamHeld(vec3(ivec3((vec3(c) + 0.5) / vec3(uM) * vec3(uN))) + 0.5, vec3(uN))) continue;
             vec4 A = texelFetch(uA, c, 0), B = texelFetch(uB, c, 0);
             float w = uTAmb / max(uTAmb + A.x, 0.25 * uTAmb);      // per kilogram to per volume, as cons.comp
             dA += texelFetch(uDA, c, 0);
             dB += texelFetch(uDB, c, 0);
             pA += vec4(abs(A.x) * w / uTAmb, A.y * w, A.z * w, abs(A.w) * w);
             pB += B * w;
+            vec2 q = vec2(A.x * w / uTAmb, A.w * w);
+            pC.xy += max(q, vec2(0.0));
+            most = max(most, vec4(q.x, A.y * w, A.z * w, q.y));
+            open++;
+            least = min(least, q);
+            under += vec2(q.x < 0.0 ? 1.0 : 0.0, q.y < 0.0 ? 1.0 : 0.0);
         }
     }
+    // (the room over the least: the sum of q - least over the cells under nothing, which is -(their sizes) - their count x least)
+    pC.zw = max(-(pA.xw - pC.xy) - under * least, vec2(0.0));
     imageStore(oHDA, h, dA);
     imageStore(oHDB, h, dB);
     imageStore(oHPA, h, pA);
     imageStore(oHPB, h, pB);
+    imageStore(oHPC, h, pC);
+    imageStore(oHPD, h, vec4(least, 0.0, 0.0));
+    // (p223) react.comp's take-back replayed: what each cell would hold after it, past the most and under it
+    vec4 share = vec4(0.0);
+    if (uHoldCap > 0.5 && uHoldCap < 1.5 && open > 0) {            // (only HoldCap 1 spreads by room)
+        vec4 f = holdBack(dA, pA);
+        vec3 th = holdTo(dA.x, pC.x, max(pA.x - pC.x, 0.0), pC.z), tv = holdTo(dA.w, pC.y, max(pA.w - pC.y, 0.0), pC.w);
+        vec4 past = vec4(0.0), room = vec4(0.0);
+        for (int k = 0; k < 64; k++) {
+            ivec3 c = h * 4 + ivec3(k & 3, (k >> 2) & 3, k >> 4);
+            if (!all(lessThan(c, uM))) continue;
+            if (uHoldOpen > 0.5 && texture(uSolid, (vec3(c) + 0.5) / vec3(uM)).r > 0.5) continue;
+            if (uTakenN > 0 && takenAt(vec3(ivec3((vec3(c) + 0.5) / vec3(uM) * vec3(uN))) + 0.5)) continue;
+            if (uSeamCount > 0 && seamHeld(vec3(ivec3((vec3(c) + 0.5) / vec3(uM) * vec3(uN))) + 0.5, vec3(uN))) continue;
+            vec4 A = texelFetch(uA, c, 0);
+            float w = uTAmb / max(uTAmb + A.x, 0.25 * uTAmb);
+            vec2 q0 = vec2(A.x * w / uTAmb, A.w * w), q = q0;
+            if (uHoldTo > 0.5) {
+                q -= abs(q0) * vec2(q0.x > 0.0 ? th.x : th.y, q0.y > 0.0 ? tv.x : tv.y);
+                q -= vec2(q0.x < 0.0 ? th.z : 0.0, q0.y < 0.0 ? tv.z : 0.0) * max(q0 - least, vec2(0.0));
+            } else {
+                vec2 rs = 1.0 - f.xw;
+                q.x -= abs(q0.x) * rs.x;
+                q.y = (A.w - abs(A.w) * rs.y) * w;
+            }
+            vec4 v1 = vec4(q.x, A.y * f.y * w, A.z * f.z * w, q.y);
+            past += max(v1 - most, vec4(0.0));
+            room += most - min(v1, most);
+        }
+        share = clamp(past / max(room, vec4(1e-20)), 0.0, 1.0) * step(vec4(1e-20), room);
+    }
+    imageStore(oHMA, h, open > 0 ? most : vec4(1e30));
+    imageStore(oHTA, h, share);
 }

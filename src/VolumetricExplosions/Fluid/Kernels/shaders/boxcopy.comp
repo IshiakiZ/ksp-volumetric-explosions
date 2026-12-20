@@ -1,0 +1,19 @@
+// (Tune.BoxTakes, session 384) A box of a volume's cells put back from its spare: a hand-over drawn over the box where two
+// windows meet alone (Kernel.RunBox, box.hlsl) writes there into the window's spare volume, the rest of which holds
+// nothing of now, and this copies that box, cell for cell, into the volume itself. Drawn over the same box.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uDN;          // the volumes' size
+uniform sampler3D uSrc0;
+layout(rgba16f, binding = 0) uniform writeonly image3D o0;
+#if PAIR == 1
+uniform sampler3D uSrc1;
+layout(rgba16f, binding = 1) uniform writeonly image3D o1;
+#endif
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    imageStore(o0, c, texelFetch(uSrc0, c, 0));
+#if PAIR == 1
+    imageStore(o1, c, texelFetch(uSrc1, c, 0));
+#endif
+}

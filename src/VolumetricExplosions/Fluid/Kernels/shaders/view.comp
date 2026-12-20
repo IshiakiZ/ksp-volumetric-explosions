@@ -51,9 +51,14 @@ uniform float uHasTrail;
 uniform int uTrailX;
 // The far pass of two: the boxes the near pass marches its windows in (the common frame, metres). This pass leaves
 // them alone, or what stands in both a coarse window of this pass and a fine one of the other is drawn twice.
+// (p210, session 430) Each box to the windows of this pass its mask names alone (w: a bit a window, by its place in
+// the pass), those drawn behind the near window there: one pass of all the windows would draw that one there, and
+// this pass's windows drawn in front of it where they meet are drawn there as before. Until p210 every window of the
+// pass left every such box alone: session 429's e110f, a crash's windows beside the pad, another frame's, drawn by
+// neither pass in the standing windows' boxes, its column cut straight at the standing 4 m window's face.
 #define MAX_HO 8
 uniform int uNumHo;
-uniform vec4 uHoA[MAX_HO];             // xyz: a box's low corner
+uniform vec4 uHoA[MAX_HO];             // xyz: a box's low corner; w: the windows of this pass it is left alone by (p210)
 uniform vec4 uHoB[MAX_HO];             // xyz: its high corner
 uniform float uPlStep;                 // march step through a flame outside every window, metres
 // (p177, 2026-12-08) The windows this program is written for: seven by itself, the most a pass draws (View.Max), and
@@ -134,6 +139,10 @@ uniform float uSoftGive;              // 1 = thin smoke gives way by the coarse 
 // cell all through).
 uniform float uSameDeep;
 uniform float uSameBand;
+uniform float uFallSeam;               // (p208c) over 0.5: the handover down the whole chain of windows holding the point (the C#
+                                       // gives 1 only while some window is coming in, Flight.FallSeamNow); 0 = as until then
+uniform float uTrOnly;                 // (tests, session 420: Tune.PicTrOnly) over 0: the picture is what each ray lets through
+                                       // (Tr) times this, as grey, with nothing of the scene behind: ksp/build/tr_check.py
 uniform float uSkip;                   // air with under this optical depth to the smoke cell (at the coarse level) is gone over in strides (0 = never)
 uniform int uNumGl;
 uniform vec4 uGlA[MAX_GL];             // xyz: its centre in the common frame, w: its radius, m
@@ -187,7 +196,7 @@ uniform float uHf$W;                                     // its smoke cell, metr
 // at 0.1 per metre, from the solid thing it was in 6 m cells into a veil of strings the moment the fire's fine windows
 // took it over: by the cell, that smoke was all edge. A veil is also what costs most to draw.)
 uniform float uLc$W;
-uniform vec3 uFadeLo$W, uFadeHi$W;                       // per face (low x y z, high x y z): 1 = blend into a coarser window near it
+uniform vec3 uFadeLo$W, uFadeHi$W;                       // per face (low x y z, high x y z): 1 = blend into a coarser window near it; 2 = and not into the clear air (p210)
 uniform float uFadeM$W;                                  // over this many metres
 uniform float uFadeTop$W;                                // and its top face over so many times that (p82, Tune.TopFade)
 uniform float uRagM$W;                                   // (p170) the ragged seams' margin: three cells, not widened as uFadeM$W is while the window comes in or goes
@@ -205,12 +214,14 @@ float edge$W(vec3 P) {
         if (b.y < g) b.y -= k * ragShift(P, uRagM$W * uFadeTop$W);
     }
     a = clamp(a, 0.0, 1.0); b = clamp(b, 0.0, 1.0);
-    a = mix(vec3(1.0), a, uFadeLo$W); b = mix(vec3(1.0), b, uFadeHi$W);
+    a = mix(vec3(1.0), a, min(uFadeLo$W, vec3(1.0))); b = mix(vec3(1.0), b, min(uFadeHi$W, vec3(1.0)));
     return min(min(a.x, min(a.y, a.z)), min(b.x, min(b.y, b.z)));
 }
 // (p124, Tune.ClearFade) 0 on a face of this window, 1 from the margin inwards, as edge$W, but over the margin's usual
 // width and never the wider one of a window just made: used only where no other window holds the point beyond the face,
 // to fade into the clear air there (a window just made would come in from nothing). 1 everywhere when uClearM$W is 0.
+// ((p210, Tune.FaceHeld) Not at a face whose flag is 2: a window of the far pass holds on past all of it, and this
+// pass's picture is handed over to that one's there, as the far pass leaves this window's box to it: Flight.Draw.)
 uniform float uClearM$W;
 float clear$W(vec3 P) {
     if (uClearM$W <= 0.0) return 1.0;
@@ -222,7 +233,7 @@ float clear$W(vec3 P) {
         if (b.y < 1.0 + uRagged) b.y -= ragShift(P, uClearM$W * uFadeTop$W);
     }
     a = clamp(a, 0.0, 1.0); b = clamp(b, 0.0, 1.0);
-    a = mix(vec3(1.0), a, uFadeLo$W); b = mix(vec3(1.0), b, uFadeHi$W);
+    a = mix(vec3(1.0), a, uFadeLo$W * step(uFadeLo$W, vec3(1.5))); b = mix(vec3(1.0), b, uFadeHi$W * step(uFadeHi$W, vec3(1.5)));
     return min(min(a.x, min(a.y, a.z)), min(b.x, min(b.y, b.z)));
 }
 vec4 cubicO$W(vec3 uvw) {
@@ -469,7 +480,10 @@ void shade$W(vec3 P, vec3 rd, float cosT, float ph, float ds, float a0, vec4 lin
         // (a thin veil away from any dense cloud's skin is left as it is by the lumps, erodeF: nothing to look up there)
         if (ndl > 0.2 || o.r > 0.15 * zE) {
         float inside = 0.0;                     // (an "if", not a "?:": Direct3D makes a "?:"'s lookup whether it is wanted or not)
-        if (ndl > 0.2) inside = textureLod(uO$W, uvw - nd / ndl * (0.25 * uDetail.y * lc) / uBox$W, 0.0).r;
+        // (p209b, uLumpKeep: looked uLumpKeepReach smoke cells in, about as far as the cells smear a sharp face. Looked
+        // 3.5 cells in, a lighter lobe joined to a denser core was steepened as the core's skirt and notched, and a soft
+        // cloud whose smoke rises over several cells was cut metres deep at every cell size (ksp/build/run_s425).)
+        if (ndl > 0.2) inside = textureLod(uO$W, uvw - nd / ndl * ((uLumpKeep > 0.5 ? uLumpKeepReach : 0.25 * uDetail.y) * lc) / uBox$W, 0.0).r;
         // (uLumpSkip: no more looks where the lumps would change nothing, detail.glsl lumpReach)
         if (uLumpSkip < 0.5 || lumpReach(o.r, inside, zE, ndl > 0.2) > 0.004) {
         vec4 ta = texture(uTcA$W, uvw), tb = texture(uTcB$W, uvw);
@@ -486,7 +500,9 @@ void shade$W(vec3 P, vec3 rd, float cosT, float ph, float ds, float a0, vec4 lin
         // the face: bumps fast to the body. Looked up where each sample is, the threshold wandered in depth with the
         // noise where the ramp is wide, and left blobs hanging free with gaps between, a lattice of dots with the sky
         // between down a launch column's shadowed side and round a pad fire's column foot: ksp/build/run_s121.)
-        if (uLumpFace > 0.5 && ndl > 0.2) {
+        // (p209, uLumpKeep: the same, the face half-way up the ramp the cells draw, uLumpKeepRamp smoke cells wide)
+        if (uLumpKeep > 0.5 && ndl > 0.2) q -= nd / ndl * ((0.5 - clamp(o.r / max(inside, 1e-9), 0.0, 1.0)) * uLumpKeepRamp);
+        else if (uLumpFace > 0.5 && ndl > 0.2) {
             float reach = 0.25 * uDetail.y;
             float u = clamp(reach * (0.5 * inside - o.r) / max(inside - o.r, 1e-6 * inside + 1e-9), -reach, reach);
             q -= nd / ndl * u;
@@ -495,14 +511,17 @@ void shade$W(vec3 P, vec3 rd, float cosT, float ph, float ds, float a0, vec4 lin
         // (as deep as the lumps dig where the noise is high, and only as far as the sample is itself inside the body: by
         // how nearly it holds what lies behind it. A sample at the face is at the face.)
         // (with uLumpFace a body's inside is not dug into, and its light is read where it is)
-        if (ndl > 0.2) dug = bumpy(l0) * 0.25 * uDetail.y * lc * clamp(o.r / max(inside, 1e-6), 0.0, 1.0)
+        // (p209, uLumpKeep: as far out as the steepened skin's light lies, detail.glsl keepDug)
+        if (ndl > 0.2 && uLumpKeep > 0.5) dug = keepSkin(inside, zE) * keepDug(o.r, l0, inside) * lc;
+        else if (ndl > 0.2) dug = bumpy(l0) * 0.25 * uDetail.y * lc * clamp(o.r / max(inside, 1e-6), 0.0, 1.0)
                             * (uLumpFace > 0.5 ? lumpSkin(o.r, inside, zE) * (1.0 - lumpCore(o.r, inside)) : 1.0);
-        float through = exp(-o.r * (ndl > 0.2 ? erodeInF(o.r, l0, inside, zE) : erodeF(o.r, l0, zE)) * ds);
+        float through = exp(-o.r * (ndl > 0.2 ? erodeSkinF(o.r, l0, inside, zE) : erodeF(o.r, l0, zE)) * ds);
         if (two) {
             float l1 = detailAt(q + dq, ta, tb);
-            through = 0.5 * (through + exp(-o.r * (ndl > 0.2 ? erodeInF(o.r, l1, inside, zE) : erodeF(o.r, l1, zE)) * ds));
+            through = 0.5 * (through + exp(-o.r * (ndl > 0.2 ? erodeSkinF(o.r, l1, inside, zE) : erodeF(o.r, l1, zE)) * ds));
         }
-        o *= min(-log(max(through, 1e-30)) / (o.r * ds), 2.0);        // (a veil is thicker where a lump is: detail.glsl, erodeF)
+        // (a veil is thicker where a lump is: detail.glsl, erodeF; with uLumpKeep a steepened skin's inner half up to 1/(2 uLumpKeepW) times)
+        o *= min(-log(max(through, 1e-30)) / (o.r * ds), uLumpKeep > 0.5 ? 4.0 : 2.0);
         }
         }
     }
@@ -605,6 +624,23 @@ float clearWin(int w, vec3 P) {
     else if (w == $W) v = clear$W(P);
 #endrepeat
     return v;
+}
+// (p208d) Whether a window's handover margin is widened, as while it comes in or goes (Window.Presence below 1: uFadeM
+// is 3 H / Presence^3, uRagM 3 H). p208b's fadingWin back (p208c had taken it out; it had 1.01, Presence below 0.9967)
+bool comingWin(int w) {
+    bool v = false;
+    if (w == 0) v = uFadeM0 > 1.001 * uRagM0;
+#repeat W 1..NWIN
+    else if (w == $W) v = uFadeM$W > 1.001 * uRagM$W;
+#endrepeat
+    return v;
+}
+// (p208c) The three largest of the handover's shares so far, largest first, and the windows of the two largest (-1: the
+// clear air). Two windows are shaded; the third largest share is taken off both (view.comp's march, p208c).
+void topShare(int c, float s, inout int c1, inout float s1, inout int c2, inout float s2, inout float s3) {
+    if (s > s1) { s3 = s2; c2 = c1; s2 = s1; c1 = c; s1 = s; }
+    else if (s > s2) { s3 = s2; c2 = c; s2 = s; }
+    else if (s > s3) s3 = s;
 }
 
 // A window's box (low corner, high corner) and whether its floor is a face in the air (1) or the ground (0): uSameDeep
@@ -726,21 +762,19 @@ float frOf(int w) {
     return v;
 }
 #endif
-#if LEAN
-// (p182, for tests: LEAN) Of the boxes left to the other pass, the one the ray enters first of those it leaves beyond
-// `from` (it may be inside it there): where the ray enters it and leaves it, a and b; none, 1e30 and -1e30. The march
-// held where it enters and leaves all eight, two arrays of eight read in a loop at every step: here the next one alone,
-// found again each time the march passes one.
-void nextHole(vec3 ro, vec3 rd, float from, out float a, out float b) {
-    a = 1e30; b = -1e30;
+// (p210, session 430) Of the boxes left to the other pass, the next the ray enters after the one numbered fromK that
+// it enters at fromA (by where it enters it, then by number): where the ray enters it and leaves it, a and b, and its
+// number kk; none, 1e30, -1e30 and -1. The march holds the next one alone, found again each time it passes into one
+// (p182's LEAN: two arrays of eight read in a loop at every step were dearer).
+void nextHoleAfter(vec3 ro, vec3 rd, float fromA, int fromK, out float a, out float b, out int kk) {
+    a = 1e30; b = -1e30; kk = -1;
     for (int k = 0; k < MAX_HO; k++) {
         if (k < uNumHo) {
             float ha, hb;
-            if (boxAB(ro, rd, uHoA[k].xyz, uHoB[k].xyz, ha, hb) && hb > from && ha < a) { a = ha; b = hb; }
+            if (boxAB(ro, rd, uHoA[k].xyz, uHoB[k].xyz, ha, hb) && (ha > fromA || (ha == fromA && k > fromK)) && ha < a) { a = ha; b = hb; kk = k; }
         }
     }
 }
-#endif
 #if GLOWIX
 // (p183, for tests: GLOWIX) A fragment's flame as this ray passes it: its light (rgb), and where along the ray (w; 1e30
 // where the ray misses it or meets it only past the scene's surface). The march held the two nearest flames' light from
@@ -861,19 +895,10 @@ void main() {
     if (hit[$W]) { e1[$W] = min(e1[$W], tStop); hit[$W] = e1[$W] > e0[$W]; }
 #endrepeat
 #endif
-#if LEAN
-    float hoA = 1e30, hoB = -1e30;              // the next box left to the other pass along the ray (p182)
-    if (uNumHo > 0) nextHole(ro, rd, 0.0, hoA, hoB);
-#else
-    float ho0[8], ho1[8];                       // where the ray is inside each box left to the other pass
-    for (int k = 0; k < 8; k++) {
-        ho0[k] = 1e30; ho1[k] = -1e30;
-        if (k < uNumHo) {
-            float ha, hb;
-            if (boxAB(ro, rd, uHoA[k].xyz, uHoB[k].xyz, ha, hb)) { ho0[k] = ha; ho1[k] = hb; }
-        }
-    }
-#endif
+    // (p210) the next box left to the other pass that the ray enters, where it leaves it, and its number
+    float hoA = 1e30, hoB = -1e30;
+    int hoK = -1;
+    if (uNumHo > 0) nextHoleAfter(ro, rd, -1.0, -1, hoA, hoB, hoK);
     float pa = 1e30, pb = -1e30;                // the stretch of the ray that may pass through a flame
     for (int pi = 0; pi < uNumPl; pi++) {
         float Lp = uPlB[pi].w, Rs = 0.5 * Lp + 2.0 * plRadius(pi, Lp);
@@ -1004,20 +1029,23 @@ void main() {
         if (farIn && t > farA && farDone < 1.0) farLay(farC, farPart(farA, farB, t), farDone, L, Tr, TrS, TrP);
         if (trIn && t > trA && trDone < 1.0) farLay(trC, farPart(trA, trB, t), trDone, L, Tr, TrS, TrP);
 #endif
-#if LEAN
         if (t >= hoA) {
-            // (through each box the sample is in, one after another where they overlap)
-            float past = t;
-            for (int k = 0; k < MAX_HO && past >= hoA; k++) { if (past < hoB) past = hoB; nextHole(ro, rd, past, hoA, hoB); }
-            if (past > t) { t = past + 1e-3; fresh = true; continue; }
-        }
+            // (p210: each box the ray has passed into by here leaves the windows its mask names out until the ray leaves
+            // it: their stretches of the ray start again there, one box after another where they overlap. What else holds
+            // a point inside it is drawn as anywhere, and where nothing does the march goes on to where something does,
+            // as through clear air. Until p210 the march went on past each box, every window left out.)
+            for (int k = 0; k <= MAX_HO && t >= hoA; k++) {
+                int m = int(uHoA[hoK].w + 0.5);
+#if REGS
+#repeat W NWIN
+                if ((m & (1 << $W)) != 0 && e0_$W < hoB) e0_$W = hoB;
+#endrepeat
 #else
-        if (uNumHo > 0) {
-            float past = t;
-            for (int k = 0; k < 8; k++) if (past >= ho0[k] && past < ho1[k]) past = ho1[k];
-            if (past > t) { t = past + 1e-3; fresh = true; continue; }
-        }
+                for (int w = 0; w < NWIN; w++) if ((m & (1 << w)) != 0 && e0[w] < hoB) { e0[w] = hoB; if (e0[w] >= e1[w]) hit[w] = false; }
 #endif
+                nextHoleAfter(ro, rd, hoA, hoK, hoA, hoB, hoK);
+            }
+        }
         int own = -1;
 #if REGS
 #repeat W NWIN
@@ -1365,6 +1393,7 @@ void main() {
             float wf = edgeWin(own, P);
             int own2 = -1;
             float lc2 = lc0;
+            bool later = false;                 // own2 is the next window holding the point (not one of these cells, uSameBand)
             // (uSameBand: where another window of these cells is about as deep, the two blended)
             if (sameAlt >= 0 && sameW < wf) { wf = sameW; own2 = sameAlt; }
             else if (wf < 0.999) {
@@ -1377,42 +1406,134 @@ void main() {
                 for (int w = own + 1; w < NWIN; w++) if (own2 < 0 && hit[w] && t >= e0[w] && t < e1[w]) own2 = w;
                 if (own2 >= 0) lc2 = lcw[own2];
 #endif
+                later = own2 >= 0;
             }
             float lit0 = Tr + TrP;
             float lk = linK > 0.0 && longer > 1.5 ? 1e9 : linK;        // (behind the face: one look everywhere)
+            bool hotHere = glows(lin);
             // (p124, Tune.ClearFade: near a face of the window that no other window holds beyond, its smoke fades into the clear
             // air there. Until then it was drawn in full right up to that face, and the box showed: a cloud cut flat where it
             // climbed out of the top of its outermost window, cut straight where it spread out of a side.)
+            // (p208c, 2026-12-15, Tune.FallSeam 1) The handover down the whole chain of windows holding the point. Until here
+            // this window was mixed over the next one, own2, at wf, and own2 drawn whole, with none of its own handover into
+            // the window after it: wherever own2's box ended inside this one's margin the picture went from own2 to the next
+            // window at a plane. A window coming in (Window.Presence below 1: p95, a new nest's windows that took other
+            // frames' smoke, a fire's window) has a margin wider than its box, 3 H / Presence^3, so at every point the
+            // picture was mostly own2, and own2's faces were laid bare over much of the picture. Session 410's t7B at 4.0 s:
+            // the battery flash's 2 m outer window (#33, Presence 0.14) drew 97% of each sample from the 5,377 kg blast's
+            // 2.5 m window (#30) as far as that one's east face, x -176.1, and from the standing nest's 4 m window (#23)
+            // beyond it, the face seen edge-on from the camera: the column cut by a straight vertical edge. p208 (three
+            // shares, this window, own2 and the one after) took the cut off there and laid as much on the next window's face
+            // (#23's west face, 3.9 m off; ksp/build/share_march.py over the fields: the window mix changed by 0.32 to 0.49
+            // between pixels side by side, 0.41 to 0.44 without it). Now every window holding the point from this one on,
+            // finest first, takes its own handover's part of what the finer ones left (edgeWin; the last, with none after
+            // it, clearWin, into the clear air): front to back, a share rest * e, and rest (1 - e) of itself. Shading takes
+            // two (round 9i): the two largest shares (the clear air one of them), each less the third largest, so that
+            // where the second and third cross, the one leaving and the one coming are both drawn at nothing (share_march
+            // over t7B: at most 0.06 to 0.10 a pixel, the handover's own slope; the two largest as they are, 0.13). Where
+            // this window's margin holds no other window, as until now. (Nested ifs: Direct3D works out both sides of an
+            // "and" or an "or".)
             float cf = 1.0;
             if (own2 < 0) cf = clearWin(own, P);
+            // The two windows the sample is shaded from: sA, mixed in at kA over sB, or over the air as it was where sB is
+            // none. Until p208c always this window over the coarser one at wf, or over the clear air at cf.
+            int sA = own, sB = own2;
+            float kA = own2 < 0 ? cf : wf;
+            vec4 linA = lin;
+            float lcA = lc0, lcB = lc2;
+            // (p208d, session 417: the chain only where this window or the next is coming in or going, its margin widened:
+            // t7B's, t7R32's box and streak and t9S45's cases all are. Where both are settled their three cells keep the
+            // two windows' handover, as until p208c: there the chain changed little but where a third window's face lay in
+            // the margin, and session 416's launch at 26 s, nothing coming in, got a dark dent in its cloud's sunlit side
+            // (px 1770 to 1830, rows 300 to 360; not traced: perhaps where the clear air's share, the outermost window's
+            // fade, came in among the shares).)
+            bool chain = later && uFallSeam > 0.5;
+            if (chain) chain = comingWin(own) || comingWin(own2);
+            if (chain) {
+                float rest = 1.0;
+                int c1 = -1, c2 = -1;                   // the two largest shares' windows (-1: the clear air)
+                float s1 = 0.0, s2 = 0.0, s3 = 0.0;     // and the three largest shares
+                int pw = own;                           // the window found last, its share not yet given: its own
+                float pe = wf;                          // handover where a window comes after it, clearWin where none does
+                bool more = true;
+#if REGS
+#repeat W NWIN
+                if (more && $W > own && t >= e0_$W && t < e1_$W) {
+                    float s = rest * pe;
+                    rest -= s;
+                    topShare(pw, s, c1, s1, c2, s2, s3);
+                    if (rest <= 0.001) more = false;
+                    else { pw = $W; pe = edge$W(P); }
+                }
+#endrepeat
+#else
+                for (int w = own + 1; w < NWIN; w++) {
+                    if (more && hit[w] && t >= e0[w] && t < e1[w]) {
+                        float s = rest * pe;
+                        rest -= s;
+                        topShare(pw, s, c1, s1, c2, s2, s3);
+                        if (rest <= 0.001) more = false;
+                        else { pw = w; pe = edgeWin(w, P); }
+                    }
+                }
+#endif
+                if (more) { float s = rest * clearWin(pw, P); rest -= s; topShare(pw, s, c1, s1, c2, s2, s3); }
+                topShare(-1, rest, c1, s1, c2, s2, s3);
+                float a1 = s1 - s3, a2 = s2 - s3;
+                float k1 = a1 / max(a1 + a2, 1e-6);
+                // (p208d, session 417: the finer of the two windows always first, as the handover drew them until p208c.
+                // p208c drew the larger share first, so that halfway across every window's margin the two changed
+                // places: pixels side by side then shaded different windows at each of the two call sites, and the GPU
+                // runs both where the threads of a warp differ. Session 416: the same samples shaded (t7V45 8.1 looked
+                // at, 4.0 and 4.1 shaded in full a pixel), the picture alike, and 20% the dearer with FallSeam 2,
+                // nothing coming in. The mix is the same either way round. For tests, uFallSeam 3: p208c's order, larger
+                // first.)
+                if (c1 < 0) { sA = c2; sB = -1; kA = 1.0 - k1; }
+                else if (c2 < 0 || c1 < c2 || uFallSeam > 2.5) { sA = c1; sB = c2; kA = k1; }
+                else { sA = c2; sB = c1; kA = 1.0 - k1; }
+                // (on the faces of every window at once all of it the clear air's: nothing drawn, as below for kA 0)
+                if (sA < 0) { sA = own; kA = 0.0; }
+                // (p208d: where the second window is given nothing, as where the second and third shares are alike, it is
+                // not shaded only to be mixed in at nothing: the first drawn alone, whole)
+                if (sB >= 0 && kA >= 0.999) sB = -1;
+#if REGS
+                lcA = lcOf(sA);
+                if (sB >= 0) lcB = lcOf(sB);
+#else
+                lcA = lcw[sA];
+                if (sB >= 0) lcB = lcw[sB];
+#endif
+                if (sA != own) linA = probeWin(sA, P);
+            }
             // (p170: where the handover has given all of it to the coarser window, or faded it all into the clear air, this
             // window's own shading is not worked out only to be mixed in at nothing: with the ragged seams the handover can
             // start several cells in, and session 304's sea blast shaded 10 to 25% more samples in full for it)
-            bool ownNone = own2 < 0 ? cf <= 0.001 : wf <= 0.001;
-            nSh += ownNone ? (own2 < 0 ? 0.0 : 1.0) : (own2 < 0 ? 1.0 : 2.0);
+            bool noneA = kA <= 0.001;
+            nSh += noneA ? (sB < 0 ? 0.0 : 1.0) : (sB < 0 ? 1.0 : 2.0);
             // (Round 9i: two call sites of shadeWin, not five; each is inlined whole, and round 9h's fifth grew the
-            // program by a quarter. The first is this window, or the coarser one alone where this one is given nothing;
-            // the second the coarser one where the two are mixed. A lone window is mixed in by cf below 0.999 only.)
-            if (!(own2 < 0 && ownNone)) {
-                vec4 lin2 = lin;
-                if (own2 >= 0) lin2 = probeWin(own2, P);
-                bool alone2 = own2 >= 0 && ownNone;
-                int wA = alone2 ? own2 : own;
+            // program by a quarter. The first is sA, or sB alone where sA is given nothing; the second sB where the two
+            // are mixed. A lone window is mixed in over the air as it was by kA below 0.999 only.)
+            if (!(sB < 0 && noneA)) {
+                vec4 linB = lin;
+                // (p208c: where the chain draws own second, its light is the one already probed)
+                if (sB >= 0 && sB != own) linB = probeWin(sB, P);
+                bool aloneB = sB >= 0 && noneA;
+                int wA = aloneB ? sB : sA;
                 vec3 La = L;
                 float Ta = Tr, Sa = TrS, Pa = TrP;
-                shadeWin(wA, P, rd, cosT, ph, dsE, a0, alone2 ? lin2 : lin, lk, alone2 ? lc2 : lc0, La, Ta, Sa, Pa);
-                float mA = own2 < 0 && cf < 0.999 ? cf : 1.0;
-                if (own2 >= 0 && !ownNone) {
+                shadeWin(wA, P, rd, cosT, ph, dsE, a0, aloneB ? linB : linA, lk, aloneB ? lcB : lcA, La, Ta, Sa, Pa);
+                float mA = sB < 0 && kA < 0.999 ? kA : 1.0;
+                if (sB >= 0 && !noneA) {
                     vec3 Lb = L;
                     float Tb = Tr, Sb = TrS, Pb = TrP;
-                    shadeWin(own2, P, rd, cosT, ph, dsE, a0, lin2, lk, lc2, Lb, Tb, Sb, Pb);
-                    L = mix(Lb, La, wf); Tr = mix(Tb, Ta, wf); TrS = mix(Sb, Sa, wf); TrP = mix(Pb, Pa, wf);
+                    shadeWin(sB, P, rd, cosT, ph, dsE, a0, linB, lk, lcB, Lb, Tb, Sb, Pb);
+                    L = mix(Lb, La, kA); Tr = mix(Tb, Ta, kA); TrS = mix(Sb, Sa, kA); TrP = mix(Pb, Pa, kA);
                 }
                 else if (mA < 1.0) { L = mix(L, La, mA); Tr = mix(Tr, Ta, mA); TrS = mix(TrS, Sa, mA); TrP = mix(TrP, Pa, mA); }
                 else { L = La; Tr = Ta; TrS = Sa; TrP = Pa; }
             }
-            if (glows(lin)) hotRun = 6.0; else hotRun = max(hotRun - 1.0, 0.0);
-            if (Tr + TrP != lit0) nFull += ownNone || own2 < 0 ? 1.0 : 2.0;        // a sample that held smoke, and was shaded in full
+            if (hotHere) hotRun = 6.0; else hotRun = max(hotRun - 1.0, 0.0);
+            if (Tr + TrP != lit0) nFull += noneA || sB < 0 ? 1.0 : 2.0;        // a sample that held smoke, and was shaded in full
         }
         if (uFarOut > 0.5 && TrP < fP) {
             float dO = fP - TrP;
@@ -1482,6 +1603,9 @@ void main() {
             }
         }
     }
+    // (tests, session 420) What the ray lets through, for ksp/build/tr_check.py to set against share_march.py's replica of
+    // this march over the fields: no light, so that a window drawn in another's place shows only by its smoke
+    if (uTrOnly > 0.0) { L = vec3(Tr * uTrOnly, Tr * uTrOnly, Tr * uTrOnly); through = 0.0; }
     imageStore(oImg, px, vec4(L, through));
     if (uFarOut > 0.5) {
         float fMean = fW > 1e-5 ? fM / fW : 0.0;

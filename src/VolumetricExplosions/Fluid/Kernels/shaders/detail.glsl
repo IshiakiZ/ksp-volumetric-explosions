@@ -115,12 +115,69 @@ float erodeInF(float s, float n, float inside, float zEdge) {
     if (uLumpFace > 0.5) kept = mix(kept, 1.0, skin * lumpCore(s, inside));
     return kept;
 }
+// (p209, session 425) uLumpKeep over 0.5: a dense body's skin made steeper about its half-way point, its smoke kept
+// (erodeKeepF), not carved (erodeInF). uLumpKeepW: the steepened ramp's half-width, in shares of the smoke a few cells
+// further in; uLumpKeepA: how far the lumps move the half-way point, its spread over the noise in the same shares;
+// uLumpKeepRamp: how wide a ramp the cells draw a sharp face as, in smoke cells (where the face lies from a sample, and
+// how far out its light is read); uLumpKeepReach (p209b): how far in, in smoke cells, the smoke the sample is set against
+// is read (view.comp; the carving reads 3.5). 0 = carved, as until 2026-12-16.
+uniform float uLumpKeep;
+uniform float uLumpKeepW;
+uniform float uLumpKeepA;
+uniform float uLumpKeepRamp;
+uniform float uLumpKeepReach;
+// (p209) where the lumps put a dense body's face, as a share of the smoke a few cells further in: half of it, where the
+// cells' smear of a sharp face puts the face, moved out where the noise peaks and in between it (bumps, as uLumpBumps
+// carves them). bumpy() over the noise's texture is 0.52 on average and spreads 0.135 (View.MakeNoise, numpy).
+float keepMid(float n) {
+    float w = max(uLumpKeepW, 0.01);
+    return clamp(0.5 + uLumpKeepA * (bumpy(n) - 0.52) / 0.135, w, 1.0 - w);
+}
+float keepSkin(float inside, float zEdge) {
+    float K = uLumpSkinK > 0.0 ? uLumpSkinK : 1.0;
+    return smoothstep(K, 4.0 * K, inside / zEdge);
+}
+// (p209, uLumpKeep) The share of a sample's smoke drawn on a dense body's skin, over 1 where it is drawn denser. The cells
+// draw a sharp face as a ramp from nothing to the body's own smoke a cell or two wide (mass means, then a smooth
+// reading), and a smear that goes both ways alike leaves the ramp's half-way point where the face is. Steepened about
+// that point the ramp keeps its smoke, what its outer half loses its inner half gaining. Carved (erodeInF), the outer
+// half went and the rest was thinned: drawn with 8 m cells, against the same held smoke drawn with 2 m cells, a dense
+// body came out 8 to 14% smaller and lost a fifth to a quarter of its optical depth, where without the lumps the cells
+// drew it 14 to 18% larger (session 424, finer_ref.py).
+float erodeKeepF(float s, float n, float inside, float zEdge) {
+    if (s < 1e-6) return 1.0;
+    float t = s / max(inside, 1e-9);
+    if (t >= 1.0) return 1.0;
+    float w = max(uLumpKeepW, 0.01), t0 = keepMid(n);
+    float g = smoothstep(t0 - w, t0 + w, t);
+    return mix(erodeF(s, n, zEdge), g / t, keepSkin(inside, zEdge));
+}
+// (p209) How far out along the skin's normal, in smoke cells, a sample of the steepened skin has its light read: where as
+// much smoke lies between the ramp the cells drew and the open air as lies between the steepened ramp and the open air
+// here (the ramp taken as straight, uLumpKeepRamp cells wide). Read where it stands, a face moved in by the steepening
+// would have the light of the smeared body's inside there.
+float keepDug(float s, float n, float inside) {
+    float t = s / max(inside, 1e-9);
+    if (t >= 1.0) return 0.0;
+    float w = max(uLumpKeepW, 0.01), t0 = keepMid(n);
+    float a = t0 - w, b = t0 + w;
+    float G = 0.0;                              // the steepened ramp's smoke from its foot to here, in the drawn ramp's units
+    if (t >= b) G = w + (t - b);
+    else if (t > a) { float u = (t - a) / (b - a); G = (b - a) * u * u * u * (1.0 - 0.5 * u); }
+    return max(t - sqrt(2.0 * G), 0.0) * uLumpKeepRamp;
+}
+// a dense body's skin as uLumpKeep has it: steepened, or carved
+float erodeSkinF(float s, float n, float inside, float zEdge) {
+    if (uLumpKeep > 0.5) return erodeKeepF(s, n, inside, zEdge);
+    return erodeInF(s, n, inside, zEdge);
+}
 // At most how much the lumps can change a sample (0 = not at all): the veil's mottling, and a dense body's skin carved,
 // with uLumpFace not its inside; onSkin as view.comp takes erodeInF. (uLumpSkip: under 0.004 the lumps are not looked
 // up. Seven more looks a sample, and a launch's picture took 31.7 ms with them and 6.3 without, ksp/build/run_s122.)
 float lumpReach(float s, float inside, float zEdge, bool onSkin) {
     float veil = 0.7 * (1.0 - uLumpVeilCut) * uDetail.x * smoothstep(0.15, 0.8, s / zEdge);
     if (!onSkin) return veil;
+    if (uLumpKeep > 0.5) { float ks = keepSkin(inside, zEdge); return (1.0 - ks) * veil + ks; }   // (p209)
     float skin = lumpSkin(s, inside, zEdge);
     return (1.0 - skin * lumpCore(s, inside)) * ((1.0 - skin) * veil + skin);
 }

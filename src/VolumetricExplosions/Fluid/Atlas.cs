@@ -67,12 +67,40 @@ namespace SmokeLab
         // trail's. It was 160 textures, some four windows and near a gigabyte, on a card and a PC that other programs
         // need too: on 2026-11-24 this PC had 0.05 to 0.4 GB of memory free while the test game ran.)
         public const long SpareBudget = 480L << 20;
+        /// <summary>(p217, Tune.SpareMB) the kept textures' budget now: Tune.SpareMB if set, else SpareBudget; no more than
+        /// SpareLimit where the card's memory guard has set one (p251).</summary>
+        static long SpareBudgetNow
+        {
+            get
+            {
+                long b = Tune.SpareMB >= 0f ? (long)Tune.SpareMB << 20 : SpareBudget;
+                return SpareLimit >= 0 ? System.Math.Min(b, SpareLimit) : b;
+            }
+        }
+        /// <summary>(p251) The kept textures' budget the card's memory guard has set while the card is short, bytes; -1: none.</summary>
+        public static long SpareLimit = -1;
+        /// <summary>(p251) Free kept textures until what is kept fits the budget now.</summary>
+        public static void TrimSpare()
+        {
+            long budget = SpareBudgetNow;
+            if (spareBytes <= budget) return;
+            foreach (var st in spare.Values)
+                while (st.Count > 0 && spareBytes > budget)
+                {
+                    var t = st.Pop(); spareCount--;
+                    if (t == null) continue;
+                    long b = BytesOf(t.width, t.height, t.format);
+                    spareBytes = System.Math.Max(0L, spareBytes - b);
+                    LiveBytes -= b; t.Release(); UnityEngine.Object.Destroy(t);
+                }
+            if (spareCount <= 0) spareBytes = 0;
+        }
         long Bytes
         {
             get
             {
                 int bpp = Format == RenderTextureFormat.ARGBFloat ? 16 : Format == RenderTextureFormat.ARGBHalf ? 8 : Format == RenderTextureFormat.RGFloat ? 8
-                        : Format == RenderTextureFormat.RGHalf ? 4 : Format == RenderTextureFormat.RFloat ? 4 : Format == RenderTextureFormat.RHalf ? 2 : 8;
+                        : Format == RenderTextureFormat.RGHalf ? 4 : Format == RenderTextureFormat.RFloat ? 4 : Format == RenderTextureFormat.RHalf ? 2 : Format == RenderTextureFormat.R8 ? 1 : 8;
                 return (long)Width * Height * bpp;
             }
         }
@@ -81,28 +109,101 @@ namespace SmokeLab
         /// <summary>Free the kept textures (when the scene is left).</summary>
         public static void FreeSpare()
         {
-            foreach (var st in spare.Values) foreach (var t in st) if (t != null) { t.Release(); UnityEngine.Object.Destroy(t); }
+            foreach (var st in spare.Values) foreach (var t in st) if (t != null) { LiveBytes -= BytesOf(t.width, t.height, t.format); t.Release(); UnityEngine.Object.Destroy(t); }
             spare.Clear(); spareCount = 0; spareBytes = 0;
+            recipe.Clear(); asks.Clear(); asksCount = 0; asksFrame = -1;      // (p215: a new scene starts its own)
+            SpareLimit = -1;                                                  // (p251: and the guard reads the card afresh)
         }
 
         RenderTexture Make()
         {
+            if (Tune.MakeAhead > 0.5f) Ask();
             Stack<RenderTexture> st;
             if (spare.TryGetValue(Kind, out st))
                 while (st.Count > 0)
                 {
                     var old = st.Pop(); spareCount--; spareBytes = System.Math.Max(0L, spareBytes - Bytes);
                     if (old != null && old.IsCreated()) { MadeKept++; return old; }         // (the constructor clears it)
+                    if (old != null) LiveBytes -= BytesOf(old.width, old.height, old.format);
                 }
             MadeNew++;
-            var rt = new RenderTexture(Width, Height, 0, Format, RenderTextureReadWrite.Linear);
-            rt.filterMode = Filter;
+            return NewTexture(Width, Height, Format, Filter);
+        }
+
+        static RenderTexture NewTexture(int width, int height, RenderTextureFormat format, FilterMode filter)
+        {
+            var rt = new RenderTexture(width, height, 0, format, RenderTextureReadWrite.Linear);
+            rt.filterMode = filter;
             rt.wrapMode = TextureWrapMode.Clamp;
             rt.useMipMap = false;
             rt.autoGenerateMips = false;
             rt.anisoLevel = 0;
             rt.Create();
+            LiveBytes += BytesOf(width, height, format);
             return rt;
+        }
+
+        /// <summary>
+        /// (2026-12-18, session 457) What the volumes' textures hold on the graphics card, the kept ones (SpareBytes) among
+        /// them, for the lag record. Session 455 flew a climb at the high settings with this PC's card 15.6 to 15.9 GB full
+        /// of its 16 (a language model's server held 9 of them) and every frame some 10 ms slower than session 453's: how
+        /// much of that the smoke's own volumes were, nothing in a flight's record said.
+        /// </summary>
+        public static long LiveBytes;
+        public static long SpareBytes { get { return spareBytes; } }
+
+        // ---- (p215, Tune.MakeAhead) the next window's volumes made ahead, a few a frame ----
+        // A window is made in one frame, its volumes with it, some seventy at the high settings. Those the spare stacks do not
+        // hold are made new, and the card's driver makes room for them in that frame: a climb's trail windows, the game's
+        // first flight, stuttered 57 to 138 ms in the frames after each was made while their number grew (session 450's t0;
+        // its second flight's 21 ms, the driver's room freed by the first). What a frame that made a window asked for, kind by
+        // kind, is kept as the recipe for the next, and Ahead makes what of it the spare stacks lack, so many textures a
+        // frame and within their budget, so that the next window finds them made.
+        sealed class Want { public int W, H, Count; public RenderTextureFormat F; public FilterMode Fi; }
+        static Dictionary<long, Want> asks = new Dictionary<long, Want>(), recipe = new Dictionary<long, Want>();
+        static int asksFrame = -1, asksCount;
+        public static int MadeAhead;
+        void Ask()
+        {
+            if (asksFrame != Time.frameCount) { CloseAsks(); asksFrame = Time.frameCount; }
+            Want w;
+            if (!asks.TryGetValue(Kind, out w)) asks[Kind] = w = new Want { W = Width, H = Height, F = Format, Fi = Filter };
+            w.Count++; asksCount++;
+        }
+        static void CloseAsks()
+        {
+            // (a frame that asked for a window's worth, a dozen volumes or more, is the recipe for the next)
+            if (asksCount >= 12) { var r = recipe; recipe = asks; asks = r; }
+            asks.Clear(); asksCount = 0;
+        }
+        static long BytesOf(int width, int height, RenderTextureFormat format)
+        {
+            int bpp = format == RenderTextureFormat.ARGBFloat ? 16 : format == RenderTextureFormat.ARGBHalf ? 8 : format == RenderTextureFormat.RGFloat ? 8
+                    : format == RenderTextureFormat.RGHalf ? 4 : format == RenderTextureFormat.RFloat ? 4 : format == RenderTextureFormat.RHalf ? 2 : format == RenderTextureFormat.R8 ? 1 : 8;
+            return (long)width * height * bpp;
+        }
+        /// <summary>(p215) Make up to <paramref name="most"/> of the textures the last window's recipe wants and the spare stacks
+        /// lack, cleared, into the spare stacks. Once a frame, after the frame's windows are made.</summary>
+        public static void Ahead(int most)
+        {
+            if (asksFrame >= 0 && asksFrame != Time.frameCount) { CloseAsks(); asksFrame = -1; }
+            foreach (var kv in recipe)
+            {
+                if (most <= 0) return;
+                var w = kv.Value;
+                long bytes = BytesOf(w.W, w.H, w.F);
+                Stack<RenderTexture> st;
+                if (!spare.TryGetValue(kv.Key, out st)) spare[kv.Key] = st = new Stack<RenderTexture>();
+                while (st.Count < w.Count && most > 0 && spareBytes + bytes <= SpareBudgetNow)
+                {
+                    var rt = NewTexture(w.W, w.H, w.F, w.Fi);
+                    var old = RenderTexture.active;
+                    RenderTexture.active = rt;
+                    GL.Clear(false, true, Color.clear);
+                    RenderTexture.active = old;
+                    st.Push(rt); spareCount++; spareBytes += bytes; most--; MadeAhead++;
+                }
+            }
         }
 
         public void Clear(Color c)
@@ -160,8 +261,8 @@ namespace SmokeLab
                 // kept for the next volume of the same make, up to two windows' worth
                 Stack<RenderTexture> st;
                 if (!spare.TryGetValue(Kind, out st)) spare[Kind] = st = new Stack<RenderTexture>();
-                if (spareBytes + Bytes <= SpareBudget && Tex.IsCreated()) { st.Push(Tex); spareCount++; spareBytes += Bytes; }
-                else { Tex.Release(); UnityEngine.Object.Destroy(Tex); }
+                if (spareBytes + Bytes <= SpareBudgetNow && Tex.IsCreated()) { st.Push(Tex); spareCount++; spareBytes += Bytes; }
+                else { LiveBytes -= Bytes; Tex.Release(); UnityEngine.Object.Destroy(Tex); }
                 Tex = null;
             }
             if (Mip != null) foreach (var m in Mip) m.Release();
@@ -186,7 +287,10 @@ namespace SmokeLab
     {
         public readonly Material Mat;
         public readonly string Name;
-        static readonly RenderBuffer[][] buffers = { null, new RenderBuffer[1], new RenderBuffer[2], new RenderBuffer[3], new RenderBuffer[4] };
+        // (up to 8 volumes at once, Direct3D 11's targets: p205's holdsum.comp writes five, session 405; with four arrays here
+        // its fifth threw in Run and stopped the simulated air, session 404)
+        static readonly RenderBuffer[][] buffers = { null, new RenderBuffer[1], new RenderBuffer[2], new RenderBuffer[3], new RenderBuffer[4],
+                                                     new RenderBuffer[5], new RenderBuffer[6], new RenderBuffer[7], new RenderBuffer[8] };
 
         public Kernel(string name, Shader shader)
         {
@@ -413,9 +517,39 @@ namespace SmokeLab
         /// Repeat draws it over (p90). A small window's step costs by its passes, not its cells (METHOD.md 7zm).</summary>
         public static int Runs;
 
-        /// <summary>Draw into one to four volumes of the same shape.</summary>
+        /// <summary>(Tune.BoxTakes, session 384) Packed with box.hlsl's vertex program (pack.py's BOXED, Kernels.BoxedKernel): drawn
+        /// over a box of the volume's cells (RunBox); Run draws it over all of them.</summary>
+        public bool Boxed;
+        static readonly int boxLo = Shader.PropertyToID("uBoxLo"), boxN = Shader.PropertyToID("uBoxN"), boxOut = Shader.PropertyToID("uBoxOut");
+
+        /// <summary>
+        /// (Tune.BoxTakes, session 384) Draw into one to four volumes of the same shape over a box of their cells only: from
+        /// <paramref name="lo"/>, <paramref name="n"/> cells across. Only for a kernel packed with box.hlsl's vertex program
+        /// (Boxed): two triangles a slice of the box, each over the box's cells in that slice's place in the atlas.
+        /// </summary>
+        public void RunBox(Vector3Int lo, Vector3Int n, params Atlas[] outs)
+        {
+            var o = outs[0];
+            Mat.SetVector(outDim, o.Dim);
+            Mat.SetVector(boxLo, new Vector4(lo.x, lo.y, lo.z, 0f));
+            Mat.SetVector(boxN, new Vector4(n.x, n.y, n.z, o.Tiles));
+            Mat.SetVector(boxOut, new Vector4(o.Width, o.Height, o.X, o.Y));
+            if (outs.Length == 1) Graphics.SetRenderTarget(o.Tex);
+            else
+            {
+                var b = buffers[outs.Length];
+                for (int i = 0; i < outs.Length; i++) b[i] = outs[i].Tex.colorBuffer;
+                Graphics.SetRenderTarget(b, o.Tex.depthBuffer);
+            }
+            Mat.SetPass(0);
+            Runs++;
+            for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 6 * n.z, 1);
+        }
+
+        /// <summary>Draw into one to eight volumes of the same shape.</summary>
         public void Run(params Atlas[] outs)
         {
+            if (Boxed) { RunBox(Vector3Int.zero, new Vector3Int(outs[0].X, outs[0].Y, outs[0].Z), outs); return; }
             Mat.SetVector(outDim, outs[0].Dim);
             if (outs.Length == 1) Graphics.SetRenderTarget(outs[0].Tex);
             else
@@ -486,6 +620,30 @@ namespace SmokeLab
             Graphics.DrawProceduralNow(MeshTopology.Points, count, 1);
         }
 
+        /// <summary>(p226) Draw <paramref name="vertices"/> vertices as triangles into two plain pictures of one size at once, each
+        /// put where its vertex program puts it (earthdots.hlsl: an explosive's earth drawn as its clods). Drawn once whatever
+        /// Repeat says: what it draws adds up.</summary>
+        public void RunTris(int vertices, RenderTexture first, RenderTexture second)
+        {
+            var b = buffers[2];
+            b[0] = first.colorBuffer; b[1] = second.colorBuffer;
+            Graphics.SetRenderTarget(b, first.depthBuffer);
+            Mat.SetPass(0);
+            Runs++;
+            Graphics.DrawProceduralNow(MeshTopology.Triangles, vertices, 1);
+        }
+
+        /// <summary>(p235b) Draw <paramref name="vertices"/> vertices as triangles into one plain picture, each put where its vertex
+        /// program puts it (seafoamsplat.hlsl: a blast at sea's parcels laid in its foam field as round spots). Drawn once whatever
+        /// Repeat says: what it draws adds up.</summary>
+        public void RunTris(int vertices, RenderTexture target)
+        {
+            Graphics.SetRenderTarget(target);
+            Mat.SetPass(0);
+            Runs++;
+            Graphics.DrawProceduralNow(MeshTopology.Triangles, vertices, 1);
+        }
+
         /// <summary>Draw into a plain picture (the on-screen pass).</summary>
         public void RunFlat(RenderTexture target)
         {
@@ -552,6 +710,14 @@ namespace SmokeLab
         public static double GetMs;
         public static int GetNew, GetKept;
 
+        /// <summary>(Tune.BoxTakes, session 384) The kernels pack.py packs with box.hlsl's vertex program (its BOXED: the same
+        /// list), drawn over a box of cells (Kernel.RunBox): the hand-overs between windows and the box's copy back.</summary>
+        public static bool BoxedKernel(string kernel)
+        {
+            return kernel.StartsWith("across_", StringComparison.Ordinal) || kernel.StartsWith("boxcopy_", StringComparison.Ordinal)
+                || kernel.StartsWith("restrict2_", StringComparison.Ordinal) || kernel.StartsWith("overlay_", StringComparison.Ordinal);
+        }
+
         public Kernel Get(string kernel)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -579,7 +745,7 @@ namespace SmokeLab
                 Shader s;
                 if (!shaders.TryGetValue("SmokeLab/" + kernel, out s)) throw new Exception("no kernel called " + kernel);
                 if (!s.isSupported) throw new Exception("this graphics system cannot run the kernel " + kernel);
-                got = new Kernel(kernel, s); GetNew++;
+                got = new Kernel(kernel, s) { Boxed = BoxedKernel(kernel) && Has("boxcopy_pair0") }; GetNew++;
                 if (kernel.EndsWith("_release", StringComparison.Ordinal))         // (p180)
                 {
                     got.Fixed = ReleaseValues.Ids();

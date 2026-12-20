@@ -27,6 +27,7 @@ namespace VolumetricExplosions
         public bool taken;
         public List<Shell> shells;              // what it looked like, for the pieces it may leave
         public List<Shell> looks;               // (p115) what it looked like where another mod had hidden it: its burning fragments' shapes alone
+        public bool broken;                     // (since Level 9) broken into pieces by another mod (Sources.Breaking), which hid it
         public Vector3 at, going;               // where it was and how it was moving, in the frame of the Site its explosion went to
     }
 
@@ -46,6 +47,9 @@ namespace VolumetricExplosions
         sealed class Ears
         {
             public void WillDie(Part p) => OnWillDie(p);
+            // ((since Level 9) the game's Part.explode says a part blew up the moment before it destroys it: a part removed
+            // quietly, as a craft deleted whole, is not, and is not handed to a mod that breaks parts: see OnWillDie)
+            public void Exploded(GameEvents.ExplosionReaction r) { explodedFrame = Time.frameCount; }
             public void Crash(EventReport r) => Note(r, Cause.Crash, true);
             public void Collision(EventReport r) => Note(r, Cause.Collision, true);
             public void Overheat(EventReport r) => Note(r, Cause.Overheat, false);
@@ -55,12 +59,14 @@ namespace VolumetricExplosions
         }
 
         static Ears ears;
+        static int explodedFrame = -1;
 
         public static void Hook()
         {
             if (ears != null) Unhook();
             ears = new Ears();
             GameEvents.onPartWillDie.Add(ears.WillDie);
+            GameEvents.onPartExplode.Add(ears.Exploded);
             GameEvents.onCrash.Add(ears.Crash);
             GameEvents.onCrashSplashdown.Add(ears.Crash);
             GameEvents.onCollision.Add(ears.Collision);
@@ -75,6 +81,7 @@ namespace VolumetricExplosions
             if (ears != null)
             {
                 GameEvents.onPartWillDie.Remove(ears.WillDie);
+                GameEvents.onPartExplode.Remove(ears.Exploded);
                 GameEvents.onCrash.Remove(ears.Crash);
                 GameEvents.onCrashSplashdown.Remove(ears.Crash);
                 GameEvents.onCollision.Remove(ears.Collision);
@@ -106,26 +113,41 @@ namespace VolumetricExplosions
         /// </summary>
         static void Unturn(Part p, List<Shell> shells)
         {
-            if (shells == null || shells.Count == 0 || p == null || p.vessel == null || p.vessel.rootPart == null) return;
+            if (shells == null || shells.Count == 0) return;
+            if (!Turned(p, out Transform t, out Quaternion was)) return;
+            Vector3 at = t.position;
+            Matrix4x4 back = Matrix4x4.Translate(at) * Matrix4x4.Rotate(was * Quaternion.Inverse(t.rotation)) * Matrix4x4.Translate(-at);
+            foreach (Shell shell in shells) if (shell != null) shell.toWorld = back * shell.toWorld;
+        }
+
+        /// <summary>Whether the game's Part.explode has stood the part upright, and the turn it had before (see Unturn).</summary>
+        static bool Turned(Part p, out Transform t, out Quaternion was)
+        {
+            t = null; was = Quaternion.identity;
+            if (p == null || p.vessel == null || p.vessel.rootPart == null) return false;
             CelestialBody here = FlightGlobals.currentMainBody;
-            if (here == null) return;
-            Transform t = p.partTransform != null ? p.partTransform : p.transform;
-            if (!Upended(t, here)) return;
+            if (here == null) return false;
+            t = p.partTransform != null ? p.partTransform : p.transform;
+            if (!Upended(t, here)) return false;
             Part root = p.vessel.rootPart;
             Transform rt = root.partTransform != null ? root.partTransform : root.transform;
-            Quaternion was;
             bool kept = root == p || Upended(rt, here);
             if (!kept) was = rt.rotation * p.orgRot;
             else
             {
                 CelestialBody body = p.vessel.mainBody;
-                if (body == null || body.bodyTransform == null) return;
+                if (body == null || body.bodyTransform == null) return false;
                 was = body.bodyTransform.rotation * p.vessel.srfRelRotation * (root == p ? Quaternion.identity : p.orgRot);
             }
-            if (Quaternion.Angle(was, t.rotation) < 0.5f) return;
-            Vector3 at = t.position;
-            Matrix4x4 back = Matrix4x4.Translate(at) * Matrix4x4.Rotate(was * Quaternion.Inverse(t.rotation)) * Matrix4x4.Translate(-at);
-            foreach (Shell shell in shells) if (shell != null) shell.toWorld = back * shell.toWorld;
+            return Quaternion.Angle(was, t.rotation) >= 0.5f;
+        }
+
+        /// <summary>(Since Level 9) A dying part stood back as it lay before the game's Part.explode stood it upright, for a mod
+        /// that breaks it into pieces of its own (Sources.Breaking): it is going, and its pieces are made from its meshes where
+        /// they are now.</summary>
+        static void Restand(Part p)
+        {
+            if (Turned(p, out Transform t, out Quaternion was)) t.rotation = was;
         }
 
         /// <summary>Whether a transform stands as the game's Part.explode leaves it: turned from the scene's up to the way up where it is.</summary>
@@ -136,6 +158,8 @@ namespace VolumetricExplosions
         {
             try
             {
+                bool blew = explodedFrame == Time.frameCount;
+                explodedFrame = -1;
                 if (p == null || p.transform == null) return;
                 var d = new Death { frame = Time.frameCount, world = p.transform.position, name = p.partInfo != null ? p.partInfo.name : p.name };
                 CelestialBody body = p.vessel != null ? p.vessel.mainBody : FlightGlobals.currentMainBody;
@@ -154,12 +178,6 @@ namespace VolumetricExplosions
                     if (p.Modules[m] is ModuleEngines engine && engine.EngineIgnited && engine.finalThrust > 0.5f) { d.running = true; d.thrust += engine.finalThrust; }
                 d.crewed = p.protoModuleCrew != null && p.protoModuleCrew.Count > 0;
                 d.splashed = p.vessel != null && p.vessel.Splashed;
-                if (Settings.Debris) d.shells = Shell.Of(p);
-                // (p115, Tune.ShellsHidden: where none were kept, as where Fragmentation hid the part it broke into pieces of its
-                // own before the game destroyed it, those it was drawn with until then, for the shapes of its burning fragments
-                // alone: no wreckage of this mod's is made of them)
-                if (d.shells == null && SmokeLab.Tune.ShellsHidden > 0.5f) d.looks = Shell.Of(p, true);
-                Unturn(p, d.shells ?? d.looks);
                 if (why.TryGetValue(p.flightID, out Why reason) && Time.frameCount - reason.frame <= 3)
                 {
                     d.cause = reason.cause;
@@ -167,6 +185,24 @@ namespace VolumetricExplosions
                     why.Remove(p.flightID);
                 }
                 else if (p.temperature > p.maxTemp * 0.97 || (p.skinMaxTemp > 0 && p.skinTemperature > p.skinMaxTemp * 0.97)) d.cause = Cause.Overheat;
+                // ((since Level 9) a part blown up by a weapon, heat, pressure or g, handed to a mod that breaks parts into
+                // pieces of its own (Sources.Breaking, Fragmentation), stood as it lay first: it hides what it broke, and no
+                // wreckage of this mod's is made of it below. Not one removed quietly, as a craft deleted whole: see Ears)
+                if (blew && Sources.Breaking != null && (d.cause == Cause.Unknown || d.cause == Cause.Overheat || d.cause == Cause.Pressure || d.cause == Cause.GForce))
+                {
+                    try
+                    {
+                        Restand(p);
+                        if (Sources.Breaking(p, (int)d.cause)) d.broken = true;
+                    }
+                    catch (Exception ex) { Addon.Log("a mod that breaks parts could not break " + d.name + ": " + ex.Message); }
+                }
+                if (Settings.Debris) d.shells = Shell.Of(p);
+                // (p115, Tune.ShellsHidden: where none were kept, as where Fragmentation hid the part it broke into pieces of its
+                // own before the game destroyed it, those it was drawn with until then, for the shapes of its burning fragments
+                // alone: no wreckage of this mod's is made of them)
+                if (d.shells == null && SmokeLab.Tune.ShellsHidden > 0.5f) d.looks = Shell.Of(p, true);
+                Unturn(p, d.shells ?? d.looks);
                 // (2026-11-19: the game's speed for a crash or a collision is its physics' as well, and no harder than two ships at
                 // their believed speeds can strike each other. A Kerbal X torn out of its launch clamps by a test that moved it, set
                 // going at twenty-five metres a second, struck the runway at twenty-five to twenty-seven thousand by the game's word.

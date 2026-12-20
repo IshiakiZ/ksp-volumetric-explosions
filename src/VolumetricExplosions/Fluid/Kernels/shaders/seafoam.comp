@@ -1,0 +1,92 @@
+// (p235, 2026-12-18, Tune.SeaFoamField) The white water a blast at sea leaves on the sea's face, as a field over it (SeaFoam.cs)
+// that what the blast does feeds and that fades by itself, in place of the disc drawn by the clock (p169e, Flight.SeaFoamOn: as
+// wide as so much of the splash's reach, white in a tenth of a second, greyer by a time, gone over the last four tenths of the
+// time its spray rains). The owner, 12-18: "Nothing should have animation, it should be all procedural". Each texel holds the
+// sea churned to white there, as kilograms of water a square metre: x fresh (the dense white of bubbles just made), y aged (the
+// lace it leaves).
+// MODE 0, a step from uFoamT.x to uFoamT.y s after the blast: what is laid there since (uAcc: the parcels come down on the sea,
+// seafoamsplat.hlsl, each its water times (its speed / uFoamHit.x)^2, no more than uFoamHit.y times), the shock's spall (the sea
+// over the charge thrown up when the shock reaches it, sprayparts.comp's throwOf: its layer as thick as the shock is long, Cole's
+// peak pressure, as far out as it lifts the sea faster than uFoamK.w, weighted as the parcels are by its speed up) and the
+// bubble's vent (the sea over the bubble churned while it throws, its water over the vent's round), and the fresh fading over
+// uFoamT.z, the aged over uFoamT.w, uFoamK.x of what the fresh loses staying as aged. The field rides the sea's face: it drifts
+// with the wind's pull on the water (uFoamBox.zw: its middle from the sea over the charge, m east and north), what is laid in it
+// laid where it is now, so nothing in it is read again from where it was (no blur as it drifts).
+// (p235b, 12-19) What churns white water is the speed a sheet of water strikes the sea with past the least that draws air
+// under at all (uFoamK.w: a plunging jet's inception speed): the spall and the parcels weighted by (v^2 - least^2) /
+// uFoamHit's speed^2 (session 526: weighted by v^2 and cut off at the least, the spall's white disc ended in a hard edge,
+// and at 10 m/s it lay under the dome of spray from a second on). And the churned water spreads, the eddies of the sea's
+// face carrying it (uFoamSpread.x: the diffusivity times the step over a texel's room, Tune.SeaFoamSpread).
+// MODE 1: its blocks of uBlock texels summed for the light's ground (Flight.SeaFoamGround): x the mean of how much of the sea
+// it whitens (1 - e^-(fresh + aged) / uFoamWhite.x, its patches' gaps on the mean), y that times how white (uFoamWhite.y fresh,
+// z aged), z the most it whitens without the gaps (SeaFoam.Most: faded away when that is small everywhere), w the mean kg a
+// square metre it holds (for the log: SeaFoam.Kg).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uFoam, uAcc;
+uniform ivec2 uRes;                     // the texels written across (MODE 0 the field's; MODE 1 the blocks')
+#if MODE == 0
+uniform vec4 uFoamBox;                  // x the field's side, m, y its texels across, zw its middle from the sea over the charge, m (east, north)
+uniform vec4 uFoamT;                    // x s since the blast at the last step, y now, z e^-(the step / the fresh's time), w e^-(the step / the aged's)
+uniform vec4 uFoamK;                    // x the share of what the fresh loses kept as aged, y the spall's share, z the vent's, w the least speed up the spall whitens at, m/s
+uniform vec4 uFoamHit;                  // x 1 / the speed squared at which water counts its own weight, (m/s)^-2, y the most it counts for, z the most a square metre holds, kg (fresh and aged each: the bubbly layer is no deeper)
+uniform vec4 uFoamSea;                  // x the charge's W^1/3 (kg TNT), y its depth as the throw takes it, m, z the speed of sound in the sea, m/s, w the sea's density, kg/m3
+uniform vec4 uFoamVent;                 // x 1: it vents, y how wide over the charge, m, z when it breaks through, s, w how long it throws, s
+uniform vec4 uFoamVentW;                // x the vent's water, kg
+uniform vec4 uFoamSpread;               // (p235b) x the diffusivity of the churned water times the step over a texel's room (no more than 0.2)
+layout(rgba32f, binding = 0) uniform writeonly image2D oFoam;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec4 f = texelFetch(uFoam, px, 0);
+    if (uFoamSpread.x > 0.0) {
+        ivec2 hi = uRes - ivec2(1, 1), lo = ivec2(0, 0);
+        vec2 nb = texelFetch(uFoam, clamp(px + ivec2(1, 0), lo, hi), 0).rg + texelFetch(uFoam, clamp(px - ivec2(1, 0), lo, hi), 0).rg
+                + texelFetch(uFoam, clamp(px + ivec2(0, 1), lo, hi), 0).rg + texelFetch(uFoam, clamp(px - ivec2(0, 1), lo, hi), 0).rg;
+        f.rg += min(uFoamSpread.x, 0.2) * (nb - 4.0 * f.rg);
+    }
+    float add = max(texelFetch(uAcc, px, 0).r, 0.0);
+    vec2 x = ((vec2(px) + 0.5) / max(uFoamBox.y, 1.0) - 0.5) * uFoamBox.x + uFoamBox.zw;
+    float hr = length(x), dep = max(uFoamSea.y, 0.05), c = max(uFoamSea.z, 1.0), rhoW = uFoamSea.w;
+    // the spall, when the shock reaches the sea's face here
+    float R = sqrt(hr * hr + dep * dep), tb = R / c;
+    if (tb > uFoamT.x && tb <= uFoamT.y && uFoamK.y > 0.0) {
+        float W3 = max(uFoamSea.x, 1e-3), cs = dep / R;
+        float P = min(52.4e6 * pow(W3 / R, 1.13), 2.0e8);
+        float vUp = 2.0 * P / (rhoW * c) * cs;
+        if (vUp > uFoamK.w) {
+            float th = 92.5e-6 * W3 * pow(W3 / R, -0.22);
+            float layer = min(c * th * cs, 0.5 * dep);
+            add += uFoamK.y * rhoW * layer * min((vUp * vUp - uFoamK.w * uFoamK.w) * uFoamHit.x, uFoamHit.y);
+        }
+    }
+    // the vent, while it throws
+    if (uFoamVent.x > 0.5 && hr < uFoamVent.y && uFoamK.z > 0.0) {
+        float a = max(uFoamT.x, uFoamVent.z), b = min(uFoamT.y, uFoamVent.z + uFoamVent.w);
+        if (b > a) add += uFoamK.z * uFoamVentW.x / (3.14159265 * uFoamVent.y * uFoamVent.y) * (b - a) / max(uFoamVent.w, 1e-3);
+    }
+    float A = f.r * uFoamT.z, B = f.g * uFoamT.w + uFoamK.x * f.r * (1.0 - uFoamT.z), most = uFoamHit.z > 0.0 ? uFoamHit.z : 1e9;
+    imageStore(oFoam, px, vec4(min(A + add, most), min(B, most), 0.0, 0.0));
+}
+#else
+uniform ivec2 uBlock;                   // texels a block across
+uniform vec4 uFoamWhite;                // x kg/m2 that whitens 1 - 1/e of the sea, y how white fresh foam is, z aged
+uniform vec4 uFoamGaps;                 // x how much of the sea between its patches fresh foam covers (of what in them), y aged
+layout(rgba32f, binding = 0) uniform writeonly image2D oSum;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    float cov = 0.0, lit = 0.0, most = 0.0, kg = 0.0, k0 = max(uFoamWhite.x, 1e-6);
+    for (int j = 0; j < uBlock.y; j++) for (int i = 0; i < uBlock.x; i++) {
+        vec4 f = texelFetch(uFoam, px * uBlock + ivec2(i, j), 0);
+        float A = max(f.r, 0.0), B = max(f.g, 0.0), s = A + B;
+        kg += s;
+        float cv = 1.0 - exp(-s / k0);
+        most = max(most, cv);
+        cv *= s > 1e-9 ? mix((A * uFoamGaps.x + B * uFoamGaps.y) / s, 1.0, 0.5) : 1.0;   // (its patches' gaps, on the mean)
+        cov += cv;
+        lit += s > 1e-9 ? cv * (A * uFoamWhite.y + B * uFoamWhite.z) / s : 0.0;
+    }
+    float n = float(max(uBlock.x * uBlock.y, 1));
+    imageStore(oSum, px, vec4(cov / n, lit / n, most, kg / n));
+}
+#endif

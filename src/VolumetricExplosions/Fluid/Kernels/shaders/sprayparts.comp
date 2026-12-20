@@ -9,7 +9,9 @@
 // One texel a parcel (SprayParts.cs): uP xyz where it is (the frame's metres), w its drops' diameter, m (0: not thrown yet;
 // under 0: gone); uV xyz its velocity, m/s, w its water, kg; uS x the mist it has shed since the air last took it, kg, y the
 // mist its splash threw up, kg, z its drops' time to come to the air's speed, s, w 1 once it is in its air's sums (laid
-// there, from the frame after it is thrown).
+// there, from the frame after it is thrown). (p235) Once it has come back down on the sea, its S z the white water it churns
+// there (its water times (its speed down^2 - p235b's least^2) / uPartFoam's speed^2, no more than uPartFoam.y times: SeaFoam.cs lays it in the
+// sea's foam field, seafoamsplat.hlsl) and w -1 - when it came down, s after the blast (kept while it lies there).
 // The throw (Window.SetParts works out the figures from the charge and its depth):
 //  the shock's spall: the sea over the charge is thrown up at twice the shock's particle speed across the surface and at
 //    once along it (Cole's peak pressure 52.4 MPa (W^1/3 / R)^1.13 over rho c), a layer as thick as the shock is long
@@ -67,6 +69,30 @@ uniform vec4 uPartBreak;                // x the Weber number over which drops b
 uniform vec4 uPartSplash;               // x the share of the water coming down faster than y m/s that splashes up as mist, z the air's viscosity, Pa s, w water's surface tension, N/m
 uniform vec4 uPartMass;                 // x the spall's spray's share of its layer, y kg of water a vent's parcel, z the speed of sound in the sea, m/s, w the sea's density, kg/m3
 uniform vec4 uPartWind;                 // xyz the wind outside the windows (frame), w the air's step, s: the air a parcel feels is its cell's after the drops' pull over it (0: as it is)
+uniform vec4 uPartFoam;                 // (p235) x 1 / the speed down squared at which water churns its own weight of white water, (m/s)^-2 (0: no foam field), y the most it churns, z (p235b) the least speed that churns any, squared
+uniform vec4 uPartTurb;                 // (p242) x the eddies' speed, of its air's way past the wind outside (0: none), y an eddy's life, of the time since the blast, z the least life, s, w 1: the drops' pull smoothed (spraysmooth.comp)
+// (p225, 2026-12-18, Tune.EarthParts; uPartShield.w 1) An explosive's crater on land, its earth thrown as parcels of clods: the
+// same flight, the ground where the sea was (uPartT.z), the clods' grains as dense as uPartMass.w, broken by the air going past
+// them against a cohesion of uPartSplash.w N/m where the sea's drops have their surface tension, what breaks off (uPartBreak.z
+// of it) and what comes down fast (uPartSplash.x) the air's dust (react.comp), their light the earth's (optical.comp). The
+// throw (Housen and Holsapple's ejecta, 2011): each parcel a point of the crater's floor x from the charge, from the crushed
+// ground round it (uEarthB.y) out to the rim (uEarthA.x), thrown at v = C1 sqrt(g R) (x / R)^(-1 / mu) (1 - x / 1.1 R)^0.3,
+// no faster than uEarthA.w, at an angle up from uEarthB.z at the middle to uEarthB.w at the rim, the middle first and the rim
+// last (at uEarthB.x (x / R)^(1 + 1 / mu), as the crater opens), scattered uPartPlume.y; gathered into fingers by the
+// vent's lattice over the ways (jetOf: each finger its own speed, uPartPlume.w short between them), and carrying its ring's
+// earth, x (1 - (x / R)^2) of the bowl's depth there (uEarthC.z kg in all, uEarthC.w the mean of that over the parcels).
+// Its clods uPartDrop.x m across at the middle (the crushed ground) to uPartDrop.y at the rim, spread uPartDrop.z (log).
+// Each parcel's place on the crater's floor is drawn once (its ring's earth kept), only its way tried again for a finger.
+// The crushed ground's powder: the ground near the charge is ground to dust by the shock, the more the faster it is thrown;
+// uEarthC.x times (v / uEarthC.y)^2 of each parcel's earth (all of it from uEarthC.y m/s on, v its throw's speed before
+// the fingers gather it), carried with its earth and shed as it flies, e^(-a / uEarthD.x) of it left a s after it is
+// thrown, the rest the air's dust where it has flown, what is left when it comes down there (p225c: the air takes it along
+// the finger the earth flies in; all laid at the crater in its first step, as it was first, it went up with the fireball's
+// gas as one leaning plume, and the fingers had none; uEarthD.x 0: so again).
+uniform vec4 uEarthA;                   // x the crater's radius R, m, y C1 sqrt(g R), m/s, z 1 / mu, w the most speed, m/s
+uniform vec4 uEarthB;                   // x the time its rim's earth goes, s, y how far out its earth starts, m, z the angle up at its middle, w at its rim, radians
+uniform vec4 uEarthC;                   // x the share of a parcel's earth ground to powder at uEarthC.y m/s and over, z kg of earth thrown, w the mean of s (1 - s^2) over the parcels, s = x / R
+uniform vec4 uEarthD;                   // (p225c) x the time its powder is shed over as it flies, s (0: all as it is thrown)
 layout(rgba32f, binding = 0) uniform writeonly image2D oP;
 layout(rgba32f, binding = 1) uniform writeonly image2D oV;
 layout(rgba32f, binding = 2) uniform writeonly image2D oS;
@@ -83,6 +109,15 @@ float rnd(uint id, uint k) {
 }
 float gauss(uint id, uint k) {
     return sqrt(-2.0 * log(rnd(id, k))) * cos(2.0 * PI * rnd(id, k + 1u));
+}
+// (p242) a parcel's eddy number n: three normal numbers, its own and the eddy's
+float rndE(uint id, uint n, uint k) {
+    return (float(pcgHash(pcgHash(id * 4u + k + uint(uPartDim.w) * 7919u) ^ (n * 2654435761u)) >> 8u) + 0.5) / 16777216.0;
+}
+vec3 eddyOf(uint id, uint n) {                 // (its tails cut at 2.5)
+    float r1 = min(sqrt(-2.0 * log(rndE(id, n, 0u))), 2.5), a1 = 2.0 * PI * rndE(id, n, 1u);
+    float r2 = min(sqrt(-2.0 * log(rndE(id, n, 2u))), 2.5), a2 = 2.0 * PI * rndE(id, n, 3u);
+    return vec3(r1 * cos(a1), r1 * sin(a1), r2 * cos(a2));
 }
 vec3 hash3(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -111,6 +146,7 @@ void across(vec3 up, out vec3 e1, out vec3 e2) {
 }
 // When the parcel is thrown, s after the blast (worked out alone first: the throw itself is looked for only once it is due).
 float birthOf(uint id, float nAll) {
+    if (uPartShield.w > 0.5) return 0.0;                // (p225: the earth's, each waiting for its own time, throwOf's)
     if (float(id) < floor(nAll * uPartJets.w)) {
         if (uPartShield.z > 0.5) return max(uPartVent.z + uPartPlume.z * uPartVent.w * (rnd(id, 1u) - 0.5), 0.0);
         return uPartVent.z + uPartVent.w * rnd(id, 1u);
@@ -118,13 +154,47 @@ float birthOf(uint id, float nAll) {
     float h = uPartSpall.y * rnd(id, 2u), dep = max(uPartFrom.w, 0.05);
     return sqrt(h * h + dep * dep) / uPartMass.z;
 }
+// (p225c) A parcel of earth's powder, kg, and when it is thrown, s: throwOf's, without its way.
+float powderOf(uint id, float nAll, out float tb) {
+    float Rc = max(uEarthA.x, 1e-3), xi = uEarthB.y, x = xi + (Rc - xi) * rnd(id, 2u), s = x / Rc;
+    float vH = min(uEarthA.y * pow(max(s, 1e-3), -uEarthA.z) * pow(max(1.0 - s / 1.1, 0.0), 0.3), uEarthA.w);
+    tb = uEarthB.x * pow(clamp((x - xi) / max(Rc - xi, 1e-3), 0.0, 1.0), 1.0 + uEarthA.z);
+    float m0 = uEarthC.z / nAll * s * (1.0 - s * s) / max(uEarthC.w, 1e-4), q = vH / max(uEarthC.y, 1e-3);
+    return m0 * clamp(uEarthC.x * min(q * q, 1.0), 0.0, 1.0);
+}
 // The parcel's throw: when (tb, s after the blast), from where, how fast, its drops and its water. False: it is never thrown.
-bool throwOf(uint id, float nAll, out float tb, out vec3 x0, out vec3 v0, out float d0, out float m0) {
+bool throwOf(uint id, float nAll, out float tb, out vec3 x0, out vec3 v0, out float d0, out float m0, out float dust0) {
     vec3 up = uPartUp.xyz, e1, e2;
     across(up, e1, e2);
     float dep = max(uPartFrom.w, 0.05), rhoW = uPartMass.w;
     float nVent = floor(nAll * uPartJets.w);
-    tb = 0.0; x0 = uPartFrom.xyz; v0 = vec3(0.0); d0 = 0.0; m0 = 0.0;
+    tb = 0.0; x0 = uPartFrom.xyz; v0 = vec3(0.0); d0 = 0.0; m0 = 0.0; dust0 = 0.0;
+    if (uPartShield.w > 0.5) {
+        // (p225) the earth's: a point of the crater's floor x out, thrown up and out from it as the crater opens; the fingers
+        // gather the parcels (as many tries as it takes for one to fall in a finger, of eight), as the vent's
+        float Rc = max(uEarthA.x, 1e-3), xi = uEarthB.y, x = xi + (Rc - xi) * rnd(id, 2u), J = 1.0;
+        vec3 n = up, outw = e1;
+        float th = mix(uEarthB.z, uEarthB.w, x / Rc);
+        for (int k = 0; k < 8; k++) {
+            uint kk = uint(k) * 4u;
+            float ph = 2.0 * PI * rnd(id, 3u + kk);
+            vec3 ok = cos(ph) * e1 + sin(ph) * e2;
+            vec3 nk = normalize(cos(th) * ok + sin(th) * up + uPartPlume.y * vec3(gauss(id, 4u + kk), gauss(id, 5u + kk), gauss(id, 6u + kk)) * 0.577);
+            float Jk = jetOf(nk);
+            n = nk; J = Jk; outw = ok;
+            if (rnd(id, 40u + uint(k)) < Jk * Jk) break;
+        }
+        float s = x / Rc;
+        float vH = min(uEarthA.y * pow(max(s, 1e-3), -uEarthA.z) * pow(max(1.0 - s / 1.1, 0.0), 0.3), uEarthA.w), sp = vH * J;
+        tb = uEarthB.x * pow(clamp((x - xi) / max(Rc - xi, 1e-3), 0.0, 1.0), 1.0 + uEarthA.z);
+        x0 = uPartFrom.xyz + x * outw + 0.05 * up;
+        v0 = sp * n;
+        d0 = mix(uPartDrop.x, uPartDrop.y, s) * exp(uPartDrop.z * gauss(id, 50u));
+        m0 = uEarthC.z / nAll * s * (1.0 - s * s) / max(uEarthC.w, 1e-4);
+        float q = vH / max(uEarthC.y, 1e-3);
+        dust0 = m0 * clamp(uEarthC.x * min(q * q, 1.0), 0.0, 1.0);
+        return sp > 0.5 && m0 > 0.0;
+    }
     if (float(id) < nVent) {
         if (!(uPartVent.x > 0.0)) return false;
         // the vent's: a point of the surface over the bubble, thrown when the bubble's wall reaches it at that wall's speed,
@@ -237,8 +307,8 @@ void main() {
     vec4 P = texelFetch(uP, px, 0), V = texelFetch(uV, px, 0), S = texelFetch(uS, px, 0);
     if (uPartDim.z > 0.5) { S.x = 0.0; S.y = 0.0; S.w = P.w > 0.0 ? 1.0 : min(S.w, 0.0); }
     float t = uPartT.x, dt = uPartT.y, fly = dt;
-    if (P.w < 0.0) {                                   // gone: kept where it went, its water and drag none
-        imageStore(oP, px, P); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(S.x, S.y, 0.0, 0.0));
+    if (P.w < 0.0) {                                   // gone: kept where it went, its water and drag none (p235: when it came down kept)
+        imageStore(oP, px, P); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(S.x, S.y, S.z, S.w));
         return;
     }
     if (P.w == 0.0) {
@@ -246,9 +316,9 @@ void main() {
             imageStore(oP, px, vec4(0.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, S.w < -0.5 ? S : vec4(0.0));
             return;
         }
-        float tb, d0, m0;
+        float tb, d0, m0, dust0;
         vec3 x0, v0;
-        bool ok = throwOf(id, nAll, tb, x0, v0, d0, m0);
+        bool ok = throwOf(id, nAll, tb, x0, v0, d0, m0, dust0);
         if (!ok) {
             imageStore(oP, px, vec4(uPartFrom.xyz, -1.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(0.0));
             return;
@@ -257,7 +327,8 @@ void main() {
             imageStore(oP, px, vec4(0.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(0.0, 0.0, tb, -1.0));
             return;
         }
-        P = vec4(x0, max(d0, 1e-6)); V = vec4(v0, m0); S = vec4(0.0);
+        // (p225: the earth's powder not its earth's weight; p225c: shed as it flies, from this step, below)
+        P = vec4(x0, max(d0, 1e-6)); V = vec4(v0, m0 - dust0); S = vec4(uEarthD.x > 0.0 ? 0.0 : dust0, 0.0, 0.0, 0.0);
         fly = clamp(t - tb, 0.0, dt);
     }
     vec3 up = uPartUp.xyz;
@@ -265,7 +336,7 @@ void main() {
     float d = P.w;
     vec3 u = windAt(P.xyz, uPartWind.w);
     // (p173e) its cloud's own air: the share sh of the window's, the rest its drops' mean way
-    float sh = 1.0, dta = max(uPartWind.w, 0.0);
+    float sh = 1.0, dta = max(uPartWind.w, 0.0), own = 0.0;
     if (uPartShield.x > 0.5 && S.w > 0.5) {
         vec3 pc, nc; float hc;
         int wc = winAt(P.xyz, pc, nc, hc);
@@ -273,6 +344,12 @@ void main() {
             vec4 kc = dropsAt(wc, pc, nc);
             if (kc.z > 1e-6) {
                 vec3 vc = pushAt(wc, pc, nc) / kc.z + g * dta * up;
+                // (p242) its own share of those sums here: its pull as laid (spraysplat.hlsl, m / (S.z + the air's
+                // step)) times its cloud in cell's weight read back where it is, each way (1 - f)^2 + f^2 of its place
+                // f between the cells' middles, or (1 - f + f^2) / 2 with the pull smoothed 1 2 1 (uPartTurb.w)
+                vec3 fr = fract(pc - 0.5);
+                vec3 ws = uPartTurb.w > 0.5 ? 0.5 * (1.0 - fr + fr * fr) : (1.0 - fr) * (1.0 - fr) + fr * fr;
+                own = clamp(V.w / (max(S.z, 1e-4) + dta) * ws.x * ws.y * ws.z / kc.z, 0.0, 1.0);
                 vec3 way = vc - u;
                 float wl = length(way);
                 if (wl > 1e-3) {
@@ -294,6 +371,25 @@ void main() {
                 }
             }
         }
+    }
+    // (p242, Tune.SeaPartsTurb) the eddies of its air smaller than the windows' cells, which they do not hold: it feels
+    // its air off by a normal turn of uPartTurb.x of that air's speed past the wind outside, the same for an eddy's life,
+    // which grows with the time since the blast as a jet's eddies grow with it (uPartTurb.y of it, at least uPartTurb.z
+    // s): a discrete random walk (Gosman and Ioannides, 1983), its drops following as their drag lets them. That speed
+    // is of the air its dense cloud drags (p173e) with its own share of the cloud (own) taken as still: a parcel alone
+    // in its air feels its own way as its cloud's, and an eddy sized by that turned it faster step after step (to 139
+    // m/s, session 547); so sized, what it feels is a mean of the air outside it and the eddies at most uPartTurb.x of
+    // that. (Moving where it is and not its velocity, session 549, left the drops of a jet at one speed and the balls on
+    // top: a drop keeps what an eddy gives it for its own time after.) Without, the drops of one jet, each feeling its
+    // cloud's own air, came to one speed and to the top of their way together: a ball.
+    if (uPartTurb.x > 0.0 && S.w > 0.5 && t > 0.0) {
+        vec3 w0 = uPartWind.xyz;
+        float su = uPartTurb.x * length(u - w0 - (1.0 - sh) * own * (V.xyz - w0));
+        float y = max(uPartTurb.y, 1e-3), t0 = max(uPartTurb.z, 1e-3);
+        // eddies' times geometric past t0 / y (each y of the time it starts), as long as t0 before; a parcel's own phase
+        float tl = t / t0, ph = rnd(id, 29u);
+        float n = tl * y < 1.0 ? floor(tl + ph) : 1e4 + floor(log(tl * y) / log(1.0 + y) + ph);
+        u += su * eddyOf(id, uint(n));
     }
     vec3 rel = V.xyz - u;
     float sp = length(rel);
@@ -317,21 +413,33 @@ void main() {
         S.x += shed; V.w -= shed;
         d = dn;
     }
+    // (p225c) the earth's powder shed over this step, e^(-a / uEarthD.x) of it left a s after it is thrown; pLeft: what is
+    // left, the air's if it goes now
+    float pLeft = 0.0;
+    if (uPartShield.w > 0.5 && uEarthD.x > 0.0) {
+        float tp, p0 = powderOf(id, nAll, tp);
+        float a1 = max(t - tp, 0.0), a0 = max(a1 - fly, 0.0);
+        pLeft = p0 * exp(-a1 / uEarthD.x);
+        S.x += p0 * exp(-a0 / uEarthD.x) - pLeft;
+    }
     if (dot(V.xyz, up) < 0.0) d = min(d, uPartDrop.w);      // (falling, a drop holds together no bigger; going up it is a sheet)
     float gone = 0.0;
     if (d < uPartBreak.w) {                            // too fine to fall: mist, carried by its air
         S.x += V.w; V.w = 0.0; gone = 1.0;
     }
     float over = dot(P.xyz, up) - uPartT.z;
+    vec2 landed = vec2(0.0);                           // (p235) the white water it churns, and when it came down (S.zw)
     if (gone < 0.5 && over < 0.0) {                    // back in the sea: a share of what comes down fast splashes up as mist
-        float hit = -dot(V.xyz, up);
+        float hit = max(-dot(V.xyz, up), 0.0);
         float sh = hit > uPartSplash.y ? uPartSplash.x * min((hit - uPartSplash.y) / max(uPartSplash.y, 0.5), 1.0) : 0.0;
         S.y += V.w * sh;
+        landed = vec2(V.w * min(max(hit * hit - uPartFoam.z, 0.0) * uPartFoam.x, uPartFoam.y), -1.0 - t);   // (p235b: past the least)
         P.xyz -= over * up;
         V.w = 0.0; gone = 1.0;
     }
     if (gone > 0.5) {
-        imageStore(oP, px, vec4(P.xyz, -1.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(S.x, S.y, 0.0, 0.0));
+        S.x += pLeft;
+        imageStore(oP, px, vec4(P.xyz, -1.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(S.x, S.y, landed));
         return;
     }
     P.w = d;

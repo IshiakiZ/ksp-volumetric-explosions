@@ -78,8 +78,34 @@ namespace VolumetricExplosions
         public static event System.Action Asked;
 
         /// <summary>Whether smoke said here will be drawn at all: the mod is running, and can draw smoke as a volume. (As flat sprites a rocket's smoke would be no better than the game's own.)</summary>
-        /// <summary>What this way in understands, for mods built against an older one to ask (not there before 0.6.0). 2: it knows for itself how thick and bright each kind of engine's flame is, and Exhaust.fire is against that kind's own usual (before, against kerosene's). 3 (0.7.0): it knows ExhaustKind.Plasma, a craft's re-entry glow. 4 (0.8.0): it takes the weather's dampness (Damp). 5 (0.8.0): it knows two more fires, a jet's afterburner (tint 9) and a kerosene engine's green igniter (tint 10); and a thermal given warm above nought is dust lifted by a whirlwind (a dust devil: faster, narrower, the ground's colour). 6 (2026-11-04, for Volumetric Armory): it says what it took of each exhaust the frame before (Took), so that a mod can leave the game's own picture of what was refused; it knows ExhaustKind.Screen, a smoke screen; and Trails.Burst lays a burst of puffs at once (a hit's smoke) into a patch that is there already, and Trails.BurstLaid says after whether it was laid. And since 6 the places for ships' flames go to the nearest (a farther one keeps its smoke, its flame refused: see Took). 7 (2026-11-09, for Volumetric Armory): Sources.Nuke, a nuclear explosion. 8 (0.13.0): the simulated air (Fluid/Lab.cs): Simulated, Flowing (a nozzle said to the air), PadWater, Steam and Hangs.</summary>
-        public static int Level => 8;
+        /// <summary>What this way in understands, for mods built against an older one to ask (not there before 0.6.0). 2: it knows for itself how thick and bright each kind of engine's flame is, and Exhaust.fire is against that kind's own usual (before, against kerosene's). 3 (0.7.0): it knows ExhaustKind.Plasma, a craft's re-entry glow. 4 (0.8.0): it takes the weather's dampness (Damp). 5 (0.8.0): it knows two more fires, a jet's afterburner (tint 9) and a kerosene engine's green igniter (tint 10); and a thermal given warm above nought is dust lifted by a whirlwind (a dust devil: faster, narrower, the ground's colour). 6 (2026-11-04, for Volumetric Armory): it says what it took of each exhaust the frame before (Took), so that a mod can leave the game's own picture of what was refused; it knows ExhaustKind.Screen, a smoke screen; and Trails.Burst lays a burst of puffs at once (a hit's smoke) into a patch that is there already, and Trails.BurstLaid says after whether it was laid. And since 6 the places for ships' flames go to the nearest (a farther one keeps its smoke, its flame refused: see Took). 7 (2026-11-09, for Volumetric Armory): Sources.Nuke, a nuclear explosion. 8 (0.13.0): the simulated air (Fluid/Lab.cs): Simulated, Flowing (a nozzle said to the air), PadWater, Steam and Hangs. 9 (after 0.14.2): it asks a mod that breaks parts into pieces of its own (Breaking). 10 (after 0.14.2): it tells a mod that holes parts of each round that strikes one (Holed).</summary>
+        public static int Level => 10;
+
+        /// <summary>
+        /// (Since Level 9.) A mod that breaks parts into pieces of its own (Fragmentation) answers here: asked in the moment before
+        /// the game destroys a part it has blown up (Part.explode; not one removed quietly, as a craft deleted whole) by anything
+        /// but a crash or a collision, with why (Records.Cause: 0 not known, as a weapon's from BD
+        /// Armory; 3 heat; 4 pressure; 5 too many g). True if it has broken the part into its pieces and hidden it: this mod then makes
+        /// none of its own wreckage of it (its fire and its blast are still this mod's). The part has been stood as it lay (the game's
+        /// Part.explode stands it upright first), so what it reads of its meshes is where they were.
+        /// </summary>
+        public static System.Func<Part, int, bool> Breaking;
+
+        /// <summary>
+        /// (Since Level 10.) A mod that holes parts where rounds go through them (Fragmentation) answers here: told of each of BD
+        /// Armory's rounds that strikes a part (one of its BulletHitFX, not a ricochet) in the physics step it struck, with the part,
+        /// the place (in the scene), the way out of the face it struck, the round's motion (m/s in the scene's frame: the round's own
+        /// if it was found among BD Armory's bullets, as it went on if it went on through the skin, as it was if it stopped in it;
+        /// zero if it was not found), its calibre (mm), its mass (kg, 0 if not found) and what it is (bits: 1 an explosive shell, 2
+        /// one that starts fires, 4 a sabot's dart, 8 the round was found, 16 it went on through the skin). It answers with the speed
+        /// the round goes on at out of the far side of the part (m/s), 0 if what is in the part stopped it, or less than 0 to leave
+        /// the round as BD Armory has it: this mod then slows or stops BD Armory's round so (BD Armory reckons a part's skin, not
+        /// what it holds), and a later hit of the same round in the same step, on a part behind, is not told if it was stopped.
+        /// Below -1 (2026-12-18): BD Armory's round left as it is, and -1 less the answer the speed the round goes on at, which
+        /// a later hit of it in the same step, on a part behind, is told with. A later hit of a round on a part it was told
+        /// through less than a tenth of a second before is not told: the mod told reckons the round's whole way through a part.
+        /// </summary>
+        public static System.Func<Part, Vector3, Vector3, Vector3, float, float, int, float> Holed;
 
         /// <summary>
         /// (Since Level 8.) Whether the simulated air is running (see Fluid/Lab.cs): a rocket engine's smoke is then said nozzle by
@@ -1167,7 +1193,7 @@ namespace VolumetricExplosions
             vent.lamp = OwnLamp(vent.lamp, e.id);
             if (vent.lamp < 0)
             {
-                vent.lamp = AddLamp(fire.x, fire.y, fire.z, glows, shines, 0.6f, (byte)e.tint, true, 0f, 0f);
+                vent.lamp = AddLamp(fire.x, fire.y, fire.z, glows, shines, 0.6f, (byte)Mathf.Clamp(e.tint, 0, FireKinds - 1), true, 0f, 0f);
                 lamps[vent.lamp].quiet = true;
                 lamps[vent.lamp].owner = e.id;
             }
@@ -1175,6 +1201,9 @@ namespace VolumetricExplosions
             {
                 ref Lamp lamp = ref lamps[vent.lamp];
                 lamp.x = fire.x; lamp.y = fire.y; lamp.z = fire.z; lamp.r = glows; lamp.age = 0f; lamp.peak = shines;
+                // (p234, 2026-12-18: the fire's colour now; made in a kerosene engine's first half second, the lamp kept its
+                // igniter's green for as long as the patch it was made in lived, the pad's: see SiteYoung's pad lamps)
+                lamp.tint = (byte)Mathf.Clamp(e.tint, 0, FireKinds - 1);
             }
         }
 

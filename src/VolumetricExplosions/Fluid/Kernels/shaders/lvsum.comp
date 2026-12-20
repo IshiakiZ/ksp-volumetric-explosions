@@ -12,9 +12,19 @@ uniform vec3 uOff;          // STAGE 0: one sample's step, in cells. STAGE 1: th
 uniform sampler3D uO;       // extinction, absorption
 uniform float uLen;         // metres of path per sample
 uniform float uGeff, uFd;
+// (p226b, Tune.EarthDots) An explosive's earth drawn as dots (earthdots.hlsl) is not in the optical volume, yet stops the
+// sun's light as it would there: its clods' faces (uSprayD0.x) and the powder its parcels still carry (uSprayD1.w), m2 an
+// air cell (spraysplat.hlsl). Counted here, its spikes shade their own far sides, the smoke and the ground behind them,
+// and the dots read it (Lighting.Lv).
+uniform sampler3D uSprayD0, uSprayD1;
+uniform vec4 uSprayL;      // x 1: counted, y 1 / an air cell's room, m-3, z the share of the clods' light absorbed, w the powder's
 vec3 coef(vec3 uvw) {
     if (any(lessThan(uvw, vec3(0.0))) || any(greaterThan(uvw, vec3(1.0)))) return vec3(0.0);
     vec2 o = textureLod(uO, uvw, 0.0).rg;
+    if (uSprayL.x > 0.5) {
+        float ec = max(texture(uSprayD0, uvw).x, 0.0) * uSprayL.y, ep = max(texture(uSprayD1, uvw).w, 0.0) * uSprayL.y;
+        o += vec2(ec + ep, ec * uSprayL.z + ep * uSprayL.w);
+    }
     float sc = max(o.r - o.g, 0.0);
     return vec3(o.r, o.r - uGeff * sc, o.r - uFd * sc);
 }

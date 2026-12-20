@@ -1,7 +1,7 @@
 // (p173, 2026-12-07, Tune.SeaParts) A blast at sea's drops as spraysplat.hlsl laid them into a window's air cells, smoothed
 // over the cells next to each (1 2 1 each way, a cell's share kept whole: at the window's faces what would leave is kept in
 // the face's cell), so that the few parcels in a cell at the spray's thin edges do not stand out cell by cell. Their light,
-// mist and water; their pull and push on the air only if uSmooth.x is 1 (p173d: smoothed, a cell kept an eighth of its own
+// mist, water and (p226b) an explosive's earth's powder; their pull and push on the air only if uSmooth.x is 1 (p173d: smoothed, a cell kept an eighth of its own
 // pull and the rest went over 64 cells, so that a column a few cells across could not carry its own air).
 layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
 uniform ivec3 uSN;
@@ -22,8 +22,11 @@ void main() {
     }
     if (uSmooth.x < 0.5) {
         a.z = texelFetch(uD0, c, 0).z;
-        b = texelFetch(uD1, c, 0);
+        b = vec4(texelFetch(uD1, c, 0).xyz, b.w);     // (p226b: the earth's powder, w, smoothed as its light is)
     }
+    // (p240, uSmooth.y 1) an explosive's earth's powder laid along each parcel's step (spraysplat.hlsl) is kept as laid: its
+    // trails are whole without smoothing, which spread the fingers over three cells and more
+    if (uSmooth.y > 0.5) a.y = texelFetch(uD0, c, 0).y;
     imageStore(oD0, c, a);
     imageStore(oD1, c, b);
 }

@@ -74,6 +74,7 @@ namespace SmokeLab
         public float Skip = 5e-5f;                          // view.comp uSkip: air with under this optical depth to the smoke cell is gone over in strides of four cells (0 = never)
         public bool ClearFade;                              // near a face no other window holds beyond, a window's smoke fades into the clear air there (Tune.ClearFade, p124)
         readonly List<Vector3> farLo = new List<Vector3>(8), farHi = new List<Vector3>(8);   // (p128d: the far pass's windows, in Draw)
+        public bool FaceHeld;                               // (p211, Tune.FaceHeld) a near window hands over at each face a far window holds on past, there unblended
         public float TopFade = 1f;                          // a window's top face blends over so many times its other faces' margin (Tune.TopFade, p82)
         public float ChainTie = 1f;                         // of windows the sun's ray starts in, the one it leaves last first (Tune.ChainTie, p80)
         public bool SunChain = true;                        // the scene's shadow adds up the windows the sun's ray passes through one after another (view.comp uSunChain)
@@ -83,6 +84,8 @@ namespace SmokeLab
         public float SoftGive = 1f;                        // 1 = thin smoke gives way to the coarser window by the coarse level blended (view.comp, uSoftGive)
         public float Frames = 1f;                          // 1 = a window with less smoke at a point than another frame's window there gives way to it (view.comp, uFrames)
         public float SameDeep = 0f, SameBand = 0f;         // of the windows of one cell size that hold a point, the one it is deepest inside drawn; blended over so many smoke cells (view.comp uSameDeep, uSameBand)
+        public float TrOnly = 0f;                          // (tests, session 420) over 0: the picture is what each ray lets through times this, as grey (view.comp uTrOnly, Tune.PicTrOnly)
+        public float FallSeam = 0f;                        // (p208c) the handover down the whole chain of windows holding the point: 1 while a window is coming in (Flight.FallSeamNow), 2 always, 3 always in p208c's order (tests, p208d) (view.comp uFallSeam, Tune.FallSeam)
         public float WarpScale = 1f;                       // the warp's noise coordinates times this (detail.glsl uLumpWarpScale)
         public float Warp = 0f, Crease = 0f;               // the lumps as a face moved in and out, cells from trough to crest (0 = carved), and how much a crease is dimmed (detail.glsl uLumpWarp, uLumpCrease)
         public float SkinK = 1f;                           // what counts as a dense body's skin, its bounds times this (detail.glsl uLumpSkinK)
@@ -91,6 +94,7 @@ namespace SmokeLab
         public float VeilCut = 0f;                         // the share of a veil's mottling taken away (detail.glsl uLumpVeilCut)
         public float Veil = 0f;                            // a veil thicker where the lumps peak, puffs not a net (detail.glsl uLumpVeil)
         public float Halo = 0f, Fade = 0f;                 // smoke round a dense body mottled, not carved; lumps fading where strained (detail.glsl uLumpHalo, uLumpFade)
+        public float Keep = 1f, KeepW = 0.3f, KeepA = 0.12f, KeepRamp = 1.6f, KeepReach = 1.6f;   // (p209) a dense body's skin steepened, its smoke kept, not carved; the steepened half-width, the lumps' spread, the drawn ramp's width in smoke cells, how far in the smoke it is set against is read (detail.glsl uLumpKeep*)
         public float Bumps = 0f;                           // 1 = a dense cloud's lumps stand out as bumps where they were dug in as pits (detail.glsl, uLumpBumps)
         public float Detail = 0f, DetailTile = 14f, DetailEdge = 0.12f;     // sub-grid detail: strength (0 = off), smoke cells per noise tile, optical depth of a smoke cell below which smoke counts as edge
         // (p169e, since session 298) The white foam a blast at sea leaves on the water, drawn on the sea's face (view.comp uFoam*,
@@ -290,7 +294,8 @@ namespace SmokeLab
         /// </summary>
         public void Draw(RenderTexture hdr, RenderTexture aux, Camera cam, List<Window> wins, Texture depth, bool drawFlames, RenderTexture behind = null, List<Glow> glows = null,
                          List<Window> leave = null, bool smokyFlames = false, Texture shadeIn = null, int shadeMode = 0,
-                         Texture behindAt = null, bool farOut = false, List<Window> farBoxes = null, int trailX = -1, bool noFar = false, bool leftHalf = false)
+                         Texture behindAt = null, bool farOut = false, List<Window> farBoxes = null, int trailX = -1, bool noFar = false, bool leftHalf = false,
+                         List<int> leaveMask = null)
         {
             int n = Mathf.Min(wins.Count, Max);
             Pick(n);
@@ -394,7 +399,7 @@ namespace SmokeLab
             bool keys = Tune.DrawKeys > 0.5f;
             if (keys) for (int i = 0; i < keyNow.Length; i++) keyNow[i] = -9;
             bool far = behind != null && !noFar;
-            view.Flat("uBehind", behind != null ? (Texture)behind : Texture2D.blackTexture).F("uHasBehind", far ? 1f : 0f).F("uFrames", Frames).F("uSoftGive", SoftGive).F("uRagged", Ragged).F("uRagLen", RagLen).F("uSameDeep", SameDeep).F("uSameBand", SameBand);
+            view.Flat("uBehind", behind != null ? (Texture)behind : Texture2D.blackTexture).F("uHasBehind", far ? 1f : 0f).F("uFrames", Frames).F("uSoftGive", SoftGive).F("uRagged", Ragged).F("uRagLen", RagLen).F("uSameDeep", SameDeep).F("uSameBand", SameBand).F("uFallSeam", FallSeam).F("uTrOnly", TrOnly);
             // (p70: the shadow on the scene, 0 worked out here over this pass's windows, 1 read from shadeIn, 2 none)
             view.Flat("uShadeIn", shadeIn != null ? shadeIn : Texture2D.blackTexture).F("uShadeMode", shadeIn != null || shadeMode == 2 ? shadeMode : 0);
             // (p128: where the far pass's smoke lies along each ray, for laying its picture in there; and in the far pass,
@@ -411,7 +416,7 @@ namespace SmokeLab
             // p128c), it held the shader compiler up for 20 minutes where 8 had done. Exact where windows nest, as a
             // nest's do; where a far window holds only some of the faces, the window fades at all of them, as before.)
             farLo.Clear(); farHi.Clear();
-            if (ClearFade && farBoxes != null)
+            if ((ClearFade || FaceHeld) && farBoxes != null)
                 foreach (var fw in farBoxes)
                 {
                     Vector3 flo = fw == first || fw.SameFrame(first) ? fw.Sim.Origin : first.ToFrame(fw.CornerWorld);
@@ -429,6 +434,20 @@ namespace SmokeLab
                     heldOn = a.x < lo.x - tol && a.z < lo.z - tol && (w.Sim.Ground || a.y < lo.y - tol)
                              && b.x > hi.x + tol && b.y > hi.y + tol && b.z > hi.z + tol;
                 }
+                // (p211, FaceHeld: and at each face a far window that leaves its box alone holds on past, the whole face and
+                // more than a cell beyond, it fades into no clear air (its flag 2, view.comp's clear$W): where no window of this
+                // pass holds on past it, it hands over unblended to that one. That window holds what this one does in its box
+                // (Window.TakeFrom; Flight.ShareNests across the passes) and carries it on past the face; faded into the clear
+                // air over the usual margin, the smoke went thin along the face, the far window not drawn inside it. Into a
+                // window of this pass holding on past the face it blends as before.)
+                Vector3 fLo = new Vector3(1f, w.Sim.Ground ? 0f : 1f, 1f), fHi = Vector3.one;
+                if (FaceHeld && farLo.Count > 0 && w.HeldBy != 0)
+                {
+                    Vector3 hi = lo + w.Size, hfL = Vector3.zero, hfH = Vector3.zero;
+                    float tol = w.Sim.H;
+                    for (int k = 0; k < farLo.Count; k++) if ((w.HeldBy >> k & 1) != 0) HeldPast(lo, hi, tol, farLo[k], farHi[k], ref hfL, ref hfH);
+                    fLo = Vector3.Scale(fLo, Vector3.one + hfL); fHi = Vector3.Scale(fHi, Vector3.one + hfH);
+                }
                 view.Tex(TcA[i], w.Sim.TcA).Tex(TcB[i], w.Sim.TcB).Tex(O[i], w.Light.O).Tex(Lv[i], w.Light.Lv).Tex(PS[i], w.Light.PS).Tex(PJ[i], w.Light.PJ).Tex(PN[i], w.Light.PN)
                     .V(Lo[i], lo).V(Box[i], w.Size).F(Hf[i], w.Sim.H / w.Sim.R).F(Lc[i], w.LumpCell > 0f ? w.LumpCell : w.Sim.H / w.Sim.R)
                     // (rays are marched only in the part of a standing window that holds smoke: SmokeLight.AskDensest)
@@ -437,7 +456,7 @@ namespace SmokeLab
                     // near its faces a window blends into a coarser one around it (not at the face that is the ground)
                     // (a window just made inside a coarser one comes in gradually, from its middle outwards: the blending margin
                     // starts wider than the window and shrinks to its usual three cells)
-                    .V(FadeLo[i], new Vector3(1f, w.Sim.Ground ? 0f : 1f, 1f)).V(FadeHi[i], Vector3.one)
+                    .V(FadeLo[i], fLo).V(FadeHi[i], fHi)
                     .F(FadeM[i], 3f * w.Sim.H / Mathf.Max(w.Presence * w.Presence * w.Presence, 1e-6f)).F(FadeTop[i], TopFade)
                     // (p170: the ragged seams' margin, the usual three cells, however wide a window coming in or going has its own)
                     .F(RagM[i], 3f * w.Sim.H)
@@ -496,12 +515,16 @@ namespace SmokeLab
             view.I("uNumGl", ng);
             int nh = 0;
             if (leave != null)
-                foreach (var w in leave)
+                for (int li = 0; li < leave.Count; li++)
                 {
                     if (nh >= 8) break;
+                    var w = leave[li];
                     Vector3 lo = w == first || w.SameFrame(first) ? w.Sim.Origin : first.ToFrame(w.CornerWorld);
                     Vector3 a = lo + (w.Cut ? Vector3.Scale(w.Light.BoundsLo, w.Size) : Vector3.zero), b = lo + (w.Cut ? Vector3.Scale(w.Light.BoundsHi, w.Size) : w.Size);
-                    pars.SetPixel(nh, 16, new Color(a.x, a.y, a.z, 0f));
+                    // (p211: the windows of this pass that leave it alone, a bit a window by its place here; every one
+                    // where none are said, as until p211)
+                    int mask = leaveMask != null && li < leaveMask.Count ? leaveMask[li] : (1 << Max) - 1;
+                    pars.SetPixel(nh, 16, new Color(a.x, a.y, a.z, mask));
                     pars.SetPixel(nh, 17, new Color(b.x, b.y, b.z, 0f));
                     nh++;
                 }
@@ -512,7 +535,7 @@ namespace SmokeLab
             bool hasDepth = depth != null;
             var dpar = hasDepth ? new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f) : Vector4.zero;
             Texture dtex = hasDepth ? depth : Texture2D.whiteTexture;
-            view.Tex("uNoise", noise).V("uDetail", new Vector4(Detail, DetailTile, DetailEdge, FluidSim.DetailWeight(Time.time))).F("uLumpBumps", Bumps).F("uLumpVeil", Veil).F("uLumpVeilCut", VeilCut).F("uLumpHalo", Halo).F("uLumpFade", Fade).F("uLumpFace", Face).F("uLumpSkip", LumpSkip).F("uLumpSkinK", SkinK).F("uLumpWarp", Warp).F("uLumpCrease", Crease).F("uLumpWarpScale", WarpScale);
+            view.Tex("uNoise", noise).V("uDetail", new Vector4(Detail, DetailTile, DetailEdge, FluidSim.DetailWeight(Time.time))).F("uLumpBumps", Bumps).F("uLumpVeil", Veil).F("uLumpVeilCut", VeilCut).F("uLumpHalo", Halo).F("uLumpFade", Fade).F("uLumpFace", Face).F("uLumpSkip", LumpSkip).F("uLumpSkinK", SkinK).F("uLumpWarp", Warp).F("uLumpCrease", Crease).F("uLumpWarpScale", WarpScale).F("uLumpKeep", Keep).F("uLumpKeepW", KeepW).F("uLumpKeepA", KeepA).F("uLumpKeepRamp", KeepRamp).F("uLumpKeepReach", KeepReach);
             view.Flat("uBB", light.Blackbody).Flat("uDepth", dtex).Flat("kParams", pars)
                 .I3("uDepthSize", dtex.width, dtex.height, 0).V("uDepthPar", dpar).I3("uRes", resX, hdr.height, 0)
                 .V("uCamPos", first.ToFrame(t.position)).V("uCamR", first.DirToWin(t.right)).V("uCamU", first.DirToWin(t.up)).V("uCamF", first.DirToWin(t.forward))
@@ -520,7 +543,7 @@ namespace SmokeLab
                 .V("uSunDir", light.SunDir).V("uSunE", light.SunE).V("uDustTint", light.DustTint)
                 .F("uG1", light.G1).F("uG2", light.G2).F("uGMix", light.GMix).V("uBBRange", light.BlackbodyRange).F("uTAmb", first.Sim.TAmb)
                 .I("uFrame", frame).F("uGeff", light.GEff).F("uFd", light.FDelta).F("uB2w", 1f - light.FDelta).F("uG2b", light.GStar)
-                .F("uShadowAmb", light.ShadowAmb).F("uStepK", StepK).F("uBlocks", Blocks ? 1f : 0f).F("uSunChain", SunChain ? 1f : 0f).F("uChainTie", ChainTie).F("uSkip", Skip).F("uThin", Skip > 0f ? Thin : 0f).F("uPixK", PixK).F("uLodK", LodK).F("uTiny", Tiny).F("uJit", Jitter ? 1f : 0f).F("uBudget", Budget).F("uGlowStep", GlowStep).F("uGlowKeep", GlowKeep).F("uGlowSub", GlowSub).F("uGlowNear", GlowNear).F("uGlowFine", GlowFine).F("uGlowEdges", GlowEdges).F("uDeep", Deep).F("uThinStep", ThinStep).F("uThinMost", ThinMost).F("uBlockMost", BlockMost).F("uLumpDeep", LumpDeep).F("uStopT", StopT).F("uLinK", LinK).F("uSplit", Split).F("uFineK", FineK).F("uPlStep", 0.5f).I("uNumWin", n).I("uNumPl", np).F("uPlTime", light.Time);
+                .F("uShadowAmb", light.ShadowFloor).F("uStepK", StepK).F("uBlocks", Blocks ? 1f : 0f).F("uSunChain", SunChain ? 1f : 0f).F("uChainTie", ChainTie).F("uSkip", Skip).F("uThin", Skip > 0f ? Thin : 0f).F("uPixK", PixK).F("uLodK", LodK).F("uTiny", Tiny).F("uJit", Jitter ? 1f : 0f).F("uBudget", Budget).F("uGlowStep", GlowStep).F("uGlowKeep", GlowKeep).F("uGlowSub", GlowSub).F("uGlowNear", GlowNear).F("uGlowFine", GlowFine).F("uGlowEdges", GlowEdges).F("uDeep", Deep).F("uThinStep", ThinStep).F("uThinMost", ThinMost).F("uBlockMost", BlockMost).F("uLumpDeep", LumpDeep).F("uStopT", StopT).F("uLinK", LinK).F("uSplit", Split).F("uFineK", FineK).F("uPlStep", 0.5f).I("uNumWin", n).I("uNumPl", np).F("uPlTime", light.Time);
             // (p169e, since session 298: the foam on the sea, in this pass's frame; the sky's light on the sea's face is Lighting's
             // sky, SkyHor + (SkyZen - SkyHor) mu^0.42, over the half of the sky above it: SkyHor pi + (SkyZen - SkyHor) 2 pi / 2.42)
             if (FoamOn && FoamWide > 0f && FoamCover > 0f)
@@ -573,6 +596,16 @@ namespace SmokeLab
                 .V("uCamPos", first.ToFrame(t.position)).V("uCamR", first.DirToWin(t.right)).V("uCamU", first.DirToWin(t.up)).V("uCamF", first.DirToWin(t.forward))
                 .F("uTanHalf", Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad)).V("uSunDir", first.Light.SunDir).I("uNumWin", n).F("uChainTie", ChainTie)
                 .RunFlat(dst);
+        }
+
+        /// <summary>(p211) Of the box lo..hi, the faces box a..b holds on past (1 in hLo and hHi): the whole face, to tol,
+        /// and more than tol beyond it.</summary>
+        static void HeldPast(Vector3 lo, Vector3 hi, float tol, Vector3 a, Vector3 b, ref Vector3 hLo, ref Vector3 hHi)
+        {
+            bool sx = a.x <= lo.x + tol && b.x >= hi.x - tol, sy = a.y <= lo.y + tol && b.y >= hi.y - tol, sz = a.z <= lo.z + tol && b.z >= hi.z - tol;
+            if (sy && sz) { if (a.x < lo.x - tol) hLo.x = 1f; if (b.x > hi.x + tol) hHi.x = 1f; }
+            if (sx && sz) { if (a.y < lo.y - tol) hLo.y = 1f; if (b.y > hi.y + tol) hHi.y = 1f; }
+            if (sx && sy) { if (a.z < lo.z - tol) hLo.z = 1f; if (b.z > hi.z + tol) hHi.z = 1f; }
         }
 
         public void Release() { Object.Destroy(pars); if (ownNoise) noise.Release(); kernels.Give(mine); }     // (p141: the shared noise stays; p177: the kernels kept for the next flight's pass)

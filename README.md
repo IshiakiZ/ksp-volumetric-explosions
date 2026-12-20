@@ -64,6 +64,17 @@ For Kerbal Space Program 1.12.x. It needs no other mod, and works with [BD Armor
   of any part starts out lying the way the part lay (the game stands an exploding part upright just before it dies).
 * **The size setting reaches the fireball** (0.14.2): `size` makes a blast's fireball and cloud in the simulated air
   bigger, not only its dust: at 3, about three times as wide and as tall.
+* **A new splash at sea** (0.14.3): a blast at sea's water is drawn as itself, every parcel of it as flakes at the
+  screen's own pixels, so the column's jets, crown and falling drops each show, white in the sun and blue-grey in its
+  shade; the jets fray at their tops in the spray's small eddies, and the white water round the blast is fed by its own
+  falling water and fades by itself. Nothing of it is animated: it all follows the water's flight.
+* **A land blast throws its earth** (0.14.3): a crater's earth flies as clods in fingers, thin dark streaks fanning out
+  of the fire and shedding their dust along the way.
+* **Lighter rocket smoke** (0.14.3): burning fuel's soot as measured (a kerosene pool fire's 42 g a kilogram, where 75),
+  a kerosene trail pale until high up and white where its water condenses on the soot, smoke carried over lower land
+  lying on that land, and the pad's lamps the fire's colour every frame (no green fire left on the pad).
+* **Fewer stalls** (0.14.3): the frame-rate guard reads the graphics card's own clock, where it made the processor wait
+  for the card, and the smoke gives way when the card's memory runs short.
 * **What blew up decides the look:** fuel gives an orange fireball and thick dark smoke, solid propellant a white
   flash and pale smoke, a battery a blue-white flash. So does where: thin air, a vacuum, night.
 * **Smoke that behaves like smoke:** it rises and rolls, drifts on the wind, lies on the ground, goes round buildings

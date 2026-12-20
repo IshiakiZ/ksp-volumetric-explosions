@@ -114,6 +114,8 @@ namespace VolumetricExplosions
     {
         static SmokeLab.SmokeFlight flight;
         static bool failed;
+        // (the game's time the simulated air began this flight at: see HostFire)
+        static float begun;
         /// <summary>Why it is not running, where it is not (for the settings page and the log).</summary>
         public static string Why = "";
 
@@ -233,6 +235,7 @@ namespace VolumetricExplosions
                     return;
                 }
                 flight = made;
+                begun = Time.time;
                 // (p96: the burning fragments' pieces of the rocket, cut out of the parts that died in the blast: BrandPiece)
                 SmokeLab.SmokeFlight.MakeShard = BrandPiece.Make;
                 Why = "";
@@ -324,8 +327,9 @@ namespace VolumetricExplosions
 
         /// <summary>
         /// A blast: whether its fire, its smoke and its dust are the simulated air's (the particles then lay none of them).
-        /// Not a small shell's by itself (a fight sets off dozens a second), not a battery's flash, not under water, not where
-        /// there is too little air, and not the warm-up's; a building coming down only where a window can hold its dust.
+        /// Not a small shell's by itself (a fight sets off dozens a second), not under water, not where there is too little
+        /// air, and not the warm-up's (nor a battery's flash where Tune.BatteryAir is 0); a building coming down only where a
+        /// window can hold its dust.
         /// </summary>
         internal static bool Blast(Plan plan)
         {
@@ -400,8 +404,14 @@ namespace VolumetricExplosions
                 }
                 // (a small shell's burst by itself: the particles' still, a fight sets off dozens a second)
                 if (plan.warm || plan.underwater || plan.vacuum || plan.small) return false;
-                // (tint 3 is a battery's flash, no fire at all: the particles' still)
-                if (plan.tint == 3) return false;
+                // (p201, Tune.BatteryAir: tint 3 is a battery's or a probe core's flash, Plan.What's charge over 40 with nothing
+                // that burns, its flash as a fire of so many kilograms, little soot (p201b: its smoke white). Since 2026-12-14 the simulated air's
+                // as any blast's, from those figures: its fire, its smoke and the dust its blow throws up; the particles draw only
+                // its blue-white sparks and its pieces. Left to the particles until then, a Kerbal X's Z-400 batteries breaking
+                // off alone in a runway crash each laid the particles' whole blast, 1,000 to 2,400 grey puffs and burning pieces
+                // trailing more, beside the simulated air's black columns: the owner's "remnants of the old smoke engine",
+                // ksp/build/run_s391, n2, n3 and n6.)
+                if (plan.tint == 3 && SmokeLab.Tune.BatteryAir < 0.5f) return false;
                 // (where the air is too thin for the simulated air to work in, the particles' still: see SmokeFlight.Burst)
                 if (!plan.body.atmosphere || plan.body.GetPressure(plan.body.GetAltitude(plan.world)) < 1.0) return false;
                 Tint(plan.body, plan.world, plan.paved);
@@ -421,7 +431,8 @@ namespace VolumetricExplosions
                 // found the blasts "kinda small" even with it at the most, 2026-12-11.)
                 float grown = Mathf.Pow(Mathf.Clamp(Settings.Size, 0.1f, 3f), 3f);
                 float kgs = (plan.fire + plan.explosive) * grown;
-                float sooty = Mathf.Lerp(Mathf.Clamp(plan.soot / 0.8f, 0.03f, 1.25f), 1.5f, bang);
+                // (p233, Tune.FuelSoot: a propellant's soot cut by so much, an explosive's not: see Tune)
+                float sooty = Mathf.Lerp(Mathf.Clamp(plan.soot / 0.8f, 0.03f, 1.25f) * (plan.tint == 1 ? 1f : SmokeLab.Tune.FuelSoot), 1.5f, bang);
                 // (Solid propellant burns nearly clean: its smoke is alumina, white, and what carbon its binder holds is
                 // burnt by its own oxidiser. The plan's figure for it, 0.5, was the particles' shade of grey; taken as soot it
                 // made a quarter of the cloud's hiding power black, and a cloud of which a fifth of the light is taken in at
@@ -439,7 +450,9 @@ namespace VolumetricExplosions
                                 if (shells == null) shells = new System.Collections.Generic.List<object>();
                                 if (s != null && shells.Count < 16) shells.Add(s);
                             }
-                bool burns = kgs >= LeastFire && flight.Burst(plan.body, plan.world, kgs, plan.tint == 1 && bang <= 0.5f, plan.velocity, false, sooty, bang, dirt, shells);
+                // (p201b, Tune.BatteryWhite: a battery's smoke a white haze with its little soot, as a solid motor's)
+                float pale = plan.tint == 3 ? Mathf.Clamp01(SmokeLab.Tune.BatteryWhite) : 0f;
+                bool burns = kgs >= LeastFire && flight.Burst(plan.body, plan.world, kgs, plan.tint == 1 && bang <= 0.5f, plan.velocity, false, sooty, bang, dirt, shells, pale);
                 // (p169e: at the sea's surface its water too, in the fire's window where it burns)
                 if (sea && plan.ground)
                 {
@@ -462,6 +475,9 @@ namespace VolumetricExplosions
                     float kg = Mathf.Min(plan.dirt, 2f) * (0.008f * plan.reach * plan.reach * plan.reach + 0.5f * megajoules);
                     thudded = flight.Thud(plan.body, plan.surfacePoint + plan.up * 0.2, plan.reach, kg, Mathf.Clamp(0.15f * plan.impact, 2f, 10f));
                 }
+                // (p201: a battery's flash, now the simulated air's, said, as the particles' were counted in the patches' notes)
+                if (plan.tint == 3)
+                    Addon.Log("a battery's flash, " + plan.fire.ToString("F1") + " kg as a fire, is the simulated air's: " + (burns ? "a fireball of " + kgs.ToString("F1") + " kg" : thudded ? "the dust its blow throws up" : "nothing of it laid"));
                 // (p169, Tune.BlastVapour 1: what blew out that does not burn here is the simulated air's too where it can be laid;
                 // else the particles' cold white cloud, as before. Until p169 nothing at all was drawn for it here.)
                 if (SmokeLab.Tune.BlastVapour > 0.5f && SmokeLab.Tune.BlastVapour < 1.5f && plan.vapour > 0.5f)
@@ -975,7 +991,8 @@ namespace VolumetricExplosions
         /// it watches. A pool at rest burns kerosene's 0.055 kg a square metre a second over its mouth (as p107's fragments on the
         /// ground); a fire carried along burns faster, fanned, up to Lab.Trail's third of a kilogram at 30 m/s. Not taken: an
         /// engine's jet (a burning leak's, a missile's), a thermal, a re-entry glow, a smoke screen, or a place no window holds;
-        /// those go to the old engine as before. True if taken (and said so to Sources.Took, smoke and, if alight, flame).
+        /// those go to the old engine as before (but p236: something alight where no window is has its soot laid as tubes,
+        /// OutsideFire). True if taken (and said so to Sources.Took, smoke and, if alight, flame).
         /// </summary>
         internal static bool HostFire(in Exhaust e)
         {
@@ -984,7 +1001,13 @@ namespace VolumetricExplosions
             try
             {
                 if (e.amount <= 0.001f && e.fire <= 0.01f) return false;
-                if (!flight.Holds(e.rim)) return false;
+                // (2026-12-16) Not handed to the old engine while the air is still starting: a flight's first window is placed
+                // once its craft is unpacked, about a second and a half after the air begins, and a pool of fuel a crash left
+                // alight is laid again from the save in the first second (Fragmentation's Marks.Restore). Given to the old engine,
+                // its fire made black clouds of particles that still hung over the runway in the next test's first pictures (the
+                // test harness's later throws, sessions 415 to 426). Taken and let go for those moments; the simulated air makes
+                // it from the first window on. After ten seconds with no window (no air there), the old engine's as before.
+                if (!flight.Holds(e.rim)) return flight.Windows.Count == 0 && Time.time - begun < 10f || OutsideFire(e);
                 float r = Mathf.Max(e.nozzle, 0.3f), area = Mathf.PI * r * r, run = Mathf.Clamp01(e.running), smoke = Mathf.Max(e.amount, 0f);
                 Vector3 going = (Vector3)e.going;
                 bool lit = e.kind == ExhaustKind.Burning && e.fire > 0.01f && run > 0.02f;
@@ -1009,6 +1032,52 @@ namespace VolumetricExplosions
                 return true;
             }
             catch (Exception ex) { Complain(ex); return false; }
+        }
+
+        /// <summary>
+        /// (p236, 2026-12-19, Tune.HostFireTubes) Something alight that HostFire is told of where no window holds it: its soot laid
+        /// as a BD Armory fire's is (ArmoryFire): from a moving one a dark tube (p146, Tubes.FeedSoot), from a still one a rising
+        /// column of tubes (p151, Tubes.FeedColumn) or, without those, a small window made on the ground under it (Flight.FireAt);
+        /// its flame alone said to the old engine. True if its soot was laid so. Until now the old engine took it whole:
+        /// Fragmentation's burning pieces thrown clear of a crash's windows, and what they lit where they came down, made black
+        /// clouds of particles beside the simulated air's smoke for a minute and more (session 527's fall: 372 of the old
+        /// engine's particles at 3 s, up to 906 by 60 s, all fed by one piece, id 900008, 45 m up; session 524's pad2).
+        /// </summary>
+        static bool OutsideFire(in Exhaust e)
+        {
+            // (not a flame said alone: a BD Armory fire's whose soot ArmoryFire laid already)
+            if (SmokeLab.Tune.HostFireTubes < 0.5f || e.kind != ExhaustKind.Burning || e.fire <= 0.01f || e.amount <= 0.001f || NoOxygen())
+                return false;
+            float r = Mathf.Max(e.nozzle, 0.3f), run = Mathf.Clamp01(e.running), speed = (float)e.going.magnitude;
+            // (HostFire's own reckoning of a burning thing: kerosene, fanned by its speed, 45 g of soot and 28 MJ to the kilogram)
+            float kg = Mathf.Lerp(0.055f, 0.35f, Mathf.Clamp01(speed / 30f)) * Mathf.PI * r * r * run;
+            if (run <= 0.02f || kg <= 1e-4f) return false;
+            CelestialBody body = FlightGlobals.currentMainBody;
+            if (body == null || !body.atmosphere || body.GetPressure(body.GetAltitude(e.rim)) < 1.0) return false;
+            var s = SmokeLab.SmokeFlight.S;
+            bool tubes = SmokeLab.Tune.ArmoryTubes > 0.5f && s != null && s.Enabled && s.Draw && s.OnePass && SmokeLab.SmokeFlight.HostOn;
+            bool laid;
+            if (speed < SmokeLab.Tune.ArmoryFireStill)
+            {
+                laid = SmokeLab.Tune.ArmoryFireColumn > 0.5f && tubes && flight.Tubes.FeedColumn(e.id, body, e.rim, 45f * kg, r, 28000f * kg);
+                // (or a window of its own on the ground, as a BD Armory fire's: then HostFire lays it there)
+                if (!laid && flight.FireAt(body, e.rim, r) != null && flight.Holds(e.rim)) { SayOutside(e, body, "given a window of its own on the ground"); return HostFire(e); }
+            }
+            else laid = tubes && flight.Tubes.FeedSoot(e.id, body, e.rim, e.going, 45f * kg, Mathf.Clamp(r, 0.3f, 3f));
+            if (!laid) return false;
+            SayOutside(e, body, speed < SmokeLab.Tune.ArmoryFireStill ? "its soot laid as a rising column of tubes" : "its soot laid as a dark tube");
+            if (Air.Instance != null) { Exhaust flame = e; flame.amount = 0f; Air.Instance.Take(flame); }
+            Sources.Taken(e.id, true, false);
+            return true;
+        }
+
+        static readonly System.Collections.Generic.HashSet<int> outsideSaid = new System.Collections.Generic.HashSet<int>();
+        /// <summary>(p236) Said once in the game's log for each thing alight laid outside the windows (the first 64 in a game).</summary>
+        static void SayOutside(in Exhaust e, CelestialBody body, string how)
+        {
+            if (outsideSaid.Count >= 64 || !outsideSaid.Add(e.id)) return;
+            Debug.Log("[SmokeLab] (p236) a fire no window holds, id " + e.id + ", " + body.GetAltitude(e.rim).ToString("F0") + " m up, going "
+                      + e.going.magnitude.ToString("F1") + " m/s, " + Mathf.Max(e.nozzle, 0.3f).ToString("F1") + " m round: " + how);
         }
 
         /// <summary>(p111, Tune.BrandOxy) The air where the flight is has no oxygen in it to burn kerosene in (Duna's).</summary>

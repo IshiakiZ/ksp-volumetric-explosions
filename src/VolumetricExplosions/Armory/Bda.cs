@@ -41,6 +41,17 @@ namespace VolumetricArmory
         public static Func<object> BulletPool, ExplosionPools;
         public static Func<object, Vector3> BulletAt, BulletGoing, RocketAt, ExplosionAt;
         public static Func<object, float> BulletMass, BulletCaliber, RocketMass, ExplosionStart;
+        // ((Level 10) what a bullet is, for a mod that holes parts (Sources.Holed): its kind of shell (0 a slug, else explosive), whether it
+        // starts fires, whether it is a sabot's dart; and whether a hit was a ricochet)
+        public static Func<object, int> BulletHE;
+        public static Func<object, bool> BulletIncendiary, BulletSabot, HitRicochet;
+        // (and a round slowed or stopped by what a part holds, as that mod answers: its motion set, or it put back in its pool)
+        public static FieldInfo BulletGoingField;
+        public static MethodInfo KillBullet;
+        // ((2026-12-18) its speed at the muzzle, how long it has flown, and where it began this physics step: a round fired in the step it
+        // struck in was never seen going before its hits, only as BD Armory's own reckoning of them left it, its first hit far behind it)
+        public static Func<object, float> BulletMuzzle, BulletAge;
+        public static Func<object, Vector3> BulletFrom;
         // a missile (MissileLauncher): how far it is through its flight (Idle, Drop, Boost, Cruise, PostThrust), its throttle, its thrusts, what it is
         public static Func<object, int> MissileState, MissileClass;
         public static Func<object, float> MissileThrottle, MissileBoost, MissileCruise, MissileNow;
@@ -177,6 +188,16 @@ namespace VolumetricArmory
                 BulletGoing = Getter.Of<Vector3>(Bullet, "currentVelocity");
                 BulletMass = Getter.Of<float>(Bullet, "bulletMass");
                 BulletCaliber = Getter.Of<float>(Bullet, "caliber");
+                BulletHE = Getter.Of<int>(Bullet, "HEType");
+                BulletIncendiary = Getter.Of<bool>(Bullet, "incendiary");
+                BulletSabot = Getter.Of<bool>(Bullet, "sabot");
+                BulletMuzzle = Getter.Of<float>(Bullet, "bulletVelocity");
+                BulletAge = Getter.Of<float>(Bullet, "timeAlive");
+                BulletFrom = Getter.Of<Vector3>(Bullet, "previousPosition");
+                HitRicochet = Getter.Of<bool>(HitFX, "ricochet");
+                BulletGoingField = Getter.FieldOf(Bullet, "currentVelocity");
+                if (BulletGoingField != null && (BulletGoingField.IsStatic || BulletGoingField.FieldType != typeof(Vector3))) BulletGoingField = null;
+                KillBullet = Bullet != null ? Bullet.GetMethod("KillBullet", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null) : null;
                 RocketAt = Getter.Of<Vector3>(Rocket, "currentPosition");
                 RocketMass = Getter.Of<float>(Rocket, "rocketMass");
                 ExplosionAt = Getter.Of<Vector3>(Explosion, "Position");

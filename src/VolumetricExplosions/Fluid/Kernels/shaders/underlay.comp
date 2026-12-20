@@ -1,0 +1,18 @@
+// (p226, 2026-12-18, Tune.EarthDots) An explosive's earth drawn as its clods (earthdots.hlsl) laid with the smoke's picture:
+// uFront, the clods nearer the camera than the crater, over it, and uBack, the rest, under it, each its light times its optical
+// depth, cd/m2, and its optical depth (summed over the clods: their mean light where they overlap, e^-depth let through); the
+// smoke's its light and in alpha what it lets through. Out: the light seen, and what all three let through of the host's
+// picture (composite.comp).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uSmoke, uFront, uBack;
+uniform ivec2 uRes;
+uniform vec4 uLay;                     // (p230b) x 1: each layer's light already what it sends (the dots hide each other, earthdots.hlsl), not its mean
+layout(rgba32f, binding = 0) uniform writeonly image2D oOut;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec4 s = texelFetch(uSmoke, px, 0), f = texelFetch(uFront, px, 0), b = texelFetch(uBack, px, 0);
+    float af = 1.0 - exp(-max(f.a, 0.0)), ab = 1.0 - exp(-max(b.a, 0.0));
+    vec3 cf = uLay.x > 0.5 ? f.rgb : (f.a > 1e-6 ? f.rgb / f.a * af : vec3(0.0)), cb = uLay.x > 0.5 ? b.rgb : (b.a > 1e-6 ? b.rgb / b.a * ab : vec3(0.0));
+    imageStore(oOut, px, vec4(cf + (1.0 - af) * (s.rgb + s.a * cb), (1.0 - af) * s.a * (1.0 - ab)));
+}

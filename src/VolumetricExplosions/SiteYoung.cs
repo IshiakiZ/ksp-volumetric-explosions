@@ -631,6 +631,11 @@ namespace VolumetricExplosions
                     {
                         ref Lamp lamp = ref lamps[lit];
                         lamp.x = flameAt.x; lamp.y = flameAt.y; lamp.z = flameAt.z; lamp.r = flameWide; lamp.age = 0f; lamp.peak = flameStrong;
+                        // (p234, 2026-12-18: its colour as the fire's now, and not as it was when the lamp was made. A kerosene
+                        // engine's first half second is its igniter's green (Engine Flames' Moment), and the lamps made then kept
+                        // it: the pad's cloud lit green for the whole launch, and nowhere else. The owner, 12-18: "The green fire
+                        // only happens on the launchpad".)
+                        lamp.tint = (byte)Mathf.Clamp(pad.tint, 0, FireKinds - 1);
                     }
                     lamps[lit].lx = flameLine.x; lamps[lit].ly = flameLine.y; lamps[lit].lz = flameLine.z;
                     pad.flameLamp = lit;
@@ -752,6 +757,7 @@ namespace VolumetricExplosions
                     {
                         ref Lamp lamp = ref lamps[at];
                         lamp.x = glowAt.x; lamp.y = glowAt.y; lamp.z = glowAt.z; lamp.r = glows; lamp.age = 0f; lamp.peak = strength;
+                        lamp.tint = (byte)Mathf.Clamp(pad.tint, 0, FireKinds - 1);      // (p234: as the flame's lamp above)
                     }
                     pad.due[n] += rate * dt;
                     int puffs = Mathf.Min((int)pad.due[n], 24);

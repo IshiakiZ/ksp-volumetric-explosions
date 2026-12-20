@@ -825,8 +825,11 @@ namespace VolumetricExplosions
             bool flame = exhaust.fire > 0.01f && exhaust.rides != null && TakeFlame(exhaust);
             // (an engine's flame drawn here: the simulated air then draws none of its own for it, see Fluid/Lab.cs)
             // (p120b, with Tune.HostFires: only a flame said with no smoke, Engine Flames' own; a burning leak's or a wreck's flame
-            // that Fragmentation says took the air's engine flames, and their light, out of its picture while it burned)
-            if (flame && exhaust.kind != ExhaustKind.Plasma && (SmokeLab.Tune.HostFires < 0.5f || exhaust.amount <= 0.001f)) Lab.Flamed();
+            // that Fragmentation says took the air's engine flames, and their light, out of its picture while it burned. p236,
+            // 2026-12-19: nor a burning thing's flame said alone, a BD Armory fire's whose soot the tubes took (p146) or a wreck's
+            // that Lab.OutsideFire laid so: each took the air's flames out of the picture for a second, a crash's fireball's too)
+            if (flame && exhaust.kind != ExhaustKind.Plasma && exhaust.kind != ExhaustKind.Burning
+                && (SmokeLab.Tune.HostFires < 0.5f || exhaust.amount <= 0.001f)) Lab.Flamed();
             bool smoke = false;
             if (exhaust.amount > 0.001f)
             {

@@ -225,7 +225,8 @@ namespace VolumetricExplosions
             {
                 // Each propellant's share of the fire sets how dirty it burns and what the smoke looks like.
                 double w = fromPair + burnsInAir + fromSolid + fromMono + 1e-6;
-                soot = (float)((fromPair * 0.8 + burnsInAir * 1.0 + fromSolid * 0.5 + fromMono * 0.12) / w);
+                // (p233: a fuel burning with its own oxidiser at SmokeLab.Tune.PairSoot, 0.8 until 2026-12-18)
+                soot = (float)((fromPair * SmokeLab.Tune.PairSoot + burnsInAir * 1.0 + fromSolid * 0.5 + fromMono * 0.12) / w);
                 shade = (float)((fromPair * 0.065 + burnsInAir * 0.05 + fromSolid * 0.45 + fromMono * 0.6) / w);
                 if (fromSolid > fromPair + burnsInAir && fromSolid > fromMono) p.tint = 1;
                 else if (fromMono > fromPair + burnsInAir) p.tint = 2;

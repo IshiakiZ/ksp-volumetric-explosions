@@ -263,6 +263,24 @@ namespace SmokeLab
         // ---------------------------------------------------------------- the trails
         const float MecWhite = 1.6f;                        // m^2 per g: the white smoke's mass extinction (SmokeLight.Mec.y)
         const float MecSoot = 9.5f;                         // (p146) m^2 per g: soot's (SmokeLight.Mec.x)
+        const float MecWater = 0.35f;                       // (p218) m^2 per g: droplets' (SmokeLight.Mec.z)
+        // (p253) anomalous diffraction's phase a metre of a drop's radius, 4 pi (m - 1) / wavelength (water's 1.333 at 550
+        // nm), and the drops' density, g/m3 (optical.comp's uDrop)
+        public const float DropPhase = 7.608e6f, DropRho = 1e6f;
+
+        /// <summary>(p253, Tune.DropSize) the light a gram of drops takes, m2/g, as optical.comp has it: their radius from the
+        /// water on each of the soot's particles (Tune.DropSootN a gram; water and soot alike a metre of the tube, g), by van
+        /// de Hulst's anomalous diffraction; never less than MecWater (drops grown on few nuclei, a cloud's). The air's own
+        /// nuclei, which the windows count as well, are left out: in a trail the soot's are some hundred times as many.</summary>
+        public static float WaterMec(float water, float soot)
+        {
+            if (Tune.DropSize < 0.5f || water <= 1e-9f) return MecWater;
+            double n = Mathf.Max(soot, 0f) * (double)Tune.DropSootN;
+            if (n <= 0.0) return MecWater;
+            double r = System.Math.Pow(0.2387324 * water / (DropRho * n), 1.0 / 3.0), p = DropPhase * r;
+            double Q = p < 0.3 ? 0.5 * p * p : 2.0 - 4.0 * System.Math.Sin(p) / p + 4.0 * (1.0 - System.Math.Cos(p)) / (p * p);
+            return Mathf.Max((float)(0.75 * Q / (DropRho * r)), MecWater);
+        }
         const float Sqrt2Pi = 2.5066283f;
         static readonly Vector3 Grass = new Vector3(0.13f, 0.15f, 0.09f);      // the ground's albedo under them (Window.PrepareLight's away from a pad)
         static readonly Vector3 Concrete = new Vector3(0.30f, 0.30f, 0.27f);   // (p151b) a pad's or the runway's (Window.PrepareLight's on a pad)
@@ -276,6 +294,20 @@ namespace SmokeLab
             public bool Gap;                // nothing between this node and the one before (the trail was not fed meanwhile)
             public float Dist;              // (p143b) m along the trail from its first node as laid (the lumps are laid on it by this)
             public float Soot;              // (p146) its trail's kind, set each frame by Prepare: soot's share of its smoke's extinction
+            public Vector3 Kg = new Vector3(-1f, 0f, 0f);  // (p218) a climb's: its soot, white smoke and the exhaust's water, g a metre
+                                            // (x below 0: not a climb's node)
+            public float HeatKg;            // (p218) a climb's: the exhaust's heat a metre, K kg (Exhaust.Heat times its kg a metre)
+            public float Cond = -1f;        // (p218) a climb's: its water condensed now, g a metre (Condensed), and when that was worked out
+            public double WetAt = -1.0;
+            public float R0Card;            // (p218) the radius as laid that the card is given: one that makes a climb's trail as wide as
+                                            // its own K does by the trails' spread (trails.comp sizes the lumps by uLump2.y)
+            // (p219) a climb's: where it is in the game's world this frame (Prepare), and what the trail window that last held it had
+            // there (TakeFrom): its extinction a metre (m), soot's share of that, its radius squared (m^2), the tube's own extinction
+            // a metre then less its soot's, and when that was and how old the node was then (TakenExt below 0: nothing taken)
+            public Vector3d World;
+            public int WorldFrame = -1;
+            public float TakenExt = -1f, TakenSoot, TakenR2, TakenModel, TakenAge;
+            public double TakenAt;
                                             // (1 a burning part's soot, 0 white smoke; p147: a hit's puff, between)
             // this frame's
             public Vector3 P;               // from the camera, the game's axes
@@ -418,6 +450,8 @@ namespace SmokeLab
         sealed class Trail
         {
             public int Id;
+            public bool Climb;                              // (p218) the flown craft's trail: drawn only where no window awake holds it
+            public float K = -1f, Life = -1f;               // (p218) its own widening (m^2/s) and life (s); below 0: Tune.TubeSpread, TubeLife
             public bool Soot;                               // (p146) a burning part's soot (dark: the soot table, MecSoot), not white smoke
             public float Seed;                              // (p143b) where in the lumps' map its lumps are taken from
             public CelestialBody Body;
@@ -496,6 +530,356 @@ namespace SmokeLab
         public bool FeedFlare(int id, CelestialBody body, Vector3d at, Vector3d going, float white, float r0)
         {
             return Lay(id, body, at, going, white, Mathf.Clamp(r0, 0.05f, 3f), 0f);
+        }
+
+        /// <summary>
+        /// (p218, Tune.ClimbTubes) The flown craft's engines this frame, together (SmokeFlight.FeedClimb): where they are (the game's
+        /// world), their velocity over the ground and the white smoke they make a second (g). Its trail is laid as a missile's, but
+        /// as wide as the windows hand it over (Tune.ClimbTubeR0), widening by its own K and lasting its own life, and it is drawn
+        /// only where no window awake holds it (Shown): the windows lay and draw the young trail, the tube the old.
+        /// </summary>
+        public bool FeedClimb(int id, CelestialBody body, Vector3d at, Vector3d going, float soot, float white, float water, float heat)
+        {
+            // (laid by its extinction as white smoke's, the contrail's droplets left out: Prepare works its depth out from Kg)
+            float eq = (MecSoot * soot + MecWhite * white) / MecWhite + 1e-3f;
+            if (!Lay(id, body, at, going, eq, Mathf.Max(Tune.ClimbTubeR0, 0.3f), 0f)) return false;
+            Trail tr;
+            if (!byId.TryGetValue(id, out tr)) return true;
+            tr.Climb = true; tr.K = Mathf.Max(Tune.ClimbTubeK, 0f); tr.Life = Mathf.Max(Tune.ClimbTubeLife, 5f);
+            // (the head, which goes with the nozzle, takes this frame's; the nodes laid with it this frame theirs too: the head's
+            // smoke a metre over what it was laid with is seconds a metre)
+            var ns = tr.Nodes;
+            for (int i = ns.Count - 1; i >= 0; i--)
+            {
+                var nd = ns[i];
+                if (i < ns.Count - 1 && nd.Kg.x >= 0f) break;
+                float perM = nd.Lambda / eq;
+                nd.Kg = new Vector3(soot * perM, white * perM, water * perM);
+                nd.HeatKg = heat * perM;                    // (K kg/s over m/s: Exhaust.Heat times the exhaust's kg a metre)
+                nd.Cond = -1f;
+            }
+            return true;
+        }
+
+        /// <summary>(p218) The windows' air's humidity (Window.Humidity), the share of what saturates it at the ground.</summary>
+        public float Humidity = 0.65f;
+
+        /// <summary>Saturation over liquid water, g of vapour a kg of air (react.comp's qsatP: Magnus).</summary>
+        static float QSat(float T, float P)
+        {
+            T = Mathf.Max(T, 150f);
+            float es = 610.94f * Mathf.Exp(17.625f * (T - 273.15f) / (T - 30.11f));
+            return es >= P ? 1000f : Mathf.Min(622f * es / (P - 0.378f * es), 1000f);
+        }
+
+        /// <summary>(p218) The air at a point as the windows have it: height, temperature, pressure (Pa), density, its water
+        /// (g/kg) and what saturates it. False above the atmosphere.</summary>
+        bool Air(CelestialBody body, Vector3d at, out double alt, out float Ta, out float P, out float rho, out float qa, out float qs0)
+        {
+            alt = 0.0; Ta = P = rho = qa = qs0 = 0f;
+            if (body == null || !body.atmosphere) return false;
+            alt = body.GetAltitude(at);
+            if (alt >= body.atmosphereDepth) return false;
+            double pk = body.GetPressure(alt), Tk = Math.Max(body.GetTemperature(alt), 60.0);
+            P = (float)Math.Max(pk * 1000.0, 1.0); Ta = (float)Tk;
+            rho = (float)Math.Max(body.GetDensity(pk, Tk), 1e-5);
+            qs0 = QSat(Ta, P);
+            qa = Mathf.Min(Humidity * (float)Math.Exp(-Math.Max(alt, 0.0) / Window.HumidFall), 1f) * Mathf.Min(qs0, 60f);
+            return true;
+        }
+
+        /// <summary>
+        /// (p218) A climb's water condensed now, g a metre of its tube: the exhaust mixed with the air about it as its Gaussian has
+        /// it (its share falling as exp(-u) from the axis, u = d^2 / 2 r^2), its water and its heat with it (the heat radiated
+        /// away over Tune.ClimbTubeCool), and what the air there holds over what saturates it at its temperature condensed, its
+        /// latent heat taken as the windows' (react.comp: 2.488 K a g/kg, one Newton step): the Schmidt-Appleman mixing line
+        /// across the tube's section, 2 pi r^2 rho times the integral over u (24 samples). The air as the windows have it
+        /// (Window.UpdateFrame: the game's, its humidity falling with height over Window.HumidFall).
+        /// </summary>
+        float Condensed(CelestialBody body, Vector3d at, Node nd, float r, float age)
+        {
+            if (nd.Kg.z <= 0f) return 0f;
+            double alt;
+            float Ta, P, rho, qa, qs0;
+            if (!Air(body, at, out alt, out Ta, out P, out rho, out qa, out qs0)) return 0f;
+            float room = 2f * Mathf.PI * r * r * rho;                                       // kg of air a metre, the Gaussian's
+            float w0 = nd.Kg.z / room;                                                      // g/kg of the exhaust's water on its axis
+            float t0 = nd.HeatKg * Mathf.Exp(-age / Mathf.Max(Tune.ClimbTubeCool, 1f)) / room;   // K over the air on its axis
+            float U = Mathf.Clamp(Mathf.Log(w0 / (1e-3f * qs0 + 1e-9f)), 0f, 20f);
+            if (U <= 0f) return 0f;
+            const int N = 24;
+            float du = U / N, sum = 0f;
+            for (int k = 0; k < N; k++)
+            {
+                float e = Mathf.Exp(-(k + 0.5f) * du);
+                float T = Ta + t0 * e, q = qa + w0 * e, qs = QSat(T, P);
+                if (q <= qs) continue;
+                float tc = T - 30.11f, dlog = 17.625f * 243.04f / (tc * tc);
+                sum += (q - qs) / (1f + 2.488f * qs * dlog);
+            }
+            return Mathf.Min(room * sum * du, nd.Kg.z + room * qa);
+        }
+
+        // ---------------------------------------------------------------- (p219) the trail windows' trail taken over
+        sealed class TakeAsk
+        {
+            public Window W;
+            public readonly List<Node> Nodes = new List<Node>();
+            public readonly List<Trail> Trails = new List<Trail>();
+            public readonly List<Vector3> At = new List<Vector3>(), Dir = new List<Vector3>();
+            public readonly List<float> Reach = new List<float>(), Age = new List<float>(), Model = new List<float>();
+            public int X, Y, Z, Tiles, Width;
+            public float Cell, Fine;
+            public double Time;
+        }
+        readonly Dictionary<Window, double> takenAt = new Dictionary<Window, double>();
+        int takeNext, takesPending;
+        /// <summary>For the log: the trail windows read back for the climb's tube, the answers taken, and the nodes that took one.</summary>
+        public static int TakesAsked, TakesDone, NodesTaken;
+        /// <summary>(p219c) For the log: the nodes asked for, by the window's extinction about them over the tube's own: under
+        /// 0.25, 0.5, 0.8, 1.25, 2, 4 and over (TakeBins).</summary>
+        public static readonly int[] TakeRatio = new int[7];
+        static readonly float[] TakeBins = { 0.25f, 0.5f, 0.8f, 1.25f, 2f, 4f };
+        /// <summary>(p219c, for the log) The reads under ClimbTubeTakeLeast: with nothing at all in the stencil, and with some, by the
+        /// window's cells (up to 8 m, 16, 32 and over); and the reads taken: how far the trail's middle lay off the node, summed
+        /// over the stencil's reach, and how many lay over half of it out.</summary>
+        public static readonly int[] HoleEmpty = new int[3], HoleThin = new int[3];
+        public static double TakenOffSum; public static int TakenOffFar;
+
+        /// <summary>
+        /// (p219, Tune.ClimbTubeTake) Once a frame after Prepare: the next trail window due for it, neither fading in nor being
+        /// retired, has the level of its light's optical volume whose cells are its own read back, for every climb node two cells
+        /// and more inside its box to take the trail there over as the window has it (TakeDone).
+        /// </summary>
+        public void TakeFrom(List<Window> keepers)
+        {
+            if (Tune.ClimbTubes < 0.5f || Tune.ClimbTubeTake < 0.5f || keepers == null || keepers.Count == 0 || takesPending > 2) return;
+            bool anyClimb = false;
+            foreach (var tr in trails) if (tr.Climb && tr.Nodes.Count > 1) { anyClimb = true; break; }
+            if (!anyClimb) return;
+            double now = Planetarium.GetUniversalTime();
+            int frame = Time.frameCount;
+            for (int tries = 0; tries < keepers.Count; tries++)
+            {
+                var w = keepers[(takeNext + tries) % keepers.Count];
+                if (w == null || w.Asleep || w.Retire >= 0f || w.Presence < 0.999f || w.Light == null || w.Light.Fade < 0.999f) continue;
+                double last;
+                if (takenAt.TryGetValue(w, out last) && now - last < Tune.ClimbTubeTakeEvery && now >= last) continue;
+                var o = w.Light.Optics;
+                int R = Mathf.Max(w.Sim.R, 1), k = Mathf.RoundToInt(Mathf.Log(R, 2f)) - 1;
+                Atlas lev = k < 0 ? o : o != null && o.Mip != null && k < o.Mip.Length ? o.Mip[k] : null;
+                if (lev == null || lev.Tex == null || !lev.Tex.IsCreated() || lev.Format != RenderTextureFormat.ARGBHalf) continue;
+                takeNext = (takeNext + tries + 1) % keepers.Count;
+                if (takenAt.Count > 4 * keepers.Count + 8)
+                {
+                    var gone = new List<Window>();
+                    foreach (var kv in takenAt) if (!keepers.Contains(kv.Key)) gone.Add(kv.Key);
+                    foreach (var g in gone) takenAt.Remove(g);
+                }
+                takenAt[w] = now;
+                float cell = w.Sim.H / R * (1 << (k + 1));
+                var ask = new TakeAsk { W = w, X = lev.X, Y = lev.Y, Z = lev.Z, Tiles = lev.Tiles, Width = lev.Width, Cell = cell, Fine = w.Sim.H / R, Time = now };
+                Vector3 size = w.Size;
+                float margin = 0.25f * cell;
+                foreach (var climb in trails)
+                {
+                    if (!climb.Climb) continue;
+                    var ns = climb.Nodes;
+                    for (int i = 0; i < ns.Count; i++)
+                    {
+                        var nd = ns[i];
+                        if (nd.Kg.x < 0f || nd.WorldFrame != frame) continue;
+                        Vector3 p = w.ToWin(nd.World);
+                        if (Mathf.Min(Mathf.Min(Mathf.Min(p.x, size.x - p.x), Mathf.Min(p.y, size.y - p.y)), Mathf.Min(p.z, size.z - p.z)) < margin) continue;
+                        var a = ns[Mathf.Max(i - 1, 0)]; var b = ns[Mathf.Min(i + 1, ns.Count - 1)];
+                        if (a.WorldFrame != frame || b.WorldFrame != frame) continue;
+                        Vector3 t = w.DirToWin((Vector3)(b.World - a.World));
+                        if (t.sqrMagnitude < 1e-6f) continue;
+                        ask.Nodes.Add(nd); ask.Trails.Add(climb); ask.At.Add(p); ask.Dir.Add(t.normalized);
+                        ask.Reach.Add(Mathf.Max(3f * nd.R, 2.5f * cell));
+                        ask.Age.Add(Mathf.Max((float)(now - nd.Born), 0f));
+                        ask.Model.Add(MecWhite * nd.Kg.y + WaterMec(nd.Cond, nd.Kg.x) * Mathf.Max(nd.Cond, 0f));
+                    }
+                }
+                if (ask.Nodes.Count == 0) return;
+                takesPending++; TakesAsked++;
+                UnityEngine.Rendering.AsyncGPUReadback.Request(lev.Tex, 0, r =>
+                {
+                    takesPending--;
+                    if (r.hasError) return;
+                    try { TakeDone(ask, r.GetData<ushort>()); TakesDone++; }
+                    catch (Exception e) { Debug.LogError("[SmokeLab] the climb's tube could not take a trail window's trail: " + e); Tune.ClimbTubeTake = 0f; }
+                });
+                return;
+            }
+        }
+
+        /// <summary>
+        /// (p219) A trail window's optical volume read back: each node asked for takes the smoke about it, weighed by a tent two cells
+        /// either way along the trail and within its reach across: its extinction a metre, soot's share by the absorption (the
+        /// rest taken as white smoke's), its radius by the second moment about the trail's middle there, less a cell's own
+        /// spread, and that middle as its place.
+        /// </summary>
+        void TakeDone(TakeAsk a, Unity.Collections.NativeArray<ushort> d)
+        {
+            float c = a.Cell, c3 = c * c * c, L = 2f * c;
+            for (int n = 0; n < a.Nodes.Count; n++)
+            {
+                var nd = a.Nodes[n];
+                Vector3 p = a.At[n], t = a.Dir[n];
+                float reach = a.Reach[n];
+                // (the cells about it outside the box are counted as well, without smoke, so that a node near a face, whose tent and
+                // disc the face cuts, is scaled up by the share of them inside, as if the trail went on beyond it as it is inside;
+                // the stencil's own box, axis by axis: the tent's reach along the trail and the disc's across)
+                float bx = Mathf.Abs(t.x) * L + Mathf.Sqrt(Mathf.Max(1f - t.x * t.x, 0f)) * reach;
+                float by = Mathf.Abs(t.y) * L + Mathf.Sqrt(Mathf.Max(1f - t.y * t.y, 0f)) * reach;
+                float bz = Mathf.Abs(t.z) * L + Mathf.Sqrt(Mathf.Max(1f - t.z * t.z, 0f)) * reach;
+                int x0 = Mathf.FloorToInt((p.x - bx) / c), x1 = Mathf.FloorToInt((p.x + bx) / c);
+                int y0 = Mathf.FloorToInt((p.y - by) / c), y1 = Mathf.FloorToInt((p.y + by) / c);
+                int z0 = Mathf.FloorToInt((p.z - bz) / c), z1 = Mathf.FloorToInt((p.z + bz) / c);
+                double se = 0.0, sa = 0.0, s2 = 0.0, gAll = 0.0, gIn = 0.0;
+                Vector3d s1 = Vector3d.zero;
+                for (int z = z0; z <= z1; z++)
+                    for (int y = y0; y <= y1; y++)
+                        for (int x = x0; x <= x1; x++)
+                        {
+                            Vector3 q = new Vector3((x + 0.5f) * c - p.x, (y + 0.5f) * c - p.y, (z + 0.5f) * c - p.z);
+                            float along = Vector3.Dot(q, t);
+                            if (along <= -L || along >= L) continue;
+                            Vector3 perp = q - along * t;
+                            float rho2 = perp.sqrMagnitude;
+                            if (rho2 > reach * reach) continue;
+                            double g = 1.0 - Mathf.Abs(along) / L;
+                            gAll += g;
+                            if (x < 0 || y < 0 || z < 0 || x >= a.X || y >= a.Y || z >= a.Z) continue;
+                            gIn += g;
+                            int i = ((z / a.Tiles) * a.Y + y) * a.Width + (z % a.Tiles) * a.X + x;
+                            float ex = Mathf.HalfToFloat(d[4 * i]), ab = Mathf.HalfToFloat(d[4 * i + 1]);
+                            if (!(ex > 0f) || float.IsInfinity(ex)) continue;
+                            double wgt = g * c3 * ex;
+                            se += wgt; sa += wgt * Mathf.Clamp(ab / ex, 0f, 1f); s2 += wgt * rho2;
+                            s1 += (Vector3d)perp * wgt;
+                        }
+                if (gIn < 0.45 * gAll) continue;
+                // (p219c) the window's extinction about the node against the tube's own: a hole or another smoke left out
+                float takenExt = (float)(se / L * gAll / gIn), own = MecSoot * Mathf.Max(nd.Kg.x, 0f) + a.Model[n];
+                float ratio = own > 1e-6f ? takenExt / own : (takenExt > 1e-6f ? 1e3f : 0f);
+                int bin = 0;
+                while (bin < TakeBins.Length && ratio >= TakeBins[bin]) bin++;
+                TakeRatio[bin]++;
+                int sizeClass = c <= 8.5f ? 0 : c <= 16.5f ? 1 : 2;
+                if (se <= 1e-6) { HoleEmpty[sizeClass]++; continue; }
+                if (Tune.ClimbTubeTakeLeast > 0f && ratio < Tune.ClimbTubeTakeLeast) { HoleThin[sizeClass]++; continue; }
+                if (Tune.ClimbTubeTakeMost > 0f && ratio > Tune.ClimbTubeTakeMost) continue;
+                Vector3 mid = (Vector3)(s1 / se);
+                float off = mid.magnitude / Mathf.Max(reach, 1e-3f);
+                TakenOffSum += off; if (off > 0.5f) TakenOffFar++;
+                // (its width as the window draws it: the fine cells' smoke, of which these cells are the means of two a side, which
+                // spreads it by a quarter of a fine cell's square, drawn between their middles, which spreads it by a sixth; one fine
+                // cell's smoke drawn so at the least)
+                float hf = a.Fine, v = 0.5f * ((float)(s2 / se) - mid.sqrMagnitude);
+                float r2 = Mathf.Max(Mathf.Max(v - hf * hf / 12f, hf * hf / 6f), 1f);
+                float absShare = (float)(sa / se);
+                nd.TakenExt = takenExt;
+                nd.TakenSoot = Mathf.Clamp01((absShare - (1f - omega)) / Mathf.Max(omega - omegaSoot, 1e-3f));
+                nd.TakenR2 = r2;
+                nd.TakenAge = a.Age[n]; nd.TakenAt = a.Time; nd.TakenModel = a.Model[n];
+                Vector3d dw = (Vector3d)a.W.DirFromWin(mid);
+                Trail tr = a.Trails[n];
+                nd.Off += new Vector3((float)Vector3d.Dot(dw, tr.Ex), (float)Vector3d.Dot(dw, tr.Ey), (float)Vector3d.Dot(dw, tr.Ez));
+                NodesTaken++;
+            }
+        }
+
+        int climbNodes, climbHidden, probeBelowI = -2;
+        double dumpedAt = -1e9;
+        System.Text.StringBuilder dumping;
+        double climbLogged;
+        // (for the log) last frame's tiles whose list of segments was full, the segments turned away from them, and the most
+        // a tile was asked to hold (Tune.TubeMost cuts each list, nearest first)
+        int tilesFull, tileTurned, tileAsked;
+        int mergedNodes, mergeNodesIn;                      // (p220, for the log) last frame's nodes passed over, of the nodes looked at
+        int[] tileAsks;
+        string climbProbe = "", probeBelow = "";
+
+        /// <summary>(p218) For the log: a climb's node, its height and age, what it holds a metre, its air and its axis's warmth
+        /// and water over that air, and the nearest window box's face (metres inside it, negative outside).</summary>
+        string Probe(CelestialBody body, Vector3d at, Node nd, float r, float ext, float age, float shown)
+        {
+            var sb = new System.Text.StringBuilder();
+            double alt;
+            float Ta, P, rho, qa, qs0;
+            bool air = Air(body, at, out alt, out Ta, out P, out rho, out qa, out qs0);
+            float room = 2f * Mathf.PI * r * r * Mathf.Max(rho, 1e-5f);
+            float t0 = nd.HeatKg * Mathf.Exp(-age / Mathf.Max(Tune.ClimbTubeCool, 1f)) / room;
+            sb.Append(alt.ToString("F0")).Append(" m up, ").Append(age.ToString("F1")).Append(" s old, r ").Append(r.ToString("F1"))
+              .Append(" m, shown ").Append(shown.ToString("F2")).Append("; soot ").Append(nd.Kg.x.ToString("G3")).Append(" white ").Append(nd.Kg.y.ToString("G3"))
+              .Append(" water ").Append(nd.Kg.z.ToString("G3")).Append(" condensed ").Append(nd.Cond.ToString("G3")).Append(" g/m, heat ")
+              .Append(nd.HeatKg.ToString("G3")).Append(" K kg/m, extinction ").Append(ext.ToString("G3")).Append(" m");
+            if (air)
+                sb.Append("; air ").Append(Ta.ToString("F1")).Append(" K ").Append((P * 0.001f).ToString("F2")).Append(" kPa, water ").Append(qa.ToString("G3"))
+                  .Append(" g/kg of ").Append(qs0.ToString("G3")).Append(" saturating; on the axis +").Append(t0.ToString("F2")).Append(" K, +")
+                  .Append((nd.Kg.z / room).ToString("G3")).Append(" g/kg (saturating there ").Append(QSat(Ta + t0, P).ToString("G3")).Append(")");
+            float best = float.NegativeInfinity;
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                var b = boxes[i];
+                Vector3d d = at - b.O;
+                float x = (float)Vector3d.Dot(d, b.Ex), y = (float)Vector3d.Dot(d, b.Ey), z = (float)Vector3d.Dot(d, b.Ez);
+                float inside = Mathf.Min(Mathf.Min(Mathf.Min(x, b.Size.x - x), Mathf.Min(y, b.Size.y - y)), Mathf.Min(z, b.Size.z - z));
+                if (inside > best) best = inside;
+            }
+            if (boxes.Count > 0) sb.Append("; ").Append(best.ToString("F0")).Append(" m inside the nearest box");
+            if (nd.TakenExt >= 0f)
+                sb.Append("; taken ").Append((Planetarium.GetUniversalTime() - nd.TakenAt).ToString("F1")).Append(" s ago: extinction ")
+                  .Append(nd.TakenExt.ToString("G3")).Append(" m, soot's share ").Append(nd.TakenSoot.ToString("F2")).Append(", r ")
+                  .Append(Mathf.Sqrt(nd.TakenR2).ToString("F1")).Append(" m (the tube's own then ").Append(nd.TakenModel.ToString("G3")).Append(" m less its soot's)");
+            return sb.ToString();
+        }
+
+        // (p218) the boxes of the windows awake this frame, for Shown: each one's low corner and axes in the game's world, its size,
+        // how far inside it the tube is gone, and how much of the picture is its (coming in, fading out)
+        struct Box { public Vector3d O, Ex, Ey, Ez, Mid; public Vector3 Size; public float Ramp, Weight, Reach2; }
+        readonly List<Box> boxes = new List<Box>();
+
+        /// <summary>(p218) The windows awake this frame, whose boxes hide a climb's tube (SmokeFlight.Draw, before Prepare).</summary>
+        public void SetBoxes(List<Window> windows)
+        {
+            boxes.Clear();
+            foreach (var w in windows)
+            {
+                if (w.Asleep) continue;
+                Humidity = w.Humidity;
+                float weight = w.Presence * Mathf.Clamp01(w.Light.Fade);
+                if (weight <= 0.01f) continue;
+                Vector3 size = w.Size;
+                Vector3d o = w.WinToWorld(Vector3.zero), ex = w.WinToWorld(Vector3.right) - o, ey = w.WinToWorld(Vector3.up) - o, ez = w.WinToWorld(Vector3.forward) - o;
+                float ramp = Mathf.Max(Tune.ClimbTubeRamp, 0f) * w.Sim.H, half = 0.5f * size.magnitude + ramp;
+                boxes.Add(new Box { O = o, Ex = ex, Ey = ey, Ez = ez, Mid = w.WinToWorld(0.5f * size), Size = size,
+                                    Ramp = ramp, Weight = weight, Reach2 = half * half });
+            }
+        }
+
+        /// <summary>(p218) How much of a climb's tube is drawn at this point of the game's world: none inside a window awake (by its
+        /// weight: coming in, or being retired), all outside every one; with Tune.ClimbTubeRamp over 0, coming in over so many
+        /// of a window's cells outside its faces. Not within them: where two trail windows meet, the point is in both at
+        /// once, and a ramp inside each face would draw the tube over their smoke along every such face.</summary>
+        float Shown(Vector3d p)
+        {
+            float shown = 1f;
+            for (int i = 0; i < boxes.Count; i++)
+            {
+                var b = boxes[i];
+                if ((p - b.Mid).sqrMagnitude > b.Reach2) continue;
+                Vector3d d = p - b.O;
+                float x = (float)Vector3d.Dot(d, b.Ex), y = (float)Vector3d.Dot(d, b.Ey), z = (float)Vector3d.Dot(d, b.Ez);
+                float inside = Mathf.Min(Mathf.Min(Mathf.Min(x, b.Size.x - x), Mathf.Min(y, b.Size.y - y)), Mathf.Min(z, b.Size.z - z));
+                float cover = b.Ramp > 0f ? Smooth01((inside + b.Ramp) / b.Ramp) : inside >= 0f ? 1f : 0f;
+                if (cover <= 0f) continue;
+                shown *= 1f - b.Weight * cover;
+                if (shown <= 0f) return 0f;
+            }
+            return shown;
         }
 
         /// <summary>
@@ -882,7 +1266,7 @@ namespace SmokeLab
                 var ns = tr.Nodes;
                 int drop = 0;
                 // (p153: a leak's mist kept five of its evaporating times, by when it has faded to a 150th)
-                double keep = tr.Evap > 0f ? Math.Min(Tune.TubeLife, 5.0 * tr.Evap) : Tune.TubeLife;
+                double keep = tr.Evap > 0f ? Math.Min(Tune.TubeLife, 5.0 * tr.Evap) : tr.Life > 0f ? tr.Life : Tune.TubeLife;
                 while (drop < ns.Count && now - ns[drop].Born > keep) drop++;
                 if (drop > 0) ns.RemoveRange(0, drop);
                 bool fed = now - tr.FedAt < 0.3;
@@ -921,13 +1305,14 @@ namespace SmokeLab
         static void Thin(Trail tr, double now)
         {
             var ns = tr.Nodes;
+            float K = tr.K >= 0f ? tr.K : Tune.TubeSpread;
             for (int i = 1; i + 2 < ns.Count; i++)
             {
                 Node a = ns[i - 1], b = ns[i], c = ns[i + 1];
                 float age = (float)(now - b.Born);
                 if (age < 1f) break;                        // (the rest are newer still)
                 if (b.Gap || c.Gap) continue;
-                float r = Mathf.Sqrt(b.R0 * b.R0 + 2f * Tune.TubeSpread * age);
+                float r = Mathf.Sqrt(b.R0 * b.R0 + 2f * K * age);
                 Vector3 ac = c.Off - a.Off;
                 float l2 = ac.sqrMagnitude;
                 if (l2 > 36f * r * r) continue;
@@ -1044,6 +1429,7 @@ namespace SmokeLab
         Kernel prep, draw;
         readonly List<Kernel> mine = new List<Kernel>();
         Vector3 sunDir;
+        float shadowSin = 1f;                               // (p239) the sine of the sun's height where the camera is
         int litTurn;                                        // where the light's round of refreshes is
 
         /// <summary>
@@ -1062,6 +1448,7 @@ namespace SmokeLab
             float tanHalf = Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad), aspect = (float)w / h;
             Vector3d sunPos = Planetarium.fetch.Sun.position;
             sunDir = (Vector3)(sunPos - camW).normalized;
+            shadowSin = Vector3.Dot(sunDir, (Vector3)FlightGlobals.getUpAxis(camW));     // (p239: the sun's true height where the camera is)
             float pixel = 2f * tanHalf / h;                 // a pixel's width a metre off, m
             Vector3 wind = Window.Wind;
             float spread = Tune.TubeSpread, life = Tune.TubeLife;
@@ -1074,6 +1461,31 @@ namespace SmokeLab
             int refresh = 64;                               // nodes' light worked out again this frame (besides new ones)
             segs.Clear();
             int maxSegs = Mathf.Clamp(Mathf.RoundToInt(Tune.TubeSegs), 64, 16384);
+            float mergePx = Mathf.Max(Tune.TubeMerge, 0f);                                                  // (p220)
+            // (p218: what the climb's tube was last frame, in the log every three seconds while it is on)
+            if (Tune.ClimbTubes > 0.5f && climbNodes > 0 && now - climbLogged > 3.0)
+            {
+                climbLogged = now;
+                Debug.Log("[SmokeLab] the climb's tube: " + climbNodes + " nodes, " + climbHidden + " hidden in " + boxes.Count + " windows' boxes"
+                          + "; trail windows read " + TakesAsked + " times (" + TakesDone + " answered), " + NodesTaken + " nodes taken"
+                          + " (the window's over the tube's own, under 0.25/0.5/0.8/1.25/2/4/over: " + string.Join("/", Array.ConvertAll(TakeRatio, x => x.ToString())) + ")"
+                          + "; holes in cells up to 8/16/over m: nothing " + string.Join("/", Array.ConvertAll(HoleEmpty, x => x.ToString()))
+                          + ", too little " + string.Join("/", Array.ConvertAll(HoleThin, x => x.ToString()))
+                          + "; the trail's middle off the node " + (NodesTaken > 0 ? (TakenOffSum / NodesTaken).ToString("F2") : "-") + " of the reach, " + TakenOffFar + " over half"
+                          + "; last frame " + tilesFull + " tiles full (" + tileTurned + " segments turned away, the most asked of a tile " + tileAsked + ")"
+                          + ", " + mergedNodes + " of " + mergeNodesIn + " nodes passed over (TubeMerge)"
+                          + (climbProbe.Length > 0 ? "; " + climbProbe : ""));
+            }
+            climbNodes = climbHidden = 0; climbProbe = probeBelow = ""; probeBelowI = -2;
+            mergedNodes = mergeNodesIn = 0;
+            dumping = null;
+            if (Tune.ClimbTubeDump > 0f && Tune.ClimbTubes > 0.5f && (now - dumpedAt >= Tune.ClimbTubeDump || now < dumpedAt))
+            {
+                dumpedAt = now;
+                dumping = new System.Text.StringBuilder();
+                dumping.Append("# at ").Append(now.ToString("F2")).Append(" frame ").Append(Time.frameCount).Append(", ").Append(boxes.Count)
+                       .Append(" boxes; i, m up, m along, s old, gap, shown, r m, extinction m, soot's share, own law's m, taken m (-1 none), taken s ago\n");
+            }
             foreach (var tr in trails)
             {
                 tr.Frame();
@@ -1094,6 +1506,7 @@ namespace SmokeLab
                 }
                 bool fedNow = now - tr.FedAt < 0.3;
                 float mec = tr.Soot ? MecSoot : MecWhite;
+                float spreadT = tr.K >= 0f ? tr.K : spread, lifeT = tr.Life > 0f ? tr.Life : life;      // (p218: a climb's own)
                 // (p152) the ground under it (from the camera), its up, and the sun's height over it (the sine of its elevation)
                 Vector3 gP = Vector3.zero, gU = Vector3.up;
                 float su = 0f;
@@ -1132,6 +1545,7 @@ namespace SmokeLab
                 {
                     var nd = ns[i];
                     nd.Soot = tr.Puff ? tr.PuffShare : tr.Soot ? 1f : 0f;
+                    nd.R0Card = -1f;
                     float age = Mathf.Max((float)(now - nd.Born), 0f);
                     float r, tau0;
                     if (tr.Puff)
@@ -1147,7 +1561,7 @@ namespace SmokeLab
                     }
                     else
                     {
-                        float fade = Mathf.Clamp01((life - age) / (0.25f * life));
+                        float fade = Mathf.Clamp01((lifeT - age) / (0.25f * lifeT));
                         if (tr.Column && nd.Law != null)
                         {
                             // (p151) a still fire's column: its soot risen and spread by its law, carried by the wind; its smoke a
@@ -1179,8 +1593,49 @@ namespace SmokeLab
                         {
                             Vector3 off = nd.Off + wind * age;
                             nd.P = (Vector3)(rel + tr.Ex * off.x + tr.Ey * off.y + tr.Ez * off.z);
-                            r = Mathf.Sqrt(nd.R0 * nd.R0 + 2f * spread * age);
+                            r = Mathf.Sqrt(nd.R0 * nd.R0 + 2f * spreadT * age);
                             tau0 = mec * nd.Lambda / (Sqrt2Pi * r) * fade * fade * (3f - 2f * fade);
+                            if (tr.Climb && nd.Kg.x >= 0f)
+                            {
+                                // (p218) its soot and white smoke a metre and the exhaust's water condensed as its tube's air has it
+                                // now (Condensed, every half second), soot's share of what it takes out of the light; none where a
+                                // window awake holds the trail (Shown); and the card's laid radius one that the trails' spread makes
+                                // as wide as this
+                                Vector3d at = camW + (Vector3d)nd.P;
+                                nd.World = at; nd.WorldFrame = Time.frameCount;
+                                // (p219) one a trail window has been read for: widening from the width it had there, its soot as it
+                                // had it, the rest going over to the tube's own over Tune.ClimbTubeRelax (TakeFrom)
+                                bool taken = nd.TakenExt >= 0f && Tune.ClimbTubeTake > 0.5f;
+                                if (taken) r = Mathf.Sqrt(Mathf.Max(nd.TakenR2 + 2f * spreadT * Mathf.Max(age - nd.TakenAge, 0f), 0.01f));
+                                if (nd.Cond < 0f || now - nd.WetAt > 0.5) { nd.Cond = Condensed(tr.Body, at, nd, r, age); nd.WetAt = now; }
+                                float sootExt = MecSoot * nd.Kg.x, own = MecWhite * nd.Kg.y + WaterMec(nd.Cond, nd.Kg.x) * nd.Cond;
+                                if (taken)
+                                {
+                                    sootExt = nd.TakenSoot * nd.TakenExt;
+                                    float rest = (1f - nd.TakenSoot) * nd.TakenExt - nd.TakenModel;
+                                    own = Mathf.Max(own + rest * Mathf.Exp(-(float)(now - nd.TakenAt) / Mathf.Max(Tune.ClimbTubeRelax, 0.1f)), 0f);
+                                }
+                                float ext = sootExt + own;
+                                nd.Soot = ext > 0f ? sootExt / ext : 0f;
+                                float shownNow = Shown(at);
+                                tau0 = ext / (Sqrt2Pi * r) * fade * fade * (3f - 2f * fade) * shownNow;
+                                if (dumping != null)
+                                    dumping.Append(i).Append(' ').Append(tr.Body.GetAltitude(at).ToString("F0")).Append(' ').Append(nd.Dist.ToString("F0"))
+                                           .Append(' ').Append(age.ToString("F2")).Append(' ').Append(nd.Gap ? 1 : 0).Append(' ').Append(shownNow.ToString("F2"))
+                                           .Append(' ').Append(r.ToString("F1")).Append(' ').Append(ext.ToString("G3")).Append(' ').Append(nd.Soot.ToString("F2"))
+                                           .Append(' ').Append((MecSoot * nd.Kg.x + MecWhite * nd.Kg.y + WaterMec(nd.Cond, nd.Kg.x) * Mathf.Max(nd.Cond, 0f)).ToString("G3"))
+                                           .Append(' ').Append(taken ? nd.TakenExt.ToString("G3") : "-1").Append(' ').Append(taken ? (now - nd.TakenAt).ToString("F1") : "-1").Append('\n');
+                                climbNodes++;
+                                if (shownNow < 0.05f) climbHidden++;
+                                if (climbProbe.Length == 0 && Tune.ClimbTubes > 0.5f && now - climbLogged > 2.9)
+                                {
+                                    // (the node just below where the windows take the trail over, and the one hidden over it)
+                                    if (shownNow >= 0.05f) { probeBelow = Probe(tr.Body, at, nd, r, ext, age, shownNow); probeBelowI = i; }
+                                    else if (probeBelowI == i - 1 && probeBelow.Length > 0)
+                                        climbProbe = "below the windows: " + probeBelow + "; the first hidden: " + Probe(tr.Body, at, nd, r, ext, age, shownNow);
+                                }
+                                nd.R0Card = Mathf.Sqrt(Mathf.Max(r * r - 2f * spread * age, 0.01f));
+                            }
                             if (tr.Evap > 0f)
                             {
                                 if (Tune.LeakSat > 0.5f && tr.SatRho > 0f && tr.FuelPerWhite > 0f)
@@ -1300,7 +1755,13 @@ namespace SmokeLab
                         pairA.Add(top.Cap[1]); pairB.Add(top.Cap[0]);
                         pairA.Add(top.Cap[0]); pairB.Add(top);
                     }
-                for (int i = 1; i < ns.Count; i++) if (!ns[i].Gap) { pairA.Add(ns[i - 1]); pairB.Add(ns[i]); }
+                // (p220, Tune.TubeMerge) far off, or seen end on, a trail's nodes lie a pixel or less apart on the picture and a
+                // tile's list (Tune.TubeMost, nearest first) was used up by the nearer ones: the farther trail went undrawn a tile's
+                // breadth at a time (session 479: the lowest settings' climb from the tripod, up to 95 segments asked of a tile).
+                // Its nodes are passed over while the stretch from the last one kept runs no more than TubeMerge pixels, the trail
+                // taken as straight there and its smoke and light as mixed along it, as they are along any segment.
+                if (mergePx > 0f && ns.Count > 2) MergePairs(ns, mergePx, wm, F, Rt, U, tanHalf, aspect, w, h);
+                else for (int i = 1; i < ns.Count; i++) if (!ns[i].Gap) { pairA.Add(ns[i - 1]); pairB.Add(ns[i]); }
                 for (int k = 0; k < pairA.Count; k++)
                 {
                     Node a = pairA[k], b = pairB[k];
@@ -1326,6 +1787,12 @@ namespace SmokeLab
                     if (!s.Seen && !s.Shadow) continue;
                     segs.Add(s);
                 }
+            }
+            if (dumping != null)
+            {
+                try { File.AppendAllText(Path.Combine(SmokeFlight.Dir, "climbtube_dump.txt"), dumping.ToString()); }
+                catch (Exception e) { Debug.LogError("[SmokeLab] the climb's tube's dump: " + e.Message); Tune.ClimbTubeDump = 0f; }
+                dumping = null;
             }
             litTurn += 64;
             if (segs.Count == 0) return false;
@@ -1369,7 +1836,7 @@ namespace SmokeLab
                 Put(segBuf, o + 24, (a.Up + b.Up).normalized, law != null ? -Mathf.Max(law.K, 1e-3f) : Mathf.Lerp(omega, omegaSoot, a.Soot));
                 // (p143b) the ends' ages and their radii as laid: the lumps' layers and how many pixels across they come out
                 segBuf[o + 28] = Mathf.Max((float)(now - a.Born), 0f); segBuf[o + 29] = Mathf.Max((float)(now - b.Born), 0f);
-                segBuf[o + 30] = a.R0; segBuf[o + 31] = b.R0;
+                segBuf[o + 30] = a.R0Card > 0f ? a.R0Card : a.R0; segBuf[o + 31] = b.R0Card > 0f ? b.R0Card : b.R0;
                 // (p151c) the ways across their axes the lumps are laid round from (trails.comp's trailAt)
                 Put(segBuf, o + 32, a.Xw, 0f); Put(segBuf, o + 36, b.Xw, 0f);
             }
@@ -1384,6 +1851,9 @@ namespace SmokeLab
                 for (int i = 0; i < nt; i++) tileLists[i] = was != null && i < was.Length ? was[i] : new List<int>();
             }
             for (int i = 0; i < nt; i++) tileLists[i].Clear();
+            if (tileAsks == null || tileAsks.Length < nt) tileAsks = new int[nt];
+            System.Array.Clear(tileAsks, 0, nt);
+            tilesFull = tileTurned = tileAsked = 0;
             // (p147c, Tune.TubeCoarse) the coarse tiles, cf fine ones a side, for the segments whose footprint is wider than
             // Tune.TubeCoarseAt pixels: a puff some 300 pixels round is some 90 entries of them, not some 1,100 of the fine ones
             int cf = Mathf.Clamp(Mathf.RoundToInt(Tune.TubeCoarse), 1, 16);
@@ -1419,6 +1889,12 @@ namespace SmokeLab
                         if (ex * ex + ey * ey > reach * reach) continue;
                         var list = lists[ty * nx + tx];
                         if (list.Count < perTile) list.Add(i);
+                        else
+                        {
+                            if (list.Count == perTile && !big && tileAsks[ty * nx + tx] == perTile) tilesFull++;
+                            tileTurned++;
+                        }
+                        if (!big) { int asked = ++tileAsks[ty * nx + tx]; if (asked > tileAsked) tileAsked = asked; }
                     }
             }
             Grow(ref tileBuf, tilesX * tilesY * 4);
@@ -1511,6 +1987,82 @@ namespace SmokeLab
         {
             float hgt = Vector3.Dot(p - gP, gU);
             return hgt > 0f ? p - sunDir * (hgt / su) : p;
+        }
+
+        /// <summary>
+        /// (p220) A trail's segments this frame into pairA and pairB, its nodes passed over while the stretch from the last one kept
+        /// runs no more than px pixels on the picture (the length of its path there, not the distance between its ends). Kept: the
+        /// first and the last of each piece (between gaps), any node within its tube's reach of the camera's plane (and the nodes
+        /// either side of it), and a node where the smoke begins or ends (its tau0 under 0.003 and a neighbour's not, or the other
+        /// way round: segments with both ends so thin are not drawn, so a stretch passed over is all drawn or all not). (p220b) And
+        /// only while the nodes passed over, and the one beyond, are alike (Alike) the stretch's first.
+        /// </summary>
+        void MergePairs(List<Node> ns, float px, float wm, Vector3 F, Vector3 Rt, Vector3 U, float tanHalf, float aspect, int w, int h)
+        {
+            float kx = 0.5f * w / (tanHalf * aspect), ky = 0.5f * h / tanHalf;
+            float alike = Mathf.Max(Tune.TubeMergeAlike, 0f);
+            int a = 0;
+            float run = 0f, xPrev = 0f, yPrev = 0f;
+            bool okPrev = Project(ns[0], wm, F, Rt, U, kx, ky, out xPrev, out yPrev);
+            for (int i = 1; i < ns.Count; i++)
+            {
+                Node nd = ns[i];
+                float x, y;
+                bool ok = Project(nd, wm, F, Rt, U, kx, ky, out x, out y);
+                if (nd.Gap)
+                {
+                    if (i - 1 > a) Joined(ns, a, i - 1);
+                    a = i; run = 0f;
+                }
+                else
+                {
+                    float dx = x - xPrev, dy = y - yPrev;
+                    float step = ok && okPrev ? Mathf.Sqrt(dx * dx + dy * dy) : float.PositiveInfinity;
+                    if (i - 1 > a)
+                    {
+                        bool thin = ns[i - 1].Tau0 < 0.003f;
+                        if (run + step > px || thin != (ns[i - 2].Tau0 < 0.003f) || thin != (nd.Tau0 < 0.003f)
+                            || !Alike(ns[a], ns[i - 1], alike) || !Alike(ns[a], nd, alike))
+                        {
+                            Joined(ns, a, i - 1);
+                            a = i - 1; run = 0f;
+                        }
+                    }
+                    run += step;
+                }
+                xPrev = x; yPrev = y; okPrev = ok;
+            }
+            if (ns.Count - 1 > a) Joined(ns, a, ns.Count - 1);
+        }
+
+        /// <summary>(p220b) Whether two nodes' smoke (tau0), radius and sunlight are within the share k of each other, and their
+        /// soot's shares within k.</summary>
+        static bool Alike(Node p, Node q, float k)
+        {
+            if (Mathf.Abs(p.Tau0 - q.Tau0) > k * Mathf.Max(p.Tau0, q.Tau0)) return false;
+            if (Mathf.Abs(p.R - q.R) > k * Mathf.Max(p.R, q.R)) return false;
+            if (Mathf.Abs(p.Soot - q.Soot) > k) return false;
+            float sp = p.SunE.magnitude, sq = q.SunE.magnitude;
+            return Mathf.Abs(sp - sq) <= k * Mathf.Max(sp, sq);
+        }
+
+        /// <summary>(p220) One segment from node a to node b of a trail, the nodes between passed over.</summary>
+        void Joined(List<Node> ns, int a, int b)
+        {
+            pairA.Add(ns[a]); pairB.Add(ns[b]);
+            mergedNodes += b - a - 1;
+            mergeNodesIn += b - a;
+        }
+
+        /// <summary>(p220) A node's place on the picture (pixels from its middle), if it lies beyond its tube's reach of the camera's
+        /// plane.</summary>
+        static bool Project(Node nd, float wm, Vector3 F, Vector3 Rt, Vector3 U, float kx, float ky, out float x, out float y)
+        {
+            float z = Vector3.Dot(nd.P, F);
+            if (z <= 4f * nd.R * wm + 1f) { x = y = 0f; return false; }
+            x = Vector3.Dot(nd.P, Rt) / z * kx;
+            y = Vector3.Dot(nd.P, U) / z * ky;
+            return true;
         }
 
         /// <summary>The segment's place on the picture (pixels: its ends, and how far its tube can reach either side of the line
@@ -1690,7 +2242,7 @@ namespace SmokeLab
                 .F("uStats", stats ? 1f : 0f)
                 // (p152) the shadows' bins and how much of a host surface's light is not the sun's (Settings.ShadowAmb)
                 .Flat("uShadowTiles", shadowsNow && shadowTileTex != null ? (Texture)shadowTileTex : tileTex).I("uShadowTile", ShadowTile)
-                .F("uShadow", shadowsNow && shadowTileTex != null ? 1f : 0f).F("uShadowAmb", SmokeFlight.S != null ? Mathf.Clamp01(SmokeFlight.S.ShadowAmb) : 0.35f);
+                .F("uShadow", shadowsNow && shadowTileTex != null ? 1f : 0f).F("uShadowAmb", Window.ShadowFloor(SmokeFlight.S != null ? Mathf.Clamp01(SmokeFlight.S.ShadowAmb) : 0.35f, shadowSin));
             // (p143b) the lumps: their map, strengths, tiles, layers, the face (none: a smooth tube, as p143's)
             bool lumpy = Lumpy;
             float tanH = Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad);

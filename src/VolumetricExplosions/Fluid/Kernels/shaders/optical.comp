@@ -9,6 +9,11 @@ uniform ivec3 uM;
 uniform float uRhoAmb, uTAmb;
 uniform sampler3D uA, uB;
 uniform vec4 uMEC;      // mass extinction coefficient m2/g: soot, white, water, dust
+// (p253, Tune.DropSize) the drops' size from the water on each nucleus: x the nuclei a gram of soot gives (0 = every drop
+// taking uMEC.z), y the air's own a kg, z 4 pi (m - 1) / wavelength (anomalous diffraction's phase a metre of radius),
+// w the drops' density, g/m3; uDropMec the drops' Lighting.Mec.z before a window's fade (the least a gram of them takes)
+uniform vec4 uDrop;
+uniform float uDropMec;
 // Of a heavy load of dust it is the fine part that is seen: a grain's share of the light goes with its face, its
 // weight with its bulk, and a gram of millimetre grains hides a two-hundredth of what a gram of fine dust hides.
 // The load counts in full while it is light and for no more than this, g/kg, however heavy (0 = all of it counts).
@@ -78,7 +83,9 @@ uniform float uHfO;                    // a smoke cell's size, m
 // (p173, Tune.SeaParts) A blast at sea's drops, flown as parcels (sprayparts.comp) and laid into the window's air cells
 // (spraysmooth.comp): x the light they stop there, m2. Scattered all but uAbs.z of it, as the air's own water is.
 uniform sampler3D uSprayD;
-uniform vec4 uSprayOpt;                // x 1: there are some, y 1 / an air cell's room, m-3, z the most extinction they add, 1/m
+uniform vec4 uSprayOpt;                // x 1: there are some, y 1 / an air cell's room, m-3, z the most extinction they add, 1/m,
+                                       // w (p225) over 0.5: an explosive's earth (sprayparts.comp), all but w - 1 of its light scattered, and
+                                       // drawn as the air's dust is (its colour: the third channel out); 0: a blast at sea's drops
 layout(rgba16f, binding = 0) uniform writeonly image3D oO;
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
@@ -87,6 +94,18 @@ void main() {
     float rho = uRhoAmb * uTAmb / (uTAmb + A.x);
     if (uDustSeen > 0.0) B.w = uDustSeen * (1.0 - exp(-B.w / uDustSeen));
     vec4 ext = B * rho * uMEC;                       // (g/kg * kg/m3) * m2/g = 1/m
+    if (uDrop.x > 0.0 && B.z > 1e-7) {
+        // (p253) a drop's radius from the water on each nucleus (the soot's particles and the air's own, a kg of air), and
+        // the light a gram of such drops takes: van de Hulst's anomalous diffraction, Q = 2 - 4 sin(p) / p + 4 (1 - cos p)
+        // / p^2 (p^2 / 2 while small), 3 Q / (4 rho r) m2/g; never less than uMEC.z's, drops grown on few nuclei (a cloud's)
+        float n = B.x * uDrop.x + uDrop.y;
+        if (n > 0.0) {
+            float r = pow(0.2387324 * B.z / (uDrop.w * n), 1.0 / 3.0);      // m (3 / (4 pi) = 0.2387324)
+            float p = uDrop.z * r;
+            float Q = p < 0.3 ? 0.5 * p * p : 2.0 - 4.0 * sin(p) / p + 4.0 * (1.0 - cos(p)) / (p * p);
+            ext.z *= max(0.75 * Q / (uDrop.w * r * uDropMec), 1.0);
+        }
+    }
     float st = ext.x + ext.y + ext.z + ext.w;
     float w, lab;
     float own = ownGas(c, A, w, lab), ex = A.x * own;
@@ -99,11 +118,12 @@ void main() {
         ext.x *= mix(1.0, tc > 1e-3 ? (1.0 - exp(-tc)) / tc : 1.0, w);
         st = ext.x + ext.y + ext.z + ext.w;
     }
-    float ab = dot(ext, uAbs);
+    float ab = dot(ext, uAbs), dx = ext.w;
     if (uSprayOpt.x > 0.5) {
         float es = min(max(texture(uSprayD, (vec3(c) + 0.5) / vec3(uM)).x, 0.0) * uSprayOpt.y, uSprayOpt.z);
         st += es;
-        ab += es * uAbs.z;
+        if (uSprayOpt.w > 0.5) { ab += es * (uSprayOpt.w - 1.0); dx += es; }
+        else ab += es * uAbs.z;
     }
     float keep = 1.0;
     if (uHazeCut > 0.0 && st > 0.0) {
@@ -114,5 +134,5 @@ void main() {
         // a solid face, and cutting it left dark bites in a launch cloud's foot)
         keep = max(keep, smoothstep(0.1, 0.4, st * uHfO));
     }
-    imageStore(oO, c, vec4(st, ab, ext.w, ab * ex * 1e-3) * keep);
+    imageStore(oO, c, vec4(st, ab, dx, ab * ex * 1e-3) * keep);
 }

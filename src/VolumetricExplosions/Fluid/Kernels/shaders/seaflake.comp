@@ -1,0 +1,140 @@
+// (p254, 2026-12-19, Tune.SeaFlakes) A blast at sea's flakes (seaflakes.hlsl: their samples, uPic.z a pixel across, over the
+// part uRect of the smoke's picture) laid with the smoke.
+// MODE 0: the host's depth with the flakes in it, at the host depth's own size (uRes), the same numbers as the host's (near,
+// far, reversed or not: uDepthPar): where half or more of the samples over a pixel are a flake's and the flakes there are
+// nearer than the host's surface, their depth (the mean of theirs), so that the march (view.comp) stops at the flakes, as
+// at a surface of the host's: the smoke in front of them over them, none behind.
+// MODE 1: the smoke's picture (its light, and in alpha what it lets through) with the flakes under it, at its own size (uRes):
+// each pixel's samples' light and cover (their mean), the smoke's let through over them. Where half or more are covered the
+// march stopped at them and laid its shadow on the host's surfaces on them (uShadowAmb + (1 - uShadowAmb) e^-tau): their light
+// is taken back out of that by the 1 / shade each flake carries (the flakes are lit in their shadow already); elsewhere the
+// march went on to the host's surface and its shade is the host's.
+// MODE 2: each parcel's light, once a frame for its flakes (seaflakes.hlsl reads it where each parcel's texel is): in oL0 the
+// light scattered over and over a cell from it toward the camera (Lighting.PS: phi / 4 pi, cd/m2; the open sky's and the sea's
+// all round where that lies outside its home window or no solve is given) and its room, m (its share of its cell's water's
+// room: (h^3 m / M)^1/3, the home window's laid drops); in oL1 the true and the delta-scaled optical depth to the sun through
+// the home window from a cell toward the sun from it (from where the way to the sun enters the window, where that lies
+// outside), the true depth half a cell toward the sun (where view.comp reads the scene's shade), and its cell's drops' optical
+// depth a cell (thick to the light or not). (A flake seen is on the face of the water toward the camera: the light it is lit
+// by is that face's, as view.comp lights a dense body's face (its surface layer read out along the face's normal, the sun's
+// depth from beyond the face): in a dense body the scattered light falls to nothing within a cell of its face, and the sun's
+// depth read where the parcel is counts half its own cell's water. Read there, session 590's column came out tan in its
+// shade and dim on its sunlit faces.)
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#if MODE < 2
+uniform sampler2D uFlakeC, uFlakeZ;    // the flakes' samples: their light, cd/m2, and 1 where one is; their depth along the camera's forward, m, and 1 / shade
+uniform vec4 uRect;                    // the part of the smoke's picture they cover: x, y its low corner, z, w its width and height, pixels
+uniform vec4 uPic;                     // x, y the smoke's picture's width and height, pixels, z samples a pixel across
+#endif
+uniform ivec2 uRes;                    // this kernel's picture's size
+#if MODE == 0
+uniform sampler2D uDepth;              // the host's depth buffer
+uniform vec4 uDepthPar;                // y the near plane, z the far plane, m, w 1 = reversed (1 at the near plane)
+layout(r32f, binding = 0) uniform writeonly image2D oM;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, uRes))) return;
+    float d = texelFetch(uDepth, p, 0).r;
+    // the samples over this pixel: k of them across it
+    vec2 k = uPic.xy * uPic.z / vec2(uRes);
+    ivec2 n = clamp(ivec2(floor(k + 0.5)), ivec2(1), ivec2(4));
+    ivec2 o = ivec2(floor(vec2(p) * k)) - ivec2(floor(uRect.xy * uPic.z + 0.5));
+    ivec2 sz = ivec2(floor(uRect.zw * uPic.z + 0.5));
+    float cov = 0.0, ez = 0.0, cnt = 0.0;
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            if (x >= n.x || y >= n.y) continue;
+            ivec2 q = o + ivec2(x, y);
+            cnt += 1.0;
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, sz))) continue;
+            float c = texelFetch(uFlakeC, q, 0).a;
+            if (c > 0.5) { cov += 1.0; ez += texelFetch(uFlakeZ, q, 0).r; }
+        }
+    }
+    float outD = d;
+    if (cov > 0.0 && cov >= 0.5 * cnt) {
+        float fe = max(ez / cov, 1e-3);
+        float nf = uDepthPar.y * uDepthPar.z, span = max(uDepthPar.z - uDepthPar.y, 1e-6);
+        bool rev = uDepthPar.w > 0.5;
+        bool open = rev ? d <= 1e-7 : d >= 0.9999999;
+        float he = open ? 1e30 : (rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span));
+        if (fe < he) outD = rev ? (nf / fe - uDepthPar.y) / span : (uDepthPar.z - nf / fe) / span;
+    }
+    imageStore(oM, p, vec4(outD, 0.0, 0.0, 0.0));
+}
+#elif MODE == 1
+uniform sampler2D uSmoke;              // the smoke's picture: its light, and in alpha what it lets through
+layout(rgba32f, binding = 0) uniform writeonly image2D oOut;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec4 s = texelFetch(uSmoke, px, 0);
+    ivec2 rel = px - ivec2(floor(uRect.xy + 0.5));
+    if (all(greaterThanEqual(rel, ivec2(0))) && all(lessThan(rel, ivec2(floor(uRect.zw + 0.5))))) {
+        int n = clamp(int(floor(uPic.z + 0.5)), 1, 4);
+        ivec2 o = rel * n;
+        vec3 c = vec3(0.0);
+        float cov = 0.0, comp = 0.0;
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 4; x++) {
+                if (x >= n || y >= n) continue;
+                vec4 a = texelFetch(uFlakeC, o + ivec2(x, y), 0);
+                if (a.a > 0.5) { c += a.rgb; cov += 1.0; comp += texelFetch(uFlakeZ, o + ivec2(x, y), 0).g; }
+            }
+        }
+        float nn = float(n * n), f = cov / nn;
+        c /= nn;
+        if (cov > 0.0 && f >= 0.5) c *= comp / cov;
+        s = vec4(s.rgb + s.a * c, s.a * (1.0 - f));
+    }
+    imageStore(oOut, px, s);
+}
+#else
+uniform sampler2D uP, uV;              // the parcels (sprayparts.comp's: where, and their drops' diameter; velocity, and their water)
+uniform sampler3D uLv, uPS, uSD;       // the home window's sun depth, scattered light (log(1 + phi)) and laid drops (x the light they stop, m2, w water, kg)
+uniform vec4 uLightLo;                 // xyz that window's low corner (the parcels' frame, m), w 1: its sun depth is given
+uniform vec4 uLightBox;                // xyz its size, m, w its air cell, m
+uniform vec4 uSunDir;                  // xyz the sun's way (the frame's)
+uniform vec4 uRound;                   // rgb the open sky's and the sea's light all round, cd/m2, w 1: the scattered light's solve is given
+uniform vec4 uCamAt;                   // xyz the camera (the parcels' frame, m)
+layout(rgba32f, binding = 0) uniform writeonly image2D oL0;
+layout(rgba32f, binding = 1) uniform writeonly image2D oL1;
+const float PI = 3.14159265;
+vec2 sunDepthAt(vec3 x) {
+    vec3 lo = uLightLo.xyz, size = max(uLightBox.xyz, vec3(1e-3));
+    vec3 uvw = (x - lo) / size;
+    if (all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0)))) return max(texture(uLv, uvw).rb, vec2(0.0));
+    vec3 sun = uSunDir.xyz;
+    vec3 sd = (step(0.0, sun) * 2.0 - 1.0) * max(abs(sun), vec3(1e-5));
+    vec3 ta = (lo - x) / sd, tb = (lo + size - x) / sd;
+    vec3 t0 = min(ta, tb), t1 = max(ta, tb);
+    float tin = max(max(t0.x, t0.y), max(t0.z, 0.0)), tout = min(min(t1.x, t1.y), t1.z);
+    vec2 r = vec2(0.0);
+    if (tin <= tout) r = max(texture(uLv, clamp((x + tin * sd - lo) / size, vec3(0.0), vec3(1.0))).rb, vec2(0.0));
+    return r;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec4 P = texelFetch(uP, px, 0), V = texelFetch(uV, px, 0);
+    if (!(P.w > 0.0)) { imageStore(oL0, px, vec4(0.0)); imageStore(oL1, px, vec4(0.0)); return; }
+    float H = max(uLightBox.w, 0.05), m = max(V.w, 0.0);
+    vec3 size = max(uLightBox.xyz, vec3(1e-3));
+    vec3 uvw = (P.xyz - uLightLo.xyz) / size;
+    bool inWin = all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0)));
+    vec4 cell = inWin ? texture(uSD, uvw) : vec4(0.0);
+    float room = H * pow(clamp(m / max(cell.w, max(m, 1e-9)), 0.0, 1.0), 1.0 / 3.0);
+    vec3 iso = uRound.rgb;
+    vec4 o1 = vec4(0.0);
+    if (uLightLo.w > 0.5) {
+        vec2 tt = sunDepthAt(P.xyz + H * uSunDir.xyz);
+        o1 = vec4(tt, sunDepthAt(P.xyz + 0.5 * H * uSunDir.xyz).x, inWin ? max(cell.x, 0.0) / (H * H) : 0.0);
+        vec3 tc = uCamAt.xyz - P.xyz;
+        vec3 uvc = (P.xyz + tc / max(length(tc), 1e-3) * H - uLightLo.xyz) / size;
+        if (uRound.w > 0.5 && all(greaterThanEqual(uvc, vec3(0.0))) && all(lessThanEqual(uvc, vec3(1.0))))
+            iso = (exp(max(texture(uPS, uvc).rgb, vec3(0.0))) - 1.0) / (4.0 * PI);
+    }
+    imageStore(oL0, px, vec4(iso, room));
+    imageStore(oL1, px, o1);
+}
+#endif

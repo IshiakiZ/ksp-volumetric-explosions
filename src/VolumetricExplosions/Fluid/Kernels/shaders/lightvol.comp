@@ -8,6 +8,12 @@ uniform float uHf;          // fine cell size, metres
 uniform sampler3D uO;
 uniform float uGeff;        // mean cosine of the phase function
 uniform float uFd;          // forward fraction treated as unscattered (delta-Eddington)
+// (p226b, Tune.EarthDots) An explosive's earth drawn as dots (earthdots.hlsl) is not in the optical volume, yet stops the
+// sun's light as it would there: its clods' faces (uSprayD0.x) and the powder its parcels still carry (uSprayD1.w), m2 an
+// air cell (spraysplat.hlsl). Counted here, its spikes shade their own far sides, the smoke and the ground behind them,
+// and the dots read it (Lighting.Lv).
+uniform sampler3D uSprayD0, uSprayD1;
+uniform vec4 uSprayL;      // x 1: counted, y 1 / an air cell's room, m-3, z the share of the clods' light absorbed, w the powder's
 layout(rgba16f, binding = 0) uniform writeonly image3D oTau;   // r true, g similarity-reduced, b delta-scaled
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
@@ -18,6 +24,10 @@ void main() {
         vec3 q = P + uSunDir * t;
         if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, uBox))) break;
         vec2 o = textureLod(uO, q / uBox, log2(step / uHf) - 0.5).rg;
+        if (uSprayL.x > 0.5) {
+            float ec = max(texture(uSprayD0, q / uBox).x, 0.0) * uSprayL.y, ep = max(texture(uSprayD1, q / uBox).w, 0.0) * uSprayL.y;
+            o += vec2(ec + ep, ec * uSprayL.z + ep * uSprayL.w);
+        }
         float sc = max(o.r - o.g, 0.0);
         tau += o.r * step;
         taup += (o.r - uGeff * sc) * step;

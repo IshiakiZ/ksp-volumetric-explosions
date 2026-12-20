@@ -168,7 +168,7 @@ namespace VolumetricArmory
         }
 
         // (BD Armory's own, everything, before the scene goes: its objects may outlive this one, as pooled things do)
-        void Leaving(GameScenes scene) { ShowAll(); Splashes.PutBack(); Splashes.Forget(); ChaffClouds.Forget(); HitSparks.Forget(); }
+        void Leaving(GameScenes scene) { ShowAll(); Splashes.PutBack(); Splashes.Forget(); ChaffClouds.Forget(); HitSparks.Forget(); Rounds.Forget(); }
 
         void Update()
         {
@@ -181,6 +181,15 @@ namespace VolumetricArmory
             Tests.Pending();
             Tests.Splashing();
 #endif
+        }
+
+        // ((Level 10) BD Armory's hits told, in the physics step they were made, to a mod that holes parts: whether or not their smoke is
+        // this mod's, and whether or not the explosions mod's air is there)
+        void FixedUpdate()
+        {
+            if (!hooked) return;
+            try { Rounds.Watch(); }
+            catch (Exception ex) { Rounds.Failed(ex); }
         }
 
         /// <summary>Ours or BD Armory's own, from the key: and a line on the screen saying which, for setting the two side by side.</summary>

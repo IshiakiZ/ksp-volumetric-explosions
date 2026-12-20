@@ -43,7 +43,11 @@ FLAGS = W.D3DCOMPILE_SKIP_OPTIMIZATION | W.D3DCOMPILE_PREFER_FLOW_CONTROL
 #  optimising only made a large program slower; it also keeps the cone gathers from taking a minute each.)
 
 KERNELS = [(n, d, "sim") for n, d, _ in kgen.SIM_KERNELS] + [(n, d, "light") for n, d, _ in kgen.LIGHT_KERNELS] + [("mipdown.comp", {}, "util")]
-HAND = [("spraysplat", (1.0, 1.0))]               # (p173) written for Direct3D by hand (shaders/<name>.hlsl: vert and frag), and how each blends
+HAND = [("spraysplat", (1.0, 1.0)), ("earthdots", (1.0, 1.0)), ("seafoamsplat", (1.0, 1.0)), ("seafoamdraw", (1.0, 1.0)),
+        ("seaflakes", (1.0, 0.0), {"ztest": 4.0, "zwrite": 1.0})]   # (p173, p226, p235) written for Direct3D by hand (shaders/<name>.hlsl: vert and frag), and how each blends
+# (Tune.BoxTakes, session 384) kernels drawn over a box of cells with box.hlsl's vertex program (Kernels.BoxedKernel in Atlas.cs
+# names the same ones: their names start "across_", "boxcopy_", "restrict2_" and "overlay_")
+BOXED = {"across.comp", "boxcopy.comp", "restrict2.comp", "overlay.comp"}
 
 
 def key_of(name, defs):
@@ -62,6 +66,14 @@ def main(ksp):
     vs_src = "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(float((id << 1) & 2) * 2.0 - 1.0, float(id & 2) * 2.0 - 1.0, 0.0, 1.0); }\n"
     vs, said = compiler(vs_src.encode(), "fullscreen.hlsl", "vert", "vs_4_0")
     assert vs, said
+    # (Tune.BoxTakes, session 384) The hand-overs between windows, and the copy back of what they drew, with box.hlsl's vertex
+    # program: drawn over a box of cells (Kernel.RunBox), two triangles a slice, not the whole volume (Kernels.BoxedKernel
+    # names the same kernels)
+    box_src = open(os.path.join(HERE, "shaders", "box.hlsl"), encoding="utf-8").read()
+    box_vs, said = compiler(box_src.encode(), "box.hlsl", "vert", "vs_4_0")
+    assert box_vs, said
+    box_glob = [(v["name"], v["cols"], v["class"] == 3) for b in W.reflect(box_vs)[0] if b["name"] == "$Globals" for v in b["values"] if v["used"]]
+    assert [g[0] for g in box_glob] == ["uBoxLo", "uBoxN", "uBoxOut"], box_glob
     for n, (name, defs, group) in enumerate(KERNELS):
         key = key_of(name, defs)
         src, info = kgen.generate(name, defs, "hlsl_frag")
@@ -82,20 +94,24 @@ def main(ksp):
         globals_ = [(v["name"], v["cols"], v["class"] == 3) for b in buffers if b["name"] == "$Globals" for v in b["values"] if v["used"]]
         textures = [(b["name"], W.SHAPE[b["shape"]]) for b in bindings if b["kind"] == W.TEXTURE]
         shader_name = "SmokeLab/" + key[3:]
+        boxed = name in BOXED
         make_bundle.SHADERS[key] = {
             "name": shader_name, "path": "assets/smokelab/%s.shader" % key[3:], "id": 7407199000000000001 + n, "program": 2087650001 + n,
-            "code": STUB, "fragment": globals_, "vertex": [], "textures": textures, "given": 0,
+            "code": STUB, "fragment": globals_, "vertex": box_glob if boxed else [], "textures": textures, "given": 0,
             "blend": (1.0, 0.0), "cull": 0.0, "ztest": 8.0, "zwrite": 0.0,
         }
-        programs[key] = {"vs": (vs, "4_0"), "ps": (ps, "4_0")}
+        programs[key] = {"vs": (box_vs if boxed else vs, "4_0"), "ps": (ps, "4_0")}
         which_ones.append(key)
         manifest[shader_name] = dict(kernel=name, defines=defs, group=group, outputs=info["outputs"], inputs3d=info["inputs3d"],
                                      inputs2d=info["inputs2d"], mipped=info["mipped"], flat=info["flat"], params=info.get("params", []),
-                                     floats=[g[0] for g in globals_], textures=[t[0] for t in textures])
+                                     floats=[g[0] for g in (box_glob if boxed else []) + globals_], textures=[t[0] for t in textures], boxed=boxed)
         print("  %-28s pixel program %7d bytes, %2d values, %2d textures  (%.1f s)" % (key[3:], len(d3d11.strip(ps)), len(globals_), len(textures), time.perf_counter() - t0), flush=True)
     # (p173) Passes written for Direct3D by hand, with vertex programs of their own: a blast at sea's drops laid into a window's
     # air cells as points, each put where its cell lies in the atlas (shaders/spraysplat.hlsl), added up where they fall.
-    for j, (name, blend) in enumerate(HAND):
+    # (p254: a third item, the depth test and write: seaflakes.hlsl keeps its flakes' nearest in a z-buffer of its own)
+    for j, hand in enumerate(HAND):
+        name, blend = hand[0], hand[1]
+        zstate = hand[2] if len(hand) > 2 else {}
         key = "sl_" + name
         src = open(os.path.join(HERE, "shaders", name + ".hlsl"), encoding="utf-8").read()
         code = {}
@@ -120,7 +136,7 @@ def main(ksp):
         make_bundle.SHADERS[key] = {
             "name": shader_name, "path": "assets/smokelab/%s.shader" % name, "id": 7407199000000000001 + n, "program": 2087650001 + n,
             "code": STUB, "fragment": glob["ps"], "vertex": glob["vs"], "textures": textures, "given": 0,
-            "blend": blend, "cull": 0.0, "ztest": 8.0, "zwrite": 0.0,
+            "blend": blend, "cull": 0.0, "ztest": zstate.get("ztest", 8.0), "zwrite": zstate.get("zwrite", 0.0),
         }
         programs[key] = {"vs": (code["vs"], "4_0"), "ps": (code["ps"], "4_0")}
         which_ones.append(key)

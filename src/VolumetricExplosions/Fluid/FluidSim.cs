@@ -105,6 +105,8 @@ namespace SmokeLab
         public static bool Mac = true;
         /// <summary>(p157, Tune.SmokeRound) The smoke's half-float stores rounded by chance (round.glsl); the seed differs every step.</summary>
         public static bool RoundSmoke;
+        /// <summary>(p228, Tune.RoundShare) The smoke's stores draw one chance for the whole window, store by store (round.glsl).</summary>
+        public static bool RoundShare;
         public static bool TakeWind = true;                // (Tune.TakeWind) false = TakeFiner takes the smoke alone
         /// <summary>(p157b, Tune.WindRound) The wind's half-float stores rounded by chance, in a window whose wind is in half floats.</summary>
         public static bool RoundWind;
@@ -115,6 +117,10 @@ namespace SmokeLab
         public static bool HoldBack;
         /// <summary>(p159b, Tune.HoldSigned) With HoldBack, the heat and the water vapour taken back too.</summary>
         public static bool HoldSigned;
+        /// <summary>(p205, Tune.HoldSigned 2) The heat and the water vapour taken back toward nothing first: what the hold made
+        /// from the cells over nothing, and past them from those under within their room over the block's least; what it lost
+        /// to those under (react.comp holdTo, holdsum.comp's fifth and sixth volumes). Read from Tune here, while it is a test.</summary>
+        public static bool HoldTo { get { return Tune.HoldSigned > 1.5f; } }
         /// <summary>(p189, Tune.HoldOpen) With HoldBack, each block's sums count its open cells alone: react.comp puts copies
         /// in the solid ones and scales only the open ones (holdsum.comp uHoldOpen).</summary>
         public static bool HoldOpen = true;
@@ -126,7 +132,8 @@ namespace SmokeLab
         /// <summary>(p172h, Tune.MacEdge) The carrying's second stage reads the first stage's answer at its forward point
         /// held inside the last cell centres (advect_scalar.comp uMacEdge).</summary>
         public static bool MacEdge;
-        Atlas holdDA, holdDB, holdPA, holdPB;
+        Atlas holdDA, holdDB, holdPA, holdPB, holdPC, holdPD;
+        Atlas holdMA, holdTA;          // (p223, Tune.HoldCap: holdsum.comp's oHMA, oHTA)
         readonly bool windHalf;
         static int roundSeed;
         public double BNow, BReact, BCarried, BOwed, BBetween, BGiven, BSolid;
@@ -201,6 +208,15 @@ namespace SmokeLab
         /// set each frame they are laid here (Flight clears it first).</summary>
         public Atlas SprayD0, SprayD1;
         public bool SprayOn;
+        /// <summary>(p225, Tune.EarthParts) Those are an explosive's earth: what they shed is the air's dust (react.comp), their light
+        /// the earth's (optical.comp).</summary>
+        public bool SprayEarth;
+        /// <summary>(p225b) Every blast's parcels laid in this window in a round add up: SprayRaw0 and SprayRaw1 hold their
+        /// points as laid (SprayParts.Lay: the first blast laid in a round clears them, the others add to them, each smoothing
+        /// the sum so far into SprayD0 and SprayD1); the round is Flight's (one a frame, and one before each of the window's
+        /// steps); SprayUsers the blasts that have laid here (the last of them to go gives the volumes back).</summary>
+        public Atlas SprayRaw0, SprayRaw1;
+        public int SprayRound, SprayRoundLaid = -1, SprayUsers;
         public Kernels KernelsFrom { get { return kernelsFrom; } }
         public Vector4 SprayCarry;      // (p172g, Tune.SeaCarry) forces.comp uSprayCarry: x how fast the falling spray carries its air down where its load is whole, 1/s (0 = not), y e^-t/tau of its drops' time, z how fast they fall, m/s, w the load that is whole, g/kg (Window.SetSpray)
         public bool PoolLie = true;                        // a pool that supplies by mass lies on each column's own ground (react.comp uPoolLie)
@@ -245,6 +261,102 @@ namespace SmokeLab
             int f = UnityEngine.Time.frameCount;
             if (f != fineFrame) { fineN = 0; fineFrame = f; }
             if (fineN < 2) { fineLo[fineN] = lo; fineHi[fineN] = hi; fineN++; }
+        }
+
+        // (p206, Tune.CopySwell, session 408) The boxes of this window's wind cells that hold a copy of a finer window's air
+        // until its next step (Window.TakeFrom, TakeAcross): its step leaves them as taken and keeps their copied swelling
+        // (react.comp, taken.glsl). Each take of a finer window put that window's unburnt fuel back, and this window's
+        // coarser cells burnt it again every step: 29 times the fire's swelling, in a wind of its own (Tune.CopySwell).
+        readonly Vector3[] takenLo = new Vector3[3], takenHi = new Vector3[3];
+        int takenN;
+        /// <summary>(p206) Held boxes that found no room, all told (the log's).</summary>
+        public static long TakenDropped;
+        /// <summary>(p206) Steps that left a copy of a finer window's air as taken, all told (the log's).</summary>
+        public static long TakenSteps;
+        /// <summary>(p206) A finer window's box in this window's wind cells, its air taken over this window's own and held
+        /// as taken until this window next takes (BeginTaken): one inside a box held already adds nothing, and one holding a
+        /// box held takes its place.</summary>
+        public void NoteTaken(Vector3 lo, Vector3 hi)
+        {
+            const float e = 1e-3f;
+            for (int i = 0; i < takenN; i++)
+                if (lo.x >= takenLo[i].x - e && lo.y >= takenLo[i].y - e && lo.z >= takenLo[i].z - e
+                    && hi.x <= takenHi[i].x + e && hi.y <= takenHi[i].y + e && hi.z <= takenHi[i].z + e) return;
+            int n = 0;
+            for (int i = 0; i < takenN; i++)
+            {
+                bool within = takenLo[i].x >= lo.x - e && takenLo[i].y >= lo.y - e && takenLo[i].z >= lo.z - e
+                              && takenHi[i].x <= hi.x + e && takenHi[i].y <= hi.y + e && takenHi[i].z <= hi.z + e;
+                if (!within) { takenLo[n] = takenLo[i]; takenHi[n] = takenHi[i]; n++; }
+            }
+            takenN = n;
+            if (takenN < takenLo.Length) { takenLo[takenN] = lo; takenHi[takenN] = hi; takenN++; }
+            else TakenDropped++;
+        }
+        /// <summary>(p206) The window takes from the others this frame (Flight, by Tune.TakeOnTurn): the boxes it holds are
+        /// those its takes now note. Until then it holds the last ones in every step: an outer window that steps every
+        /// frame (one with a source in it) takes only on its turn, the copy left in place between.</summary>
+        public void BeginTaken() { takenN = 0; seamN = 0; }
+        // (p222, Tune.SeamHeld) The seams through which this window took a window of another frame's state at its last takes
+        // (Window.TakeBand, TakeAcross with an inset), held as taken in its steps until its next takes as the boxes above are:
+        // seamheld.glsl's uSeamX values, each as across.comp's wind take has them.
+        struct Seam { public Vector3 At, Ax, Ay, Az, InLo, InHi, BandLo, BandHi; public Vector4 N, F; }
+        readonly Seam[] seams = new Seam[3];
+        readonly FluidSim[] seamFrom = new FluidSim[3];
+        int seamN;
+        /// <summary>(p222) Seams that found no room, all told (the log's).</summary>
+        public static long SeamsDropped;
+        /// <summary>(p222) Steps that held a copy taken through a seam, all told (the log's).</summary>
+        public static long SeamSteps;
+        /// <summary>(p222, Tune.SeamHeld) This window takes <paramref name="src"/>'s state through a seam this frame, as
+        /// TakeAcross with these values does (its wind pass): where it does, that window owns the place and this one holds a
+        /// copy, left as taken in its steps until its next takes (seamheld.glsl). One from the same window again takes the
+        /// earlier one's place.</summary>
+        public void NoteSeam(FluidSim src, Vector3 at, Vector3 ax, Vector3 ay, Vector3 az, Vector3 inLo, Vector3 inHi, bool front, Vector3 bandLo, Vector3 bandHi, bool deep)
+        {
+            float rw = H / src.H;
+            var s = new Seam
+            {
+                At = at / src.H, Ax = ax * rw, Ay = ay * rw, Az = az * rw, InLo = inLo, InHi = inHi, BandLo = bandLo, BandHi = bandHi,
+                N = new Vector4(src.Nx, src.Ny, src.Nz, src.Ny - MarginUp * rw),
+                F = new Vector4(front ? 1f : 0f, deep ? 1f : 0f, Ground ? 1f : 0f, src.Ground ? 1f : 0f)
+            };
+            for (int i = 0; i < seamN; i++) if (seamFrom[i] == src) { seams[i] = s; return; }
+            if (seamN < seams.Length) { seams[seamN] = s; seamFrom[seamN] = src; seamN++; }
+            else SeamsDropped++;
+        }
+        static readonly string[][] SeamNames = new string[3][];
+        static string[] SeamNamesOf(int i)
+        {
+            if (SeamNames[i] == null)
+            {
+                string p = "uSeam" + i;
+                SeamNames[i] = new[] { p + "At", p + "Ax", p + "Ay", p + "Az", p + "InLo", p + "InHi", p + "BandLo", p + "BandHi", p + "N", p + "F" };
+            }
+            return SeamNames[i];
+        }
+        static readonly string[] TakenLoName = { "uTaken0Lo", "uTaken1Lo", "uTaken2Lo" }, TakenHiName = { "uTaken0Hi", "uTaken1Hi", "uTaken2Hi" };
+        /// <summary>(p206) The held boxes for taken.glsl, n of them: each the wind cells wholly inside, whose middles lie
+        /// from lo to hi, under the MarginUp cells below the finer window's top in which this window keeps its own wind.</summary>
+        Kernel WithTaken(Kernel k, int n, int sn)
+        {
+            k.I("uTakenN", n);
+            // ((p222) and the seams held, n of them)
+            k.I("uSeamCount", sn);
+            for (int i = 0; i < seams.Length; i++)
+            {
+                var nm = SeamNamesOf(i);
+                var s = i < sn ? seams[i] : default(Seam);
+                k.V(nm[0], s.At).V(nm[1], s.Ax).V(nm[2], s.Ay).V(nm[3], s.Az).V(nm[4], s.InLo).V(nm[5], s.InHi).V(nm[6], s.BandLo).V(nm[7], s.BandHi).V(nm[8], s.N).V(nm[9], s.F);
+            }
+            var half = new Vector3(0.5f, 0.5f, 0.5f);
+            var e = new Vector3(1e-3f, 1e-3f, 1e-3f);
+            for (int i = 0; i < takenLo.Length; i++)
+            {
+                k.V(TakenLoName[i], i < n ? takenLo[i] + half - e : Vector3.zero);
+                k.V(TakenHiName[i], i < n ? takenHi[i] - half - new Vector3(0f, MarginUp, 0f) + e : Vector3.zero);
+            }
+            return k;
         }
         Atlas vortA, vortF;
 
@@ -396,6 +508,12 @@ namespace SmokeLab
         // not, two volumes of the wind's grid that nothing read: 4.2 MB for a window 64 wind cells a side, on every card.
         Atlas velMom, velRho;
         readonly Atlas[] lentFine;                         // a[1], b[1], aHat, bHat, aScratch, bScratch: every window's of this size (Atlas.Borrow)
+        // (p216b, Tune.LendWind) and the wind's: the first stage's carried wind and its mass, the cells' means for the mixing,
+        // the vortices and their force, the eddies' smoothed viscosity. A step writes each before it reads it, and nothing
+        // reads one after the step.
+        readonly bool lendsWind;
+        readonly Atlas[] lentHat, lentRhoHat, lentMeans;
+        Atlas[] lentVort, lentSgsSm;
         Atlas curl;
         readonly Atlas[] dyn = new Atlas[2];               // [now, last step]: density, divergence source, depth to open air, absorption
         readonly List<int[]> ln = new List<int[]>();
@@ -419,8 +537,18 @@ namespace SmokeLab
             var wind = Tune.WindFull > 0.5f ? RenderTextureFormat.ARGBFloat : half;
             windHalf = wind == half;
             var windMassFmt = Tune.WindByMass > 0.5f ? wind : half;
-            vel[0] = new Atlas(nx, ny, nz, wind); vel[1] = new Atlas(nx, ny, nz, wind); velHat = new Atlas(nx, ny, nz, wind);
-            velRhoHat = new Atlas(nx, ny, nz, windMassFmt);           // (the first stage writes it whether or not: p190)
+            vel[0] = new Atlas(nx, ny, nz, wind); vel[1] = new Atlas(nx, ny, nz, wind);
+            lendsWind = Tune.LendWind > 0.5f;
+            if (lendsWind)
+            {
+                lentHat = Atlas.Borrow("wind hat " + (int)wind, 1, nx, ny, nz, wind); velHat = lentHat[0];
+                lentRhoHat = Atlas.Borrow("wind rho hat " + (int)windMassFmt, 1, nx, ny, nz, windMassFmt); velRhoHat = lentRhoHat[0];
+            }
+            else
+            {
+                velHat = new Atlas(nx, ny, nz, wind);
+                velRhoHat = new Atlas(nx, ny, nz, windMassFmt);           // (the first stage writes it whether or not: p190)
+            }
             Func<Atlas> fine = () => new Atlas(Mx, My, Mz, half, FilterMode.Bilinear, 1);
             a[0] = fine(); b[0] = fine();
             // (The other six volumes of the smoke's grid hold nothing between one call and the next, and are every
@@ -435,7 +563,8 @@ namespace SmokeLab
             mean[0] = new Atlas(nx, ny, nz, half, FilterMode.Point); mean[1] = new Atlas(nx, ny, nz, half, FilterMode.Point);
             // (for mix.comp: each wind cell's gas kilogram for kilogram, and what the mixing takes from it and gives it;
             // the last four are read between cells, and are nothing outside the window)
-            meanA = new Atlas(nx, ny, nz, half, FilterMode.Point); meanB = new Atlas(nx, ny, nz, half, FilterMode.Point);
+            if (lendsWind) { lentMeans = Atlas.Borrow("wind means", 2, nx, ny, nz, half, FilterMode.Point); meanA = lentMeans[0]; meanB = lentMeans[1]; }
+            else { meanA = new Atlas(nx, ny, nz, half, FilterMode.Point); meanB = new Atlas(nx, ny, nz, half, FilterMode.Point); }
             lossA = new Atlas(nx, ny, nz, half, FilterMode.Bilinear, 1); lossB = new Atlas(nx, ny, nz, half, FilterMode.Bilinear, 1);
             gainA = new Atlas(nx, ny, nz, half, FilterMode.Bilinear, 1); gainB = new Atlas(nx, ny, nz, half, FilterMode.Bilinear, 1);
             // (one table for every window: it is the same for all of them, and filling it takes the processor half a
@@ -473,6 +602,8 @@ namespace SmokeLab
             overlay1 = Take(k, "overlay_pair0"); overlay2 = Take(k, "overlay_pair1");
             restrict0 = Take(k, "restrict2_kind0"); restrict1 = Take(k, "restrict2_kind1");
             adopt1 = Take(k, "adopt_pair0"); adopt2 = Take(k, "adopt_pair1");
+            across0 = Take(k, "across_kind0"); across1 = Take(k, "across_kind1");
+            if (k.Has("boxcopy_pair0")) { boxcopy0 = Take(k, "boxcopy_pair0"); boxcopy1 = Take(k, "boxcopy_pair1"); }      // (Tune.BoxTakes)
             brandsK = Take(k, "brands");
             vortK0 = Take(k, "vort_mode0"); vortK1 = Take(k, "vort_mode1");
             Params = new Texture2D(16, 32, TextureFormat.RGBAFloat, false, true);     // (32 rows since p166: FanRow is 19)
@@ -518,7 +649,7 @@ namespace SmokeLab
         {
             return k.I3("uN", Nx, Ny, Nz).F("uH", H).F("uDt", dt).F("uRhoAmb", RhoAmb).F("uTAmb", TAmb)
                     .I3("uShift", moving ? shX : 0, moving ? shY : 0, moving ? shZ : 0).I("uGround", Ground ? 1 : 0)
-                    .I("uRoundSeed", roundSeed).F("uRoundOn", RoundSmoke ? 1f : 0f).F("uRoundWindOn", RoundWind && windHalf ? 1f : 0f)
+                    .I("uRoundSeed", roundSeed).F("uRoundOn", RoundSmoke ? 1f : 0f).F("uRoundShare", RoundShare ? 1f : 0f).F("uRoundWindOn", RoundWind && windHalf ? 1f : 0f)
                     .I("uFar", FarOn ? 1 : 0);
         }
 
@@ -964,7 +1095,11 @@ namespace SmokeLab
             Atlas sgsCarry = sgs;
             if (SgsBlur > 0 && SgsGain > 0f)
             {
-                if (sgsSmA == null) { sgsSmA = new Atlas(Nx, Ny, Nz, RenderTextureFormat.RGHalf); sgsSmB = new Atlas(Nx, Ny, Nz, RenderTextureFormat.RGHalf); }
+                if (sgsSmA == null)
+                {
+                    if (lendsWind) { lentSgsSm = Atlas.Borrow("wind sgs smooth", 2, Nx, Ny, Nz, RenderTextureFormat.RGHalf); sgsSmA = lentSgsSm[0]; sgsSmB = lentSgsSm[1]; }
+                    else { sgsSmA = new Atlas(Nx, Ny, Nz, RenderTextureFormat.RGHalf); sgsSmB = new Atlas(Nx, Ny, Nz, RenderTextureFormat.RGHalf); }
+                }
                 for (int i = 0; i < SgsBlur; i++)
                 {
                     Atlas to = i % 2 == 0 ? sgsSmA : sgsSmB;
@@ -975,7 +1110,7 @@ namespace SmokeLab
             if (Cons)
             {
                 consK.Tex("uA", a[0]).Tex("uB", b[0]).Tex("uS", s).I3("uM", Mx, My, Mz).F("uTAmb", TAmb).I("uR", R).F("uDtPrev", dtPrev)
-                     .I("uRoundSeed", roundSeed).F("uRoundOn", RoundSmoke ? 1f : 0f).F("uMadeRoom", MadeRoom ? 1f : 0f)
+                     .I("uRoundSeed", roundSeed).F("uRoundOn", RoundSmoke ? 1f : 0f).F("uRoundShare", RoundShare ? 1f : 0f).F("uMadeRoom", MadeRoom ? 1f : 0f)
                      .Run(aScratch, bScratch);
                 fromA = aScratch; fromB = bScratch;
                 if (Part != null) Part("smoke per volume", bScratch.Tex);
@@ -1013,6 +1148,14 @@ namespace SmokeLab
             }
             if (Part != null) Part("lumps carried", tc0[0].Tex);
             a[0].SwapWith(a[1]); b[0].SwapWith(b[1]); Swap(vel);
+            // ((p206, Tune.CopySwell) what this window holds as a finer window's copy, left as taken, in every step until
+            // its next takes (BeginTaken): not once the window moves, the boxes lying where it was. Out of the hold's block
+            // sums and react's take-back alike.)
+            if (shX != 0 || shY != 0 || shZ != 0) { takenN = 0; seamN = 0; }
+            int heldN = Tune.CopySwell > 0.5f ? takenN : 0;
+            if (heldN > 0) TakenSteps++;
+            int seamsHeld = Tune.SeamHeld > 0.5f ? seamN : 0;
+            if (seamsHeld > 0) SeamSteps++;
             if (hold)
             {
                 // (what the hold changed is now in a[1], b[1]; added up block by block, with what the blocks hold, for react.comp)
@@ -1021,10 +1164,15 @@ namespace SmokeLab
                 {
                     holdDA = new Atlas(hx, hy, hz, RenderTextureFormat.ARGBFloat, FilterMode.Point); holdDB = new Atlas(hx, hy, hz, RenderTextureFormat.ARGBFloat, FilterMode.Point);
                     holdPA = new Atlas(hx, hy, hz, RenderTextureFormat.ARGBFloat, FilterMode.Point); holdPB = new Atlas(hx, hy, hz, RenderTextureFormat.ARGBFloat, FilterMode.Point);
+                    holdPC = new Atlas(hx, hy, hz, RenderTextureFormat.ARGBFloat, FilterMode.Point);      // (p205)
+                    holdPD = new Atlas(hx, hy, hz, RenderTextureFormat.ARGBFloat, FilterMode.Point);
+                    holdMA = new Atlas(hx, hy, hz, RenderTextureFormat.ARGBFloat, FilterMode.Point);      // (p223)
+                    holdTA = new Atlas(hx, hy, hz, RenderTextureFormat.ARGBFloat, FilterMode.Point);
                 }
-                holdsumK.Tex("uDA", a[1]).Tex("uDB", b[1]).Tex("uA", a[0]).Tex("uB", b[0]).I3("uM", Mx, My, Mz).I3("uHN", hx, hy, hz).F("uTAmb", TAmb)
+                WithTaken(holdsumK, heldN, seamsHeld).I3("uN", Nx, Ny, Nz).Tex("uDA", a[1]).Tex("uDB", b[1]).Tex("uA", a[0]).Tex("uB", b[0]).I3("uM", Mx, My, Mz).I3("uHN", hx, hy, hz).F("uTAmb", TAmb)
                         .Tex("uSolid", solid).F("uHoldOpen", HoldOpen ? 1f : 0f)
-                        .Run(holdDA, holdDB, holdPA, holdPB);
+                        .F("uHoldCap", Tune.HoldCap).F("uHoldTo", HoldSigned && HoldTo ? 1f : 0f)      // (p223)
+                        .Run(holdDA, holdDB, holdPA, holdPB, holdPC, holdPD, holdMA, holdTA);
                 if (Budget)
                 {
                     // (the books: the white smoke's channel, y, of each block's sums, per volume as Weigh's)
@@ -1055,8 +1203,10 @@ namespace SmokeLab
                 shX = shY = shZ = 0;
             }
 
-            Emit(Common(react, dt), count).Tex("ioA", a[0]).Tex("ioB", b[0]).Tex("uSolid", solid).I3("uM", Mx, My, Mz)
-                .F("uIgnT", IgnT).F("uBurnRate", MixTime > 0f ? Mathf.Min(BurnRate, 1f / (MixTime * Mathf.Sqrt(2f * (H / R) / 9.81f))) : BurnRate).F("uStoich", Stoich).F("uHeat", Heat).F("uSootYield", SootYield)
+            WithTaken(Emit(Common(react, dt), count), heldN, seamsHeld).Tex("uVelStart", vel[1])
+                .Tex("ioA", a[0]).Tex("ioB", b[0]).Tex("uSolid", solid).I3("uM", Mx, My, Mz)
+                .F("uIgnT", IgnT).F("uBurnRate", MixTime > 0f ? Mathf.Min(BurnRate, 1f / (MixTime * Mathf.Sqrt(2f * (H / R) / 9.81f))) : BurnRate).F("uStoich", Stoich).F("uHeat", Heat).F("uSootYield", SootYield).F("uFlameCap", Tune.FlameCap)      // (p224)
+                .F("uHeatNoiseCap", Tune.HeatNoiseCap)                                 // (p227)
                 .F("uCool", Cool).F("uCoolMin", CoolMin).F("uCoolNet", CoolNet).F("uEvap", Evap).F("uDustFall", DustFall).F("uDustHang", DustHang).F("uDropFall", DropFall).F("uDropHang", DropHang).V("uSprayAt", SprayAt).V("uSprayUp", SprayUp).V("uSprayAxis", SprayAxis).V("uSprayLobe", SprayLobe).V("uSprayLoad", SprayLoad).V("uSprayFloor", SprayFloor).F("uSpraySeed", SpraySeed).V("uSprayJet", SprayJet).V("uSpall", Spall).V("uSprayGrey", SprayGrey).V("uSprayBillow", SprayBillow).V("uSpraySpread", SpraySpread).F("uOxy", Oxy).F("uSootOx", SootOx).F("uQvAmb", QvAmb).F("uPres", Pres)
                 .F("uWaterYield", WaterYield).F("uMoist", Moist).F("uSeg", Seg).F("uSegMax", SegMax).F("uSegFuel", SegFuel).F("uSegAir", SegAir).F("uOwnNear", OwnNear).F("uOwnTrue", OwnTrue)
                 .F("uOwnBurnt", OwnBurnt).F("uBallR", BallR)
@@ -1065,8 +1215,10 @@ namespace SmokeLab
                 .Tex("uDyn", dyn[0]).I3("uPrevShift", movedX, movedY, movedZ)
                 .F("uMixOn", mixed ? 1f : 0f).Tex("uLossA", lossA).Tex("uLossB", lossB).Tex("uGainA", gainA).Tex("uGainB", gainB)
                 .F("uHoldOn", hold ? 1f : 0f).Tex("uHDA", hold ? holdDA : a[0]).Tex("uHDB", hold ? holdDB : a[0]).Tex("uHPA", hold ? holdPA : a[0]).Tex("uHPB", hold ? holdPB : a[0])
+                .Tex("uHPC", hold ? holdPC : a[0]).Tex("uHPD", hold ? holdPD : a[0]).F("uHoldTo", hold && HoldSigned && HoldTo ? 1f : 0f)      // (p205)
+                .Tex("uHMA", hold ? holdMA : a[0]).Tex("uHTA", hold ? holdTA : a[0]).F("uHoldCap", hold ? Tune.HoldCap : 0f)      // (p223: 1 to 3)
                 // (p173, Tune.SeaParts: the mist a blast at sea's flying drops shed, SprayParts.cs)
-                .Tex("uSprayD", sprayOn ? SprayD0 : vel[0]).V("uSprayMist", new Vector4(sprayOn ? 1f : 0f, 1000f / (RhoAmb * H * H * H), 0f, 0f))
+                .Tex("uSprayD", sprayOn ? SprayD0 : vel[0]).V("uSprayMist", new Vector4(sprayOn ? 1f : 0f, 1000f / (RhoAmb * H * H * H), sprayOn && SprayEarth ? 1f : 0f, 0f))
                 .Run(aScratch, bScratch, s);
             a[0].SwapWith(aScratch); b[0].SwapWith(bScratch);
             if (Budget)
@@ -1094,7 +1246,11 @@ namespace SmokeLab
             bool conf = Confine > 0f;
             if (conf)
             {
-                if (vortA == null) { vortA = new Atlas(Nx, Ny, Nz, RenderTextureFormat.ARGBHalf, FilterMode.Point); vortF = new Atlas(Nx, Ny, Nz, RenderTextureFormat.ARGBHalf, FilterMode.Point); }
+                if (vortA == null)
+                {
+                    if (lendsWind) { lentVort = Atlas.Borrow("wind vort", 2, Nx, Ny, Nz, RenderTextureFormat.ARGBHalf, FilterMode.Point); vortA = lentVort[0]; vortF = lentVort[1]; }
+                    else { vortA = new Atlas(Nx, Ny, Nz, RenderTextureFormat.ARGBHalf, FilterMode.Point); vortF = new Atlas(Nx, Ny, Nz, RenderTextureFormat.ARGBHalf, FilterMode.Point); }
+                }
                 WithOuter(Common(vortK0, dt), false).Tex("uVel", vel[0]).Run(vortA);
                 Common(vortK1, dt).Tex("uVel", vel[0]).Tex("uVort", vortA).Tex("uBeta", beta[0]).F("uConfine", Confine).F("uConfCap", ConfCap).Run(vortF);
             }
@@ -1129,12 +1285,107 @@ namespace SmokeLab
         /// </summary>
         public void Overlay(FluidSim src, Vector3Int off)
         {
+            // (Tune.BoxTakes: over the other's box alone, here from -off to its size less off, in either grid's cells)
+            Vector3Int bs, ns, bw, nw;
+            Vector3 o = off, far = new Vector3(src.Nx, src.Ny, src.Nz) - o;
+            if (!BoxOf(-o * R, far * R, Mx, My, Mz, out bs, out ns)) return;
+            BoxOf(-o, far, Nx, Ny, Nz, out bw, out nw);
             overlay2.Tex("uDst0", a[0]).Tex("uSrc0", src.a[0]).Tex("uDst1", b[0]).Tex("uSrc1", src.b[0]).I3("uDN", Mx, My, Mz)
-                    .I3("uSrcN", src.Mx, src.My, src.Mz).I3("uOff", off.x * R, off.y * R, off.z * R).Run(a[1], b[1]);
-            a[0].SwapWith(a[1]); b[0].SwapWith(b[1]);
+                    .I3("uSrcN", src.Mx, src.My, src.Mz).I3("uOff", off.x * R, off.y * R, off.z * R);
+            TakeSmoke(overlay2, bs, ns);
             overlay1.Tex("uDst0", vel[0]).Tex("uSrc0", src.vel[0]).I3("uDN", Nx, Ny, Nz).I3("uSrcN", src.Nx, src.Ny, src.Nz)
-                    .I3("uOff", off.x, off.y, off.z).I("uSrcFar", src.FarOn ? 1 : 0).I("uDstFar", FarOn ? 1 : 0).Run(vel[1]);
-            Swap(vel);
+                    .I3("uOff", off.x, off.y, off.z).I("uSrcFar", src.FarOn ? 1 : 0).I("uDstFar", FarOn ? 1 : 0);
+            TakeWindIn(overlay1, bw, nw);
+        }
+
+        // ---- (Tune.BoxTakes, session 384) A hand-over drawn over the box where the two windows meet alone. Every take was
+        // drawn over the whole window, though a finer window covers an eighth of its outer one and two nests meet in a few
+        // tenths of either or less: each a pass over 128^3 smoke cells at the high level. Now its kernel is drawn over the
+        // box into the spare volumes (packed with box.hlsl's vertex program: Kernel.RunBox), and the box put back into the
+        // window's own volumes (boxcopy.comp); off, over the whole window, the spares then the window's own (as before).
+        // The kernels keep each cell outside the other window as it was, so the two ways come out alike.
+        readonly Kernel boxcopy0, boxcopy1;                 // (null with a bundle packed before them: every take whole)
+        /// <summary>(Tune.BoxTakes, for the log) The smoke's takes drawn over a box, the cells drawn and the cells of their windows.</summary>
+        public static long BoxTakesMade, BoxCells, BoxWhole;
+        /// <summary>(session 388, for the log) Hand-over passes drawn, all told: the smoke's and the wind's (each a take of one
+        /// window into another, TakeFiner, Overlay or TakeAcross, over its box or its whole window).</summary>
+        public static long SmokeTakes, WindTakes;
+        /// <summary>(Tune.ProfileTakes, a profiled frame's) Called after each pass of a hand-over with what it was: Flight waits for
+        /// the graphics card there and logs the time since the last (Flight.Mark).</summary>
+        public static Action<string> PassDone;
+        string TakeName(Kernel k, Vector3Int n, int nx, int ny, int nz)
+        {
+            return k.Name + " into " + H.ToString("0.##") + " m, " + (100.0 * n.x * n.y * n.z / ((double)nx * ny * nz)).ToString("0") + "%";
+        }
+        static readonly float Huge = 1e30f;
+
+        /// <summary>(Tune.BoxTakes) The box of a volume's cells (its size nx, ny, nz) that holds the box from lo to hi (the
+        /// volume's cells; hi past the last), two cells wider each way and cut to the volume. False if none is left: the
+        /// windows do not meet.</summary>
+        static bool BoxOf(Vector3 lo, Vector3 hi, int nx, int ny, int nz, out Vector3Int at, out Vector3Int n)
+        {
+            at = new Vector3Int(Mathf.Clamp(Mathf.FloorToInt(Mathf.Max(lo.x, -1e6f)) - 2, 0, nx), Mathf.Clamp(Mathf.FloorToInt(Mathf.Max(lo.y, -1e6f)) - 2, 0, ny),
+                                Mathf.Clamp(Mathf.FloorToInt(Mathf.Max(lo.z, -1e6f)) - 2, 0, nz));
+            var end = new Vector3Int(Mathf.Clamp(Mathf.CeilToInt(Mathf.Min(hi.x, 1e6f)) + 2, 0, nx), Mathf.Clamp(Mathf.CeilToInt(Mathf.Min(hi.y, 1e6f)) + 2, 0, ny),
+                                     Mathf.Clamp(Mathf.CeilToInt(Mathf.Min(hi.z, 1e6f)) + 2, 0, nz));
+            n = end - at;
+            return n.x > 0 && n.y > 0 && n.z > 0;
+        }
+
+        /// <summary>(Tune.BoxTakes) The smoke's take, its kernel's values set: drawn over the box and put back, or (off) over the
+        /// whole window and the spares made the window's own.</summary>
+        void TakeSmoke(Kernel k, Vector3Int at, Vector3Int n)
+        {
+            SmokeTakes++;
+            if (Tune.BoxTakes > 0.5f && k.Boxed && boxcopy1 != null)
+            {
+                BoxTakesMade++; BoxCells += (long)n.x * n.y * n.z; BoxWhole += (long)Mx * My * Mz;
+                k.RunBox(at, n, a[1], b[1]);
+                if (PassDone != null) PassDone(TakeName(k, n, Mx, My, Mz));
+                boxcopy1.Tex("uSrc0", a[1]).Tex("uSrc1", b[1]).I3("uDN", Mx, My, Mz).RunBox(at, n, a[0], b[0]);
+                if (PassDone != null) PassDone("its copy back");
+            }
+            else
+            {
+                k.Run(a[1], b[1]); a[0].SwapWith(a[1]); b[0].SwapWith(b[1]);
+                if (PassDone != null) PassDone(TakeName(k, new Vector3Int(Mx, My, Mz), Mx, My, Mz));
+            }
+        }
+
+        /// <summary>(Tune.BoxTakes) The wind's take, as TakeSmoke. Nothing where the box is empty.</summary>
+        void TakeWindIn(Kernel k, Vector3Int at, Vector3Int n)
+        {
+            if (n.x <= 0 || n.y <= 0 || n.z <= 0) return;
+            WindTakes++;
+            if (Tune.BoxTakes > 0.5f && k.Boxed && boxcopy0 != null)
+            {
+                k.RunBox(at, n, vel[1]);
+                if (PassDone != null) PassDone(TakeName(k, n, Nx, Ny, Nz));
+                boxcopy0.Tex("uSrc0", vel[1]).I3("uDN", Nx, Ny, Nz).RunBox(at, n, vel[0]);
+                if (PassDone != null) PassDone("its copy back");
+            }
+            else
+            {
+                k.Run(vel[1]); Swap(vel);
+                if (PassDone != null) PassDone(TakeName(k, new Vector3Int(Nx, Ny, Nz), Nx, Ny, Nz));
+            }
+        }
+
+        /// <summary>(Tune.BoxTakes) Where another window's box lies in this one, of any frame: m = at + ux q.x + uy q.y + uz q.z is
+        /// the other volume's cell coordinate of this volume's q (across.comp's uAt, uAx, uAy, uAz: this window's axes in the
+        /// other's frame times its cell over the other's, at right angles, so q.x = ux . (m - at) / ux . ux); the other's box is
+        /// 0 to srcN. Its eight corners' places here bound it.</summary>
+        static bool AcrossBox(Vector3 at, Vector3 ux, Vector3 uy, Vector3 uz, Vector3 srcN, int nx, int ny, int nz, out Vector3Int lo, out Vector3Int n)
+        {
+            Vector3 mn = new Vector3(Huge, Huge, Huge), mx = -mn;
+            float sx = 1f / Mathf.Max(ux.sqrMagnitude, 1e-12f), sy = 1f / Mathf.Max(uy.sqrMagnitude, 1e-12f), sz = 1f / Mathf.Max(uz.sqrMagnitude, 1e-12f);
+            for (int i = 0; i < 8; i++)
+            {
+                var m = new Vector3((i & 1) != 0 ? srcN.x : 0f, (i & 2) != 0 ? srcN.y : 0f, (i & 4) != 0 ? srcN.z : 0f) - at;
+                var q = new Vector3(Vector3.Dot(ux, m) * sx, Vector3.Dot(uy, m) * sy, Vector3.Dot(uz, m) * sz);
+                mn = Vector3.Min(mn, q); mx = Vector3.Max(mx, q);
+            }
+            return BoxOf(mn, mx, nx, ny, nz, out lo, out n);
         }
 
         /// <summary>
@@ -1143,16 +1394,77 @@ namespace SmokeLab
         /// </summary>
         public void TakeFiner(FluidSim src, Vector3Int off, bool rim = false)
         {
+            // (Tune.BoxTakes: over the finer window's box alone: this window's cell c is its cells 2c + off, in either grid)
+            Vector3Int bs, ns, bw, nw;
+            Vector3 offS = (Vector3)off * src.R, offW = off;
+            if (!BoxOf(-0.5f * offS, 0.5f * (new Vector3(src.Mx, src.My, src.Mz) - offS), Mx, My, Mz, out bs, out ns)) return;
+            BoxOf(-0.5f * offW, 0.5f * (new Vector3(src.Nx, src.Ny, src.Nz) - offW), Nx, Ny, Nz, out bw, out nw);
             restrict1.Tex("uDst0", a[0]).Tex("uSrc0", src.a[0]).Tex("uDst1", b[0]).Tex("uSrc1", src.b[0]).I3("uDN", Mx, My, Mz).F("uTAmb", TAmb)
                      .F("uRim", rim ? 1f : 0f).Tex("uSrcVel", src.vel[0]).I3("uSrcVN", src.Nx, src.Ny, src.Nz).I("uSrcR", src.R).V("uDrift", src.Drift)
                      .I3("uSrcN", src.Mx, src.My, src.Mz).I3("uOff", off.x * src.R, off.y * src.R, off.z * src.R)
-                     .I("uRoundSeed", roundSeed = (roundSeed + 1) & 0xFFFFF).F("uRoundOn", RoundSmoke ? 1f : 0f).Run(a[1], b[1]);
-            a[0].SwapWith(a[1]); b[0].SwapWith(b[1]);
+                     .I("uRoundSeed", roundSeed = (roundSeed + 1) & 0xFFFFF).F("uRoundOn", RoundSmoke ? 1f : 0f).F("uRoundShare", RoundShare ? 1f : 0f);
+            TakeSmoke(restrict1, bs, ns);
             if (!TakeWind) return;
             restrict0.Tex("uDst0", vel[0]).Tex("uSrc0", src.vel[0]).I3("uDN", Nx, Ny, Nz).I3("uSrcN", src.Nx, src.Ny, src.Nz)
                      .I3("uOff", off.x, off.y, off.z).I("uMarginUp", MarginUp).F("uMarginOut", MarginOut).I("uSrcFar", src.FarOn ? 1 : 0).I("uDstFar", FarOn ? 1 : 0)
-                     .I("uRoundSeed", roundSeed = (roundSeed + 1) & 0xFFFFF).F("uRoundWindOn", RoundWind && windHalf ? 1f : 0f).Run(vel[1]);
-            Swap(vel);
+                     .I("uRoundSeed", roundSeed = (roundSeed + 1) & 0xFFFFF).F("uRoundWindOn", RoundWind && windHalf ? 1f : 0f);
+            TakeWindIn(restrict0, bw, nw);
+        }
+
+        /// <summary>The move still to be applied (the next step's advection does it), metres: the fields are where the window
+        /// was before it, at Origin less this.</summary>
+        public Vector3 Pending { get { return new Vector3(shX, shY, shZ) * H; } }
+
+        readonly Kernel across0, across1;
+        /// <summary>
+        /// (Tune.NestShare, session 384) Take another window's smoke and wind where it lies over this one, whatever its frame
+        /// and its cell size (across.comp): each cell the mean of so many points in it, the other's where a point lies in its
+        /// box and this window's own where not; the smoke by mass. <paramref name="at"/>: this window's fields' low corner in
+        /// the other window's fields' metres; <paramref name="ax"/>, <paramref name="ay"/>, <paramref name="az"/>: this
+        /// window's axes in the other's frame.
+        /// </summary>
+        public void TakeAcross(FluidSim src, Vector3 at, Vector3 ax, Vector3 ay, Vector3 az)
+        {
+            TakeAcross(src, at, ax, ay, az, Vector3.zero, Vector3.zero, false, Vector3.zero, Vector3.zero);
+        }
+
+        /// <summary>
+        /// (p202, Tune.SeamBand) As TakeAcross, a point taken only <paramref name="inLo"/> and <paramref name="inHi"/> inside the
+        /// other window's low and high faces (its velocity cells); and with <paramref name="band"/> only this window's cells
+        /// within <paramref name="bandLo"/> of its low faces or <paramref name="bandHi"/> of its high faces (its velocity cells)
+        /// take anything (across.comp's uInLo, uInHi, uBandOn, uBandLo, uBandHi).
+        /// </summary>
+        public void TakeAcross(FluidSim src, Vector3 at, Vector3 ax, Vector3 ay, Vector3 az, Vector3 inLo, Vector3 inHi, bool band, Vector3 bandLo, Vector3 bandHi, bool deep = false)
+        {
+            // ((p202b, Tune.SeamDeep) deep: past the band, the deeper of the two windows decides, across.comp's uSeamDeep)
+            int inOn = inHi.x > 0f || inHi.y > 0f || inHi.z > 0f ? 1 : 0, seamDeep = deep ? 1 : 0;
+            float hf = H / R, sf = src.H / src.R, rs = hf / sf, rw = H / src.H;
+            // (Tune.BoxTakes: over the box that holds the other window's, in this one's cells: across.comp keeps every cell none
+            // of whose points lie in the other's box)
+            Vector3Int bs, ns, bw, nw;
+            if (!AcrossBox(at / sf, ax * rs, ay * rs, az * rs, new Vector3(src.Mx, src.My, src.Mz), Mx, My, Mz, out bs, out ns)) return;
+            AcrossBox(at / src.H, ax * rw, ay * rw, az * rw, new Vector3(src.Nx, src.Ny, src.Nz), Nx, Ny, Nz, out bw, out nw);
+            // ((p207, Tune.AcrossAir) with Tune.OneAir every window keeps each cell's heat over the air at that cell's own
+            // height, so the other window's heat is this one's as it stands; what each window calls its own air is the air at
+            // its middle, and the two differ by the air's cooling between their middles)
+            float srcT = Tune.AcrossAir > 0.5f && Tune.OneAir > 0.5f ? TAmb : src.TAmb;
+            across1.Tex("uDst0", a[0]).Tex("uSrc0", src.a[0]).Tex("uDst1", b[0]).Tex("uSrc1", src.b[0]).I3("uDN", Mx, My, Mz).I3("uSrcN", src.Mx, src.My, src.Mz)
+                   .V("uAt", at / sf).V("uAx", ax * rs).V("uAy", ay * rs).V("uAz", az * rs).I("uK", Mathf.Clamp(Mathf.CeilToInt(rs - 0.01f), 1, 3))
+                   .F("uTAmb", TAmb).F("uSrcTAmb", srcT)
+                   .V("uInLo", inLo * src.R).V("uInHi", inHi * src.R).I("uBandOn", band ? 1 : 0).V("uBandLo", bandLo * R).V("uBandHi", bandHi * R)
+                   .I("uInOn", inOn).I("uSeamDeep", seamDeep).F("uDstV", 1f / R).F("uSrcV", 1f / src.R).I("uDstGround", Ground ? 1 : 0).I("uSrcGround", src.Ground ? 1 : 0)
+                   .I("uRoundSeed", roundSeed = (roundSeed + 1) & 0xFFFFF).F("uRoundOn", RoundSmoke ? 1f : 0f).F("uRoundShare", RoundShare ? 1f : 0f);
+            TakeSmoke(across1, bs, ns);
+            if (!TakeWind) return;
+            // (under the other window's top, as TakeFiner: MarginUp of this window's cells, in the other's)
+            across0.Tex("uDst0", vel[0]).Tex("uSrc0", src.vel[0]).I3("uDN", Nx, Ny, Nz).I3("uSrcN", src.Nx, src.Ny, src.Nz)
+                   .V("uAt", at / src.H).V("uAx", ax * rw).V("uAy", ay * rw).V("uAz", az * rw).I("uK", Mathf.Clamp(Mathf.CeilToInt(rw - 0.01f), 1, 3))
+                   .V("uRx", ax).V("uRy", ay).V("uRz", az).F("uTopLim", src.Ny - MarginUp * rw).F("uMarginOut", MarginOut)
+                   .I("uDstFar", FarOn ? 1 : 0).I("uSrcFar", src.FarOn ? 1 : 0)
+                   .V("uInLo", inLo).V("uInHi", inHi).I("uBandOn", band ? 1 : 0).V("uBandLo", bandLo).V("uBandHi", bandHi)
+                   .I("uInOn", inOn).I("uSeamDeep", seamDeep).F("uDstV", 1f).F("uSrcV", 1f).I("uDstGround", Ground ? 1 : 0).I("uSrcGround", src.Ground ? 1 : 0)
+                   .I("uRoundSeed", roundSeed = (roundSeed + 1) & 0xFFFFF).F("uRoundWindOn", RoundWind && windHalf ? 1f : 0f);
+            TakeWindIn(across0, bw, nw);
         }
 
         /// <summary>
@@ -1195,6 +1507,8 @@ namespace SmokeLab
             a[0].SwapWith(a[1]); b[0].SwapWith(b[1]);
         }
 
+        /// <summary>(p238) The solid cells (velocity cells, point-filtered): the light's setup (difsetup.comp) reads them.</summary>
+        public Atlas SolidVol => solid;
         Texture2D solidTex;
         byte[] solidRaw;
         /// <summary>Which velocity cells are solid (terrain, a launch pad): mask[x + Nx * (y + Ny * z)] != 0. Null clears it.</summary>
@@ -1273,15 +1587,21 @@ namespace SmokeLab
 
         public void Release()
         {
-            foreach (var t in new[] { tc0[0], tc0[1], tc1[0], tc1[1], vel[0], vel[1], velHat, velRhoHat, a[0], b[0], s, dyn[0], dyn[1], solid, sgs, mean[0], mean[1], meanA, meanB, lossA, lossB, gainA, gainB }) t.Release();
+            foreach (var t in new[] { tc0[0], tc0[1], tc1[0], tc1[1], vel[0], vel[1], a[0], b[0], s, dyn[0], dyn[1], solid, sgs, mean[0], mean[1], lossA, lossB, gainA, gainB }) t.Release();
+            if (lendsWind) { Atlas.GiveBack(lentHat); Atlas.GiveBack(lentRhoHat); Atlas.GiveBack(lentMeans); }
+            else foreach (var t in new[] { velHat, velRhoHat, meanA, meanB }) t.Release();
             if (velMom != null) { velMom.Release(); velRho.Release(); }
             if (bud != null) bud.Release();
-            if (sgsSmA != null) { sgsSmA.Release(); sgsSmB.Release(); }
-            if (vortA != null) { vortA.Release(); vortF.Release(); }
-            if (holdDA != null) { holdDA.Release(); holdDB.Release(); holdPA.Release(); holdPB.Release(); }
+            if (lentSgsSm != null) { Atlas.GiveBack(lentSgsSm); lentSgsSm = null; sgsSmA = sgsSmB = null; }
+            else if (sgsSmA != null) { sgsSmA.Release(); sgsSmB.Release(); }
+            if (lentVort != null) { Atlas.GiveBack(lentVort); lentVort = null; vortA = vortF = null; }
+            else if (vortA != null) { vortA.Release(); vortF.Release(); }
+            if (holdDA != null) { holdDA.Release(); holdDB.Release(); holdPA.Release(); holdPB.Release(); holdPC.Release(); holdPD.Release(); holdMA.Release(); holdTA.Release(); }
             if (SprayD0 != null) { SprayD0.Release(); SprayD0 = null; }               // (p173)
             if (SprayD1 != null) { SprayD1.Release(); SprayD1 = null; }
-            SprayOn = false;
+            if (SprayRaw0 != null) { SprayRaw0.Release(); SprayRaw0 = null; }         // (p225b)
+            if (SprayRaw1 != null) { SprayRaw1.Release(); SprayRaw1 = null; }
+            SprayOn = false; SprayEarth = false;
             foreach (var pair in p) { pair[0].Release(); pair[1].Release(); }
             foreach (var t in rhs) t.Release();
             foreach (var t in beta) t.Release();

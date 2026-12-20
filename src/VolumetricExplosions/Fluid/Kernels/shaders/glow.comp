@@ -37,6 +37,10 @@ uniform sampler3D uK, uQe;
 layout(rgba32f, binding = 0) uniform writeonly image3D oG;
 layout(rgba32f, binding = 1) uniform writeonly image3D oP;
 vec3 dims(vec4 k) { return min(sqrt(3.0 * max(k.rgb, vec3(0.0)) * max(k.a, 0.0)), vec3(max(k.a, 0.0))); }
+// (p238, Tune.LightSolid) uQe.a: the share of a cell that is ground (difsetup.comp). Its smoke is the copy a cell of ground
+// keeps of the open cell over it (react.comp): the fire's light that comes to the ground has come to it, and goes on as
+// light that left the fire that way. Without it, the light going down was put out by the copies under the fire.
+float open(ivec3 q) { return 1.0 - clamp(texelFetch(uQe, q, 0).a, 0.0, 1.0); }
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     int a = c.z;
@@ -69,14 +73,14 @@ void main() {
         vec3 total = vec3(0.0);
         for (int i = 0; i < 512; i++) {
             if (i >= na) break;
-            total += dims(texelFetch(uK, base + ea * i, 0)) * run;
+            total += dims(texelFetch(uK, base + ea * i, 0)) * run * open(base + ea * i);
         }
         vec3 before = vec3(0.0);
         float share = uDH * uDH * uDH / 12.5663706;          // a cell's volume, over the 4 pi in uQe
         for (int i = 0; i < 512; i++) {
             if (i >= na) break;
             ivec3 q = base + ea * i;
-            vec3 own = dims(texelFetch(uK, q, 0)) * run;
+            vec3 own = dims(texelFetch(uK, q, 0)) * run * open(q);
             vec3 e = max(texelFetch(uQe, q, 0).rgb, vec3(0.0));
             if (e.r + e.g + e.b > 0.0) {
                 // through the cell's own depth (the mean over it), then through what lies between it and each end

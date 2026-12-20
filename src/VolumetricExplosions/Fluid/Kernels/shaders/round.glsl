@@ -20,16 +20,28 @@ uniform float uRoundOn;     // 1 = on: the smoke's volumes, and the lumps' carri
 // project.comp and a coarser window's take of a finer one's wind, four or five stores a step. Leaning towards nothing,
 // they slowed every motion by a seventh of a per cent a step, as a drag no air has.
 uniform float uRoundWindOn;
+// (p228, 2026-12-18, Tune.RoundShare) 1 = the smoke's stores draw one chance for the whole window, store by store and
+// step by step, where each cell drew its own. Drawn cell by cell, a store lifts some cells of a block and not others,
+// and every bound that takes the most of several cells takes the lifted ones: the carrying's hold (the most of the eight
+// cells it reads between), the take-back's (its block's most, p223). By a fireball's rim, where the burnt gas lies at the
+// flame's heat and MacCormack's answer is held at that most in cell after cell, the take-back filled the block up to its
+// luckiest cell, a grain of the heat per volume a step (10 to 16 K there: 1 - Ta/T near 0.9 has 2^-11 to a grain): the
+// rim of session 518's air blast at +2,900 K where its flame gives +2,200, 400 to 600 cells over +2,300, with this
+// rounding, MacCormack and the take-back each needed (one off, none over). One chance for every cell keeps their order:
+// a cell under another stays under it, the most of the rounded cells is the rounded most, and nothing is lifted by
+// luck; each cell is still rounded up as often as it is near the half float over it, so every sum is kept as before.
+uniform float uRoundShare;
 float toHalf1(float v, uint r) {
     if (!(abs(v) >= 6.104e-5) || abs(v) > 65504.0) return v;
     return uintBitsToFloat((floatBitsToUint(v) + (r & 8191u)) & 4294959104u);
 }
 // k: which store of the step this is (each kernel its own), so that two stores of one cell do not round alike
-vec4 toHalfAny(vec4 v, ivec3 c, int k) {
-    uint h = uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u ^ uint(16 * uRoundSeed + k) * 2654435761u;
+vec4 toHalfAny(vec4 v, ivec3 c, int k, bool share) {
+    uint h = uint(16 * uRoundSeed + k) * 2654435761u;
+    if (!share) h ^= uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u;
     h ^= h >> 16; h *= 2146121005u; h ^= h >> 15; h *= 2221713035u; h ^= h >> 16;
     return vec4(toHalf1(v.x, h), toHalf1(v.y, h >> 6), toHalf1(v.z, h >> 12), toHalf1(v.w, h >> 19));
 }
 // (as statements, not ?: : Direct3D works out both sides of that)
-vec4 toHalf(vec4 v, ivec3 c, int k) { if (uRoundOn < 0.5) return v; return toHalfAny(v, c, k); }
-vec4 toHalfWind(vec4 v, ivec3 c, int k) { if (uRoundWindOn < 0.5) return v; return toHalfAny(v, c, k); }
+vec4 toHalf(vec4 v, ivec3 c, int k) { if (uRoundOn < 0.5) return v; return toHalfAny(v, c, k, uRoundShare > 0.5); }
+vec4 toHalfWind(vec4 v, ivec3 c, int k) { if (uRoundWindOn < 0.5) return v; return toHalfAny(v, c, k, false); }

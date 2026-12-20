@@ -238,6 +238,10 @@ namespace SmokeLab
             if (CardMs <= 0f || CardLastMs < CardMs) CardMs = CardLastMs;
             Debug.Log("[SmokeLab] this graphics card (" + SystemInfo.graphicsDeviceName + ") took " + CardLastMs.ToString("F1") + " ms over the test step " + when
                       + " (the best so far " + CardMs.ToString("F1") + "; measured in " + took + "; its steps went " + MeasureNote + ")");
+            // (2026-12-18: and what of its memory is this game's, CardMemory)
+            if (CardMemory.Read())
+                Debug.Log("[SmokeLab] the graphics card's memory: " + SystemInfo.graphicsMemorySize + " MB, the system's budget for this game "
+                          + CardMemory.BudgetMB + " MB, the game holds " + CardMemory.UsedMB + " MB");
         }
 
         /// <summary>
@@ -341,6 +345,7 @@ namespace SmokeLab
         public readonly List<Blast> Blasts = new List<Blast>();
         public readonly List<Thump> Thumps = new List<Thump>();
         public readonly List<Spout> Spouts = new List<Spout>();          // (p169e) blasts in the sea or at its surface whose water is this engine's
+        public readonly List<SeaFoam> Foams = new List<SeaFoam>();       // (p235) the white water they left on the sea, kept after their parcels
         public readonly List<NukeBurst> Nukes = new List<NukeBurst>();        // (p154) nuclear explosions whose clouds are this engine's
         /// <summary>(p143) BD Armory's missiles' and rockets' trails out of the windows: chains of tubes, laid and drawn here (Tubes.cs).</summary>
         public readonly Tubes Tubes = new Tubes();
@@ -423,13 +428,16 @@ namespace SmokeLab
             catch (Exception e) { broken = true; Debug.LogError("[SmokeLab] cannot start: " + e); }
             // (p143: the missile trails' light table, 22 MB on the card, read as the flight loads where BD Armory is here: not at
             // the first missile, where its tenth of a second would be a hitch)
-            try { if (!broken && Tune.ArmoryTubes > 0.5f && S != null && S.OnePass && VolumetricArmory.Bda.Look()) Tubes.Load(); }
+            // (p218: or where the flown craft's trail is laid as a tube, Tune.ClimbTubes)
+            try { if (!broken && S != null && S.OnePass && (Tune.ClimbTubes > 0.5f || Tune.ArmoryTubes > 0.5f && VolumetricArmory.Bda.Look())) Tubes.Load(); }
             catch (Exception e) { Debug.LogError("[SmokeLab] the missile trails' light table: " + e); }
         }
 
         void OnDestroy()
         {
             for (int i = Spouts.Count - 1; i >= 0; i--) DropSpout(i);          // (p173: their parcels of drops)
+            foreach (var f in Foams) f.Release();                                 // (p235: and their foam)
+            Foams.Clear();
             foreach (var w in Windows) w.Release();
             foreach (var b in Blasts) DropShards(b);
             Windows.Clear(); keepers.Clear(); Site = Chase = null;
@@ -437,6 +445,7 @@ namespace SmokeLab
             if (viewPass != null) viewPass.Release();
             if (lastSmoke != null) { lastSmoke.Release(); Destroy(lastSmoke); lastSmoke = null; }
             if (lastCost != null) { lastCost.Release(); Destroy(lastCost); lastCost = null; }
+            if (underlay != null && Kernels != null) { Kernels.Give(new List<Kernel> { underlay }); underlay = null; }
             FreeProbes();
             Atlas.FreeSpare();
             if (lights != null) lights.Release();
@@ -453,7 +462,7 @@ namespace SmokeLab
         /// what the parts that died in it looked like (the host's, as it likes), of which its burning fragments are pieces.
         /// </summary>
         public bool Burst(CelestialBody body, Vector3d w, float kg, bool solid, Vector3d drift, bool onlyWithRoom, float sooty = 1f, float bang = 0f, float dirt = 0f,
-                          List<object> shells = null)
+                          List<object> shells = null, float pale = 0f)
         {
             try
             {
@@ -464,6 +473,7 @@ namespace SmokeLab
                     {
                         b.Sooty = (b.Sooty * b.Mass + sooty * kg) / (b.Mass + kg);
                         b.Bang = (b.Bang * b.Mass + bang * kg) / (b.Mass + kg);
+                        b.Pale = (b.Pale * b.Mass + pale * kg) / (b.Mass + kg);         // (p201b: a battery's white haze, by its share)
                         b.Mass += kg; b.Solid = b.Solid && solid; b.Dirt += dirt;
                         b.AddShells(shells);
                         return true;
@@ -486,7 +496,7 @@ namespace SmokeLab
                     if (!room) return false;
                 }
                 Blasts.Add(new Blast { Body = body, Lat = body.GetLatitude(w, false), Lon = body.GetLongitude(w, false), Alt = body.GetAltitude(w), Mass = kg, Solid = solid, Drift = drift, Sooty = sooty,
-                                       Bang = bang, Dirt = dirt });
+                                       Bang = bang, Dirt = dirt, Pale = Mathf.Clamp01(pale) });
                 Blasts[Blasts.Count - 1].AddShells(shells);
                 return true;
             }
@@ -529,6 +539,15 @@ namespace SmokeLab
                 Window at = null;
                 foreach (var x in Windows)
                     if (x.Feeds && x.Body == body && x.Sim.Ground && Stands(x, w) && (at == null || x.Sim.H < at.Sim.H)) at = x;
+                // ((p212b, Tune.ThumpNear) one whose cloud reaches into such a window, its middle outside it by less than its
+                // reach, is that window's, its middle moved in by as much: session 433's thump, 2 m outside the standing 2 m
+                // window, got a small nest whose coarsest window, faces of still air, ran through the blast beside it)
+                if (at == null && Tune.ThumpNear > 0.5f)
+                {
+                    foreach (var x in Windows)
+                        if (x.Feeds && x.Body == body && x.Sim.Ground && StandsNear(x, w, reach) && (at == null || x.Sim.H < at.Sim.H)) at = x;
+                    if (at != null) w = MovedInto(at, w);
+                }
                 if (at == null && ownWindow) at = reach <= 12f ? SmallAt(body, w) : BigAt(body, w, reach);
                 if (at == null) return false;
                 Thumps.Add(new Thump { Body = body, Lat = body.GetLatitude(w, false), Lon = body.GetLongitude(w, false), Alt = body.GetAltitude(w), Reach = reach, Dust = kg, Speed = speed, Lasts = Mathf.Clamp(lasts, Thump.Time, 20f), Air = air, Foot = foot, Tall = tall, Owner = at });
@@ -579,6 +598,49 @@ namespace SmokeLab
             catch (Exception e) { Debug.LogError("[SmokeLab] " + e); return false; }
         }
 
+        /// <summary>
+        /// (p225, Tune.EarthParts) An explosive that goes off on the ground, as its window is found: its crater's earth thrown as
+        /// parcels of clods that fly (SprayParts in its earth's way), in its window's frame, from the ground under it, from its
+        /// first frame on; p136's jets of earth then not laid for it (Window.SetSources), the parcels carrying their share of its
+        /// dust (Window.JetShare: Flight.DustRings lays the rest). None but an explosive (Bang over a half) that says it digs
+        /// (Dirt), inside a window that stands on the ground, no higher over it than 1.2 times the cube root of its kilograms of
+        /// TNT (within a cell of it taken as on it); none on an airless body (no window).
+        /// </summary>
+        void ThrowEarth(Blast b)
+        {
+            if (b == null || b.Earthed) return;
+            b.Earthed = true;
+            try
+            {
+                if (Tune.EarthParts < 0.5f || b.Bang <= 0.5f || b.Dirt <= 0f || b.Body == null) return;
+                var w = b.Owner;
+                if (w == null || w.Sim == null || !w.Sim.Ground) return;
+                Vector3 c = w.ToWin(b.World), size = w.Size;
+                if (c.x < 0f || c.z < 0f || c.x > size.x || c.z > size.z) return;
+                float W = Mathf.Max(b.Mass * b.Bang, 0.001f), W3 = Mathf.Pow(W, 1f / 3f);
+                float floor = w.GroundAt(c.x, c.z), over = Mathf.Max(c.y - floor - w.Sim.H, 0f);
+                if (over >= 1.2f * W3) return;
+                Vector3d g = w.WinToWorld(new Vector3(c.x, floor, c.z));
+                var s = new Spout
+                {
+                    Body = b.Body, Lat = b.Body.GetLatitude(g), Lon = b.Body.GetLongitude(g), Alt = b.Body.GetAltitude(g),
+                    Land = true, Tnt = W, Over = over, Reach = Mathf.Max(Tune.EarthPartsCrater, 0.01f) * W3,
+                    // (the powder: EarthPartsPowder of the host's dust that p136's jets carried, Window.JetShare's share, which
+                    // the rings leave to them; worked out here: JetShare keeps the first it gives, and this blast's comes after)
+                    Dust = Mathf.Clamp01(Tune.EarthPartsPowder) * Mathf.Clamp01(Tune.EarthJetShare) * Mathf.Clamp01(1f - over / (1.2f * W3)) * b.Dirt,
+                    Ways = new Vector3[0], Long = new float[] { 0f }, High = new float[] { 0f }, Grey = new float[] { 0f }, Speed = new float[] { 0f },
+                    Age = 0f, Owner = w
+                };
+                s.Parts = SprayParts.Make(s, w);
+                if (s.Parts == null) return;
+                b.EarthThrown = true;
+                if (Spouts.Count >= 8) DropSpout(0);
+                Spouts.Add(s);
+                Debug.Log("[SmokeLab] an explosive's earth, in the " + w.Sim.H.ToString("0.#") + " m window #" + w.Serial + ": " + s.Parts.Said);
+            }
+            catch (Exception e) { Debug.LogError("[SmokeLab] " + e); }
+        }
+
         /// <summary>(p173) A blast at sea let go: its parcels of drops too (SprayParts.cs), with the windows' drops they laid.</summary>
         void DropSpout(int i)
         {
@@ -598,8 +660,9 @@ namespace SmokeLab
         {
             v.FoamOn = false;
             if (Tune.SeaFoamLit < 0.5f || Tune.SeaAir < 0.5f) return;
+            if (Tune.SeaFoamField > 0.5f && FoamField() != null) return;      // (p235: its field drawn instead, DrawEarthDots)
             Spout s = null;
-            foreach (var x in Spouts) if (x.Age >= 0f && x.Body == FlightGlobals.currentMainBody && x.Rains) s = x;
+            foreach (var x in Spouts) if (!x.Land && x.Age >= 0f && x.Body == FlightGlobals.currentMainBody && x.Rains) s = x;
             if (s == null) return;
             float t = s.Age, end = s.Lasts + 60f, aged = Mathf.Exp(-t / Mathf.Max(Tune.SeaFoamAging, 0.1f));
             Vector3d e, up, n;
@@ -624,9 +687,25 @@ namespace SmokeLab
         /// </summary>
         void SeaFoamGround()
         {
+            // (p235, Tune.SeaFoamField) the field's: the sea it whitens as read back of it, as a disc of the old edge that covers as
+            // much, round the middle of its cover, as white as its foam on the mean
+            var fld = Tune.SeaFoamField > 0.5f ? FoamField() : null;
+            if (fld != null)
+            {
+                Vector3d fm = fld.MiddleWorld();
+                float r = fld.Radius;
+                foreach (var w in Windows)
+                {
+                    w.FoamShare = 0f;
+                    if (!w.AtSea || !(Tune.SeaFoamGround > 0f) || !(r > 0f)) continue;
+                    w.FoamWhite = fld.White;
+                    w.FoamShare = Mathf.Clamp01(Tune.SeaFoamGround) * w.FloorUnder(fm, r);
+                }
+                return;
+            }
             Spout s = null;
             if (Tune.SeaFoamGround > 0f && Tune.SeaFoamLit > 0.5f && Tune.SeaAir > 0.5f)
-                foreach (var x in Spouts) if (x.Age >= 0f && x.Body == FlightGlobals.currentMainBody && x.Rains) s = x;
+                foreach (var x in Spouts) if (!x.Land && x.Age >= 0f && x.Body == FlightGlobals.currentMainBody && x.Rains) s = x;
             foreach (var w in Windows)
             {
                 w.FoamShare = 0f;
@@ -638,6 +717,34 @@ namespace SmokeLab
                 w.FoamWhite = Mathf.Lerp(Tune.SeaFoamAged, Tune.SeaFoamWhite, aged);
                 w.FoamShare = Mathf.Clamp01(Tune.SeaFoamGround) * cover * Mathf.Lerp(gaps, 1f, 0.5f) * w.FloorUnder(s.World, wide);
             }
+        }
+
+        /// <summary>(p235) The newest foam field on this world that has been stepped, or null.</summary>
+        SeaFoam FoamField()
+        {
+            for (int i = Foams.Count - 1; i >= 0; i--)
+                if (Foams[i] != null && !Foams[i].Done && Foams[i].T > 0f && Foams[i].Body == FlightGlobals.currentMainBody) return Foams[i];
+            return null;
+        }
+
+        /// <summary>(p235) The window a foam field is lit as: the finest standing over it, else any of its world's that is lit.</summary>
+        Window FoamLight(SeaFoam f)
+        {
+            var w = Home(f.Body, f.World);
+            if (w != null && w.Light != null) return w;
+            foreach (var x in Windows) if (x != null && x.Body == f.Body && x.Light != null && x.Retire < 0f) return x;
+            return null;
+        }
+
+        /// <summary>(p235) The wind over a foam field, m/s east and north: its light window's air outside the windows' smoke.</summary>
+        Vector2 FoamWind(SeaFoam f)
+        {
+            var w = FoamLight(f);
+            if (w == null || w.Sim == null) return Vector2.zero;
+            Vector3d e, up, n;
+            f.Axes(out e, out up, out n);
+            Vector3 a = w.Sim.WindAmb, eF = w.DirToWin((Vector3)e).normalized, nF = w.DirToWin((Vector3)n).normalized;
+            return new Vector2(Vector3.Dot(a, eF), Vector3.Dot(a, nF));
         }
 
         /// <summary>
@@ -658,6 +765,22 @@ namespace SmokeLab
         {
             Vector3 p = x.ToWin(w), s = x.Size;
             return p.x >= 0f && p.z >= 0f && p.x <= s.x && p.z <= s.z && p.y >= -2f * x.Sim.H && p.y <= s.y;
+        }
+
+        /// <summary>(p212b) Whether a place lies within so far of a window's sides, as Stands has it otherwise.</summary>
+        static bool StandsNear(Window x, Vector3d w, float far)
+        {
+            Vector3 p = x.ToWin(w), s = x.Size;
+            return p.x >= -far && p.z >= -far && p.x <= s.x + far && p.z <= s.z + far && p.y >= -2f * x.Sim.H && p.y <= s.y;
+        }
+
+        /// <summary>(p212b) A place moved inside a window's sides, a cell in, at its own height.</summary>
+        static Vector3d MovedInto(Window x, Vector3d w)
+        {
+            Vector3 p = x.ToWin(w), s = x.Size;
+            float h = x.Sim.H;
+            p.x = Mathf.Clamp(p.x, h, s.x - h); p.z = Mathf.Clamp(p.z, h, s.z - h);
+            return x.WinToWorld(p);
         }
 
         /// <summary>A small window on the ground under a place, for something small there (see AssignWindows); null where there may be none.
@@ -729,14 +852,14 @@ namespace SmokeLab
             // window over the place alone, and only as far as that one reached.)
             if (Tune.NestInherit > 0.5f)
             {
-                foreach (var w in mine) if (TakeOthers(w, mine) > 0) w.FadeIn = 2.5f;
+                foreach (var w in mine) if (TakeOthers(w, mine) > 0) w.FadeIn = Tune.FadeInTime;
                 return;
             }
             Window under = null;
             foreach (var x in Windows)
                 if (!mine.Contains(x) && x.Body == own.Body && x.Distance(p) <= 0f && (under == null || x.Sim.H < under.Sim.H)) under = x;
             if (under == null) return;
-            foreach (var w in mine) { w.Adopt(under); w.FadeIn = 2.5f; }
+            foreach (var w in mine) { w.Adopt(under); w.FadeIn = Tune.FadeInTime; }
         }
 
         /// <summary>
@@ -1564,7 +1687,10 @@ namespace SmokeLab
             var w = new Window(Kernels, inner, o, 2, nx, ny, nz);
             w.Feeds = false;
             w.Level = inner.Level + 1; w.Phase = Windows.Count;
-            if (w.Sim.Ground && S.Terrain && w.Sim.H <= 8f) w.ScanGround(false);
+            // (p232, Tune.GroundCoarse: every outer window on the ground looks for its ground, whatever its cells, and lowers
+            // its floor to the lowest of it, as the window it is round did; 0: cells up to 8 m only, and no lowering)
+            if (w.Sim.Ground && S.Terrain && Tune.GroundCoarse > 0.5f) { w.ScanGround(true); w.UpdateFrame(); }
+            else if (w.Sim.Ground && S.Terrain && w.Sim.H <= 8f) w.ScanGround(false);
             Setup(w);
             outer[inner] = w;
             return w;
@@ -1704,6 +1830,7 @@ namespace SmokeLab
             var clock = System.Diagnostics.Stopwatch.StartNew();
             AssignWindows(b);
             Throw(b);
+            ThrowEarth(b);                                                         // (p225)
             if (clock.Elapsed.TotalMilliseconds > 5.0) Debug.Log("[SmokeLab] a blast's windows took " + clock.Elapsed.TotalMilliseconds.ToString("F0") + " ms to make");
         }
 
@@ -1783,7 +1910,7 @@ namespace SmokeLab
             // place where they met (ksp/build/run_s51, mpad2: thirteen windows).
             // (Tune.BlastSink, off for now: on a floor of solid cells the ground fire burns far cooler, the solver's own fault,
             // see Tune. Without it a place up to two cells under the floor is still this window's: Stands.)
-            if (Tune.BlastSink > 0.5f && own.Sim.Ground && S.Terrain && own.Sim.H <= 8f) { own.ScanGround(true); own.UpdateFrame(); }
+            if (Tune.BlastSink > 0.5f && own.Sim.Ground && S.Terrain && (Tune.GroundCoarse > 0.5f || own.Sim.H <= 8f)) { own.ScanGround(true); own.UpdateFrame(); }
             // A blast this size takes over the scene around it: finer windows inside its window would otherwise be drawn in
             // place of the fireball where they are (each point is drawn from the finest window that holds it).
             // It takes their smoke with it (coarsest first, so the finest has the last word), then they go.
@@ -1840,7 +1967,7 @@ namespace SmokeLab
                 var nestIn = new List<Window> { own };
                 Window nq;
                 for (int i = 0; i < 4 && outer.TryGetValue(nestIn[nestIn.Count - 1], out nq); i++) nestIn.Add(nq);
-                for (int i = 1; i < nestIn.Count; i++) if (TakeOthers(nestIn[i], nestIn) > 0) nestIn[i].FadeIn = 2.5f;
+                for (int i = 1; i < nestIn.Count; i++) if (TakeOthers(nestIn[i], nestIn) > 0) nestIn[i].FadeIn = Tune.FadeInTime;
             }
             else if (small) Inherit(own, p);
             // A rocket's outer window on the ground left by the windows this blast took: where one of this blast's own
@@ -1992,7 +2119,7 @@ namespace SmokeLab
             }
             MarkBlast(own);
             if (Tune.NestInherit > 0.5f)
-                for (int i = 1; i < n.Chain.Count; i++) if (TakeOthers(n.Chain[i], n.Chain) > 0) n.Chain[i].FadeIn = 2.5f;
+                for (int i = 1; i < n.Chain.Count; i++) if (TakeOthers(n.Chain[i], n.Chain) > 0) n.Chain[i].FadeIn = Tune.FadeInTime;
             foreach (var w in gone) if (Windows.Contains(w)) Drop(w);
             n.Owner = own;
             n.Cloud = own.ToFrame(p) + new Vector3(0f, n.Rs, 0f); n.Half = n.Rs;
@@ -2424,7 +2551,8 @@ namespace SmokeLab
                 b.DustDone = new float[Rings];
                 float jets = w.JetShare(b);
                 Debug.Log("[SmokeLab] the burst shakes " + ((shaken + 1000f * b.Dirt * (1f - jets)) / 1000f).ToString("F1") + " kg of dust loose from the ground, laid as its wave goes out (p106)"
-                          + (jets > 0f ? "; " + (b.Dirt * jets).ToString("F1") + " kg more goes up in jets of earth (p136)" : ""));
+                          + (jets > 0f ? "; " + (b.Dirt * jets).ToString("F1") + (b.EarthThrown ? " kg more goes up with its earth, which flies (p225)"
+                                                                                       : " kg more goes up in jets of earth (p136)") : ""));
             }
             var body = w.Body;
             float c = body != null && body.atmosphere && body.atmosphereMolarMass > 0.0
@@ -2786,7 +2914,7 @@ namespace SmokeLab
             if (S.Quality == "low") levels = Mathf.Min(levels, 1);
             int have = made != null ? made.Count : 0;
             Window parent = have > 0 ? made[have - 1] : top;
-            bool more = have < levels && 0.5f * parent.Sim.H >= 0.75f * S.Cell - 1e-3f && top.Sim.Ground && !b.Solid && b.Sooty >= 0.3f && b.Bang <= 0.5f && Tune.PoolFire > 0f && top.Sim.Oxy > 0.5f
+            bool more = have < levels && 0.5f * parent.Sim.H >= 0.75f * S.Cell - 1e-3f && top.Sim.Ground && !b.Solid && b.Sooty >= 0.15f && b.Bang <= 0.5f && Tune.PoolFire > 0f && top.Sim.Oxy > 0.5f
                         && !(made == null && IsFire(top));
             if (!more) { foreach (var x in Blasts) if (x.Owner == at) x.Fine = true; return; }
             if (have > 0 && parent.Age < 0.4f) return;
@@ -2800,7 +2928,7 @@ namespace SmokeLab
             var f = new Window(Kernels, parent, o, 0.5f);
             f.Sim.Ground = true;
             f.Adopt(parent, true);
-            f.FadeIn = 2.5f;
+            f.FadeIn = Tune.FadeInTime;
             f.Fire = true;
             if (Tune.FireLumps > 0.5f) f.LumpCell = top.Sim.H / top.Sim.R;
             f.Phase = Windows.Count;
@@ -2843,14 +2971,15 @@ namespace SmokeLab
         // part (Atlas.Sync), and the parts' times are logged: each window's step, the hand-overs between windows, the
         // lighting's preparation, each window's lighting, the game's own picture, and the smoke's picture pass.
         public bool ProfileOnce;
+        int profileTrailAt = -1;                            // (Tune.ProfileTrail: the frame to time part by part)
         bool profiling;
         System.Text.StringBuilder prof;
         readonly System.Diagnostics.Stopwatch profClock = new System.Diagnostics.Stopwatch();
-        void Mark(string what, RenderTexture rt)
+        void Mark(string what, RenderTexture rt, string fmt = "F1")
         {
             if (!profiling) return;
             Atlas.Sync(rt);
-            prof.Append(what).Append(' ').Append(profClock.Elapsed.TotalMilliseconds.ToString("F1")).Append("; ");
+            prof.Append(what).Append(' ').Append(profClock.Elapsed.TotalMilliseconds.ToString(fmt)).Append("; ");
             profClock.Reset(); profClock.Start();
         }
 
@@ -2908,17 +3037,23 @@ namespace SmokeLab
         // one is made, as a copy, whenever that window is more than half a box from every standing window on its grid
         // (so each overlaps the last by half), keeps taking that window's smoke while the two overlap, and lives on by
         // itself afterwards like any standing window, until nothing has fed it for S.Linger seconds.
+        readonly List<Window> boxesNoKeepers = new List<Window>();      // (Tune.PicKeepersOut: the windows hiding the tube then)
         readonly List<Window> keepers = new List<Window>();
         readonly System.Diagnostics.Stopwatch firstClock = new System.Diagnostics.Stopwatch();
         readonly List<Window> farOrder = new List<Window>();        // the windows of the picture's far pass, when one pass is not enough
         readonly List<Window> leave = new List<Window>();           // the near pass's windows whose boxes the far pass leaves alone
+        readonly List<int> leaveMask = new List<int>();             // (p211) and the far windows that leave each alone, a bit a window
         readonly List<Window> shadeAll = new List<Window>();        // both passes' windows, for the shadow on the scene (p70)
         readonly List<Window> turns = new List<Window>();           // the windows that would be stepped this frame, where there are more than S.StepsAFrame
         readonly List<Window> ranked = new List<Window>();          // the windows awake, the nearest the camera first (Draw)
         static readonly Comparison<Window> ByTurn = (a, b) => b.Turn.CompareTo(a.Turn);
         static readonly Comparison<Window> ByCoarseness = (a, b) => b.Sim.H.CompareTo(a.Sim.H);
         readonly List<Window> litOrder = new List<Window>();        // the windows in the order their scattered light is solved
-        static readonly Comparison<Window> ByNearness = (a, b) => { int c = a.Near.CompareTo(b.Near); return c != 0 ? c : a.Sim.H.CompareTo(b.Sim.H); };
+        static readonly Comparison<Window> ByNearness = (a, b) =>
+        {
+            if (a.SeenNow != b.SeenNow) return a.SeenNow ? -1 : 1;          // (p214: the nests the camera sees first)
+            int c = a.Near.CompareTo(b.Near); return c != 0 ? c : a.Sim.H.CompareTo(b.Sim.H);
+        };
         // (the follower first, then the standing window; but a follower under half a second old after the standing one: its
         // light has had no time to settle, and drawn in the standing chain's place at once the pad's cloud went dark
         // for a frame as it was made)
@@ -2926,11 +3061,350 @@ namespace SmokeLab
         static int Rank(Window w) { return Instance != null && w == Instance.Chase ? (w.Age < Tune.FollowerSettle ? 2 : 0) : Instance != null && w == Instance.Site ? 1 : w.Parted && w.Age < Tune.FollowerSettle ? 3 : 2; }
         static readonly Comparison<Window> ByFineness = (a, b) => { int c = a.Sim.H.CompareTo(b.Sim.H); if (c != 0) return c; c = Rank(a).CompareTo(Rank(b)); return c != 0 ? c : a.Near.CompareTo(b.Near); };
 
+        // ---- (Tune.NestShare, session 384) two nests where they meet ----------------------------------------------------
+        // Windows of one frame take each other's smoke every frame (Window.TakeFrom); windows of two frames did only when one
+        // was made (p95, TakeOthers). The picture draws each point from the first window, by ByFineness, whose box holds it,
+        // so where a standing window's nest and a blast's stood side by side, a window of the one hid the other's smoke in
+        // its whole box: session 380's fr2b, a Kerbal X flung along the runway, whose fire and smoke ended at a flat face at
+        // the standing 2 m window's side and at a flat top. Now each window takes, where they meet, every window of another
+        // frame that is drawn in front of it (Window.TakeAcross), in the order that leaves it holding what is drawn at each
+        // place; the window drawn there reads that back through its faces from its own outer windows, as a nest's finer
+        // window does, and lays a blast of the window behind it as its own (Window.DrawnOver, SetSources).
+        readonly List<Window> shareList = new List<Window>(), prevOver = new List<Window>();
+        readonly HashSet<long> sharesSaid = new HashSet<long>();
+        /// <summary>Whether the last picture drew window a in front of window b where both boxes hold a point: the same pass,
+        /// a first by ByFineness. (The far pass draws its windows in another frame's near windows' boxes too, both: not so.)
+        /// (p211, Tune.CrossPass) And a of the near pass, b of the far one, a first by ByFineness: the far pass leaves a's box
+        /// to it there (Draw's holes), so b takes a's state where they meet as in one pass. Until p211 two nests split
+        /// between the passes took nothing from each other: session 429's e110f, the standing 4 m window holding the
+        /// crash's column as taken before the split, 4.5 kg of soot, drawn over the crash's own windows' 4.1.</summary>
+        static bool DrawnBefore(Window a, Window b)
+        {
+            return a.Pass > 0 && ByFineness(a, b) < 0 && (a.Pass == b.Pass || (Tune.CrossPass > 0.5f && a.Pass == 1 && b.Pass == 2));
+        }
+
+        // ---- (p211, Tune.PassJoin, session 431) the picture's two passes, joined where their windows meet ----------------
+        // The picture draws each point from the first window, by ByFineness, whose box holds it, but only within one pass;
+        // the far pass's picture is laid into the near one's where its smoke lies (p128), whatever the near pass drew there.
+        // Two nests split between the passes, a crash's beside the standing chain on the pad (session 429's e110f: from
+        // 12 s the crash's 2 m and 4 m windows went to the far pass, the standing 2, 4 and 8 m windows and the follower's
+        // three filling the near one), were drawn over each other where they met, and NestShare's takes, which hand each
+        // window what is drawn in its place, stopped at the split. Now a window goes to the near pass only with every window
+        // drawn in front of it where they meet, and theirs in turn, or it waits for the far one: no far window is drawn in
+        // front of a near one, the far pass leaves each near window's box to the far windows drawn behind it there (Draw's
+        // holes, a mask a box), and the near windows' takes go on across the passes (DrawnBefore): the picture is the one
+        // pass's. What goes to the far pass is what is drawn behind: in e110f the standing 8 m window and the trail windows.
+        // (The follower's chain, drawn in the near pass whatever else there is, goes there alone where all it meets does not
+        // fit, as before.)
+        readonly List<Window> joinWith = new List<Window>();
+        /// <summary>(p211) Which pass each awake window of <c>ranked</c> (nearest first) goes to: Pass, order and farOrder.</summary>
+        void JoinPasses(int nearMost, float chaseNear)
+        {
+            int nearCount = 0;
+            foreach (var x in ranked)
+            {
+                if (x.Pass == 1) continue;
+                joinWith.Clear(); joinWith.Add(x); x.Pass = 3;           // (3: with x, for now)
+                for (int i = 0; i < joinWith.Count && nearCount + joinWith.Count <= nearMost; i++)
+                {
+                    var y = joinWith[i];
+                    foreach (var a in ranked)
+                        if (a.Pass == 0 && ByFineness(a, y) < 0 && Meets(a, y)) { a.Pass = 3; joinWith.Add(a); }
+                }
+                bool fits = nearCount + joinWith.Count <= nearMost;
+                foreach (var c in joinWith) c.Pass = fits ? 1 : 0;
+                if (fits) nearCount += joinWith.Count;
+                else if (chaseNear < 0f && x.Near == chaseNear && x.SeenNow && nearCount < nearMost) { x.Pass = 1; nearCount++; }
+            }
+            // (more windows awake than the far pass holds besides: the near pass's places left go to the nearest of them, as
+            // before p211, whatever is drawn in front of them where they meet, rather than leave them undrawn)
+            int left = ranked.Count - nearCount;
+            foreach (var x in ranked)
+                if (x.Pass != 1 && nearCount < nearMost && left > SmokeView.Max) { x.Pass = 1; nearCount++; left--; }
+            int farCount = 0;
+            foreach (var x in ranked)
+            {
+                if (x.Pass == 1) order.Add(x);
+                else if (farCount < SmokeView.Max) { x.Pass = 2; farOrder.Add(x); farCount++; }
+            }
+        }
+
+        /// <summary>(NestShare) Each window's windows of other frames that it is drawn in front of where they meet, by the last
+        /// picture (Window.DrawnOver), and those of them it was not in front of before (Window.Inherit).</summary>
+        void NoteDrawnOver()
+        {
+            foreach (var w in Windows)
+            {
+                prevOver.Clear(); prevOver.AddRange(w.DrawnOver);
+                w.DrawnOver.Clear(); w.Inherit.Clear();
+                if (Tune.NestShare < 0.5f || w.Asleep || w.Pass == 0) continue;
+                foreach (var f in Windows)
+                    if (f != w && f.Pass > 0 && !w.SameFrame(f) && DrawnBefore(w, f) && Meets(w, f))
+                    {
+                        w.DrawnOver.Add(f);
+                        // ((session 387) not from one made or woken in the frame of that picture: nothing was drawn from it
+                        // before, and it took what it holds there that frame, of this window's. A standing 2 m window took a
+                        // blast's 2.5 m and 5 m windows' over its own the frame after they were made, over the 5 m window's
+                        // whole box: blocks of their cells in its fire, and a straight line where the 2.5 m window's face had
+                        // been, in session 385's g10F and g11, Flight.ShareNests' "starts from")
+                        if (!prevOver.Contains(f) && (Tune.InheritFresh > 0.5f || f.AwakeFrames > 1)) w.Inherit.Add(f);
+                    }
+            }
+        }
+
+        /// <summary>
+        /// (NestShare) Window w's hand-overs when a window of another frame that the picture draws meets it; false if none does
+        /// (then TakeFrom's alone, as before). Each window drawn in front of it where they meet, and its own finer ones that
+        /// TakeFrom takes, the last drawn first, so that each place has what the first of them there holds. A window newly
+        /// drawn in front of one (woken, made, or the order changed) first takes that one's smoke where they meet, once: that
+        /// is what was drawn there.
+        /// </summary>
+        bool ShareNests(Window w)
+        {
+            shareList.Clear();
+            bool fresh = w.AwakeFrames <= 1, again = false;   // (fresh: woken or made this frame, in no picture yet)
+            if (!fresh && w.Pass == 0) return false;          // (awake, but in neither pass: not drawn)
+            foreach (var f in Windows)
+            {
+                if (f == w || f.Pass == 0 || w.SameFrame(f) || !Meets(w, f)) continue;
+                if (fresh ? ByFineness(f, w) < 0 : DrawnBefore(f, w)) shareList.Add(f);
+                // ((session 387) nor, new itself, from one as new: it holds what it took this frame, and nothing was drawn
+                // from it, NoteDrawnOver)
+                else if ((fresh ? ByFineness(w, f) < 0 && (Tune.InheritFresh > 0.5f || f.AwakeFrames > 1) : w.Inherit.Contains(f)) && w.TakeAcross(f, true))
+                {
+                    if (fresh && !w.DrawnOver.Contains(f)) w.DrawnOver.Add(f);
+                    w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
+                    again = true;
+                    SaidShare(w, f, "starts from");
+                }
+            }
+            w.Inherit.Clear();
+            if (shareList.Count == 0 && !again) return false;
+            foreach (var f in Windows) if (f != w && f.Sim.H < w.Sim.H && w.CanTake(f)) shareList.Add(f);
+            // (Tune.SharePrune, session 387) No take of a window of another frame that a window also on the list holds: one
+            // drawn after it in the same pass and awake, whose box holds its box, its cells no coarser than this window's.
+            // That one took what is drawn in its box (from the windows drawn before it, of its own frame and of others), so
+            // this window gets the same from it, at a size of cell it keeps anyway. Such takes, of a window two or three
+            // times finer, with up to 27 points a cell, were the dearest (session 386, ksp/build/take_cost.py). ((p206,
+            // Tune.CopySwell) only through a window finer than this one: one of cells alike passes this one its state only
+            // where the deep rule gives it the place (p202b), and its copy of the finer window is not held here as one
+            // (FluidSim.NoteTaken): session 409's crash 4 m window took the standing 4 m window's copy of the standing 2 m
+            // window's fire and burnt it again, 3,074 m3/s made in that box, where the 2 m window made 15.)
+            bool pruneFiner = Tune.CopySwell > 0.5f;
+            if (Tune.SharePrune > 0.5f && !fresh)
+                for (int i = shareList.Count - 1; i >= 0; i--)
+                {
+                    var x = shareList[i];
+                    if (w.SameFrame(x)) continue;
+                    bool held = false;
+                    for (int j = 0; j < shareList.Count && !held; j++)
+                    {
+                        var c = shareList[j];
+                        held = c != x && !c.Asleep && c.Pass > 0 && c.Pass == x.Pass && c.Sim.H > x.Sim.H
+                               && (pruneFiner ? c.Sim.H < 0.99f * w.Sim.H : c.Sim.H <= w.Sim.H)
+                               && ByFineness(x, c) < 0 && Within(x, c);
+                    }
+                    if (held) { shareList.RemoveAt(i); SharesPruned++; }
+                }
+            shareList.Sort(ByFineness);
+            for (int i = shareList.Count - 1; i >= 0; i--)
+            {
+                var f = shareList[i];
+                bool across = !w.SameFrame(f);
+                // ((p202) not in the band inside f's faces that f keeps as this one's, Window.TakeBand)
+                float inset = across && Window.SeamPair(f, w) && f.DrawnOver.Contains(w) ? Tune.SeamBand : 0f;
+                if (!(across ? w.TakeAcross(f, again, inset) : w.TakeFrom(f, again))) continue;
+                w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
+                if (!w.TookNow) continue;
+                again = true;          // (it wrote over what the next ones copied: they copy again)
+                if (across) SharesMade++;
+                if (across) SaidShare(w, f, "takes");
+            }
+            return true;
+        }
+        /// <summary>(NestShare) Copies between windows of two frames made, all told (the log's).</summary>
+        public int SharesMade;
+        /// <summary>(Tune.SharePrune) Takes left out, another window on the list holding what they would take (the log's).</summary>
+        public int SharesPruned;
+        /// <summary>(Tune.TakeOnTurn) Frames a window's takes waited for its next step (the log's).</summary>
+        public int TakesWaited;
+
+        /// <summary>Whether window a's box lies in window b's, to half of b's cell.</summary>
+        static bool Within(Window a, Window b)
+        {
+            Vector3 lo = b.ToWin(a.CornerWorld), hi = lo + a.Size, s = b.Size;
+            float t = 0.5f * b.Sim.H;
+            return lo.x >= -t && lo.y >= -t && lo.z >= -t && hi.x <= s.x + t && hi.y <= s.y + t && hi.z <= s.z + t;
+        }
+
+        /// <summary>
+        /// (Tune.TakeOnTurn, session 387) Whether window w takes from the others this frame: in the frame before it steps
+        /// (Due, by its level), or when it is new, or newly drawn in front of another. What it takes, where another window is
+        /// drawn in its place, is read by its own step, and the finer windows of its frame read it through their faces, as
+        /// they read what it holds of its own, stepped as seldom. An outer window stepped every second or fourth frame took
+        /// every frame all the same, its finer window having stepped (Window.TakeFrom's laziness): each take is 0.05 to 0.25
+        /// ms on the card, and NestShare's takes were 1 to 2 ms a frame where two nests met (session 386).
+        /// </summary>
+        bool TakesNow(Window w, bool count = true)
+        {
+            if (w.AwakeFrames <= 1 || w.Inherit.Count > 0 || w.Level == 0 || !S.SlowOuter) return true;
+            if ((Beat + 1 + w.Phase) % Mathf.Max(1, (1 << w.Level) / CardRoom()) == 0) return true;
+            if (count) TakesWaited++;
+            return false;
+        }
+
+        // ---- (p202, Tune.SeamBand, session 401) two nests' windows of cells alike, joined as overset grids -------------------
+        // At equal cells the standing nest's window is drawn in front of a blast's (Rank), and since p200 the blast's window took
+        // the standing one's whole state in its box every frame. The standing window reads its faces from its own coarser outer
+        // window, so a crash's column beside it came in only where the air ran into it; where the air ran out through its face,
+        // toward the column (entrainment), the column's smoke, heat and eddies stopped at that face, and what the blast window's
+        // step carried across was overwritten by the next take: the column rose along the face cut flat, 180 px of straight
+        // side (session 393's n2; METHOD, the straight edge traced). Now the window in front keeps a band inside its faces as
+        // the one behind's: it takes that one's state there (Window.TakeBand), first, and that one takes its state only inside
+        // the band (ShareNests' inset), each step reading the other's across the band.
+        readonly List<Window> bandList = new List<Window>();
+        /// <summary>(p202) Bands kept, all told (the log's).</summary>
+        public int BandsMade;
+
+        void SeamBands()
+        {
+            if (Tune.SeamBand <= 0f || Tune.NestShare < 0.5f) return;
+            foreach (var w in Windows)
+            {
+                if (w.Asleep || w.Retire >= 0f || w.DrawnOver.Count == 0) continue;
+                if (Tune.TakeOnTurn > 0.5f && !TakesNow(w, false)) continue;
+                bandList.Clear();
+                foreach (var f in w.DrawnOver) if (Window.SeamPair(w, f)) bandList.Add(f);
+                if (bandList.Count == 0) continue;
+                // (the last drawn first: where two such windows hold a place, the band is the first's, as the picture draws)
+                bandList.Sort(ByFineness);
+                bool again = false;
+                for (int i = bandList.Count - 1; i >= 0; i--)
+                {
+                    var f = bandList[i];
+                    if (!w.TakeBand(f, Tune.SeamBand, again)) continue;
+                    w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
+                    if (!w.TookNow) continue;
+                    again = true;
+                    BandsMade++;
+                    SaidBand(w, f);
+                }
+            }
+        }
+        readonly HashSet<long> bandsSaid = new HashSet<long>();
+        void SaidBand(Window w, Window f)
+        {
+            long key = ((long)w.Serial << 32) | (uint)f.Serial;
+            if (!bandsSaid.Add(key)) return;
+            Debug.Log("[SmokeLab] seam band: window " + w.Serial + " (" + w.Sim.H.ToString("0.##") + " m cells) keeps " + Tune.SeamBand.ToString("0.#")
+                      + " cells inside its faces" + (w.Sim.Ground ? " (not over its floor)" : "") + " as window " + f.Serial + "'s (" + f.Sim.H.ToString("0.##")
+                      + " m cells, of another frame, drawn behind it), which takes its state only inside them (p202)");
+        }
+
+        // (p202, Tune.PreTake, for tests) the fields written again after the next steps, before the hand-overs
+        string preTakeAt;
+        float preTakeTime;
+
+        // (the first time each pair shares: where the other's box is, for the field dumps' books, whose windows are each in
+        // their own frame)
+        void SaidShare(Window w, Window f, string how)
+        {
+            long key = ((long)w.Serial << 32) | (uint)f.Serial;
+            if (!sharesSaid.Add(key)) return;
+            Vector3 lo = w.ToWin(f.CornerWorld) + w.Sim.Origin;
+            Debug.Log("[SmokeLab] nest share: window " + w.Serial + " (" + w.Sim.H.ToString("0.##") + " m cells, at " + V(w.Sim.Origin) + ") " + how
+                      + " window " + f.Serial + " (" + f.Sim.H.ToString("0.##") + " m cells, of another frame, its low corner at " + V(lo)
+                      + " in this one's frame, its origin " + V(f.Sim.Origin) + " in its own) where they meet");
+        }
+        static string V(Vector3 v) { return "(" + v.x.ToString("F1") + ", " + v.y.ToString("F1") + ", " + v.z.ToString("F1") + ")"; }
+
         Window Coarsest(Window inner)
         {
             Window o;
             for (int i = 0; i < 8 && inner != null && outer.TryGetValue(inner, out o); i++) inner = o;
             return inner;
+        }
+
+        // ---- (p251, Tune.CardGuard) the card's memory guard ----
+        int trailCap = -1;                          // the trail windows' number it allows (-1: S.TrailWindows)
+        bool cardShort;                             // the card's room short at its last reading: no merges
+        float cardClock, roomEasyFor, sinceShed = 99f;
+        long guardUsedMB = -1, guardLiveMB = -1;
+        /// <summary>(p251) The game's room on the card at the guard's last reading, MB (-1: not known, or the guard off).</summary>
+        public long CardRoomMB = -1;
+        /// <summary>(p251) The trail windows' number now: S.TrailWindows, or fewer where the card's memory guard has lowered it.</summary>
+        public int TrailCap { get { return S == null ? -1 : trailCap >= 0 ? Mathf.Min(trailCap, S.TrailWindows) : S.TrailWindows; } }
+
+        /// <summary>
+        /// (p251, 2026-12-19, session 583; Tune.CardGuard) Four times a second, the game's room on the card: the least of the
+        /// system's budget for it less what it holds, and the card's own memory less what every program holds of it
+        /// (CardMemory.AllUsedMB). Short (under a tenth of the card's own memory, Tune.CardLowShare, or Tune.CardLowMB if
+        /// more), or the game's figure on the card fallen by more than Tune.CardDropMB that its volumes do not explain (the
+        /// system moving its things off the card): the kept textures are freed, merges of trail windows held, and the trail
+        /// windows' number lowered by one each time the last one faded could have gone (its fade and half a second), down to
+        /// one, the oldest faded out. Easy (Tune.CardEasyMB over short) for ten seconds: the number up by one and the kept
+        /// textures' budget back.
+        /// </summary>
+        void GuardCard()
+        {
+            if (Tune.CardGuard < 0.5f)
+            {
+                trailCap = -1; Atlas.SpareLimit = -1; cardShort = false; CardRoomMB = -1;
+                return;
+            }
+            float dt = Time.unscaledDeltaTime;
+            sinceShed += dt; cardClock += dt;
+            if (cardClock < 0.25f) return;
+            float span = cardClock; cardClock = 0f;
+            if (!CardMemory.Read()) { CardRoomMB = -1; cardShort = false; return; }
+            long room = CardMemory.BudgetMB - CardMemory.UsedMB;
+            long all = CardMemory.AllUsedMB;
+            // (a card of its own memory only: a processor's graphics keeps a few hundred MB of its own and the rest in the
+            // computer's memory, which the counter does not count)
+            if (all > 0 && CardMemory.TotalMB >= 2048) room = Math.Min(room, CardMemory.TotalMB - all);
+            long live = Atlas.LiveBytes >> 20;
+            bool moved = guardUsedMB >= 0 && guardUsedMB - CardMemory.UsedMB > (long)Tune.CardDropMB + Math.Max(0L, guardLiveMB - live);
+            guardUsedMB = CardMemory.UsedMB; guardLiveMB = live;
+            CardRoomMB = room;
+            // (short of a tenth of the card's own memory, 600 MB at the least: session 583's card moved the game's things
+            // off it with 0.7 to 1.5 GB of its 16 free by the counter, the driver's own room and the gaps between the
+            // programs' allocations not in it)
+            long low = Math.Max((long)Tune.CardLowMB, (long)(Tune.CardLowShare * CardMemory.TotalMB));
+            cardShort = room < low || moved;
+            float fade = Tune.ClimbTubes > 0.5f && Tune.ClimbTubeTake > 0.5f ? Mathf.Clamp(Tune.ClimbTubeFade, 0.5f, 6f) : 6f;
+            if (cardShort)
+            {
+                roomEasyFor = 0f;
+                string why = "the card's memory short (room " + room + " MB" + (moved ? ", the game's things moved off it" : "") + "): ";
+                if (Atlas.SpareLimit != 0) { Atlas.SpareLimit = 0; Atlas.TrimSpare(); happened += why + "kept volumes freed; "; }
+                if (sinceShed >= fade + 0.5f)
+                {
+                    int liveKeepers = 0;
+                    foreach (var x in keepers) if (x.Retire < 0f) liveKeepers++;
+                    int want = Mathf.Max(1, Mathf.Min(TrailCap, liveKeepers) - 1);
+                    if (want < TrailCap || liveKeepers > want)
+                    {
+                        trailCap = want;
+                        if (liveKeepers > want)
+                            for (int i = 0; i < keepers.Count; i++)
+                                if (keepers[i].Retire < 0f) { keepers[i].Retire = fade; keepers[i].RetireSpan = fade; break; }
+                        sinceShed = 0f;
+                        happened += why + "trail windows to " + trailCap + "; ";
+                    }
+                }
+            }
+            else if (room > low + (long)Tune.CardEasyMB)
+            {
+                roomEasyFor += span;
+                if (roomEasyFor >= 10f && (trailCap >= 0 || Atlas.SpareLimit >= 0))
+                {
+                    roomEasyFor = 0f;
+                    Atlas.SpareLimit = -1;
+                    if (trailCap >= 0 && ++trailCap >= S.TrailWindows) trailCap = -1;
+                    happened += "the card's memory easy (room " + room + " MB): trail windows up to " + TrailCap + ", kept volumes again; ";
+                }
+            }
+            else roomEasyFor = 0f;
         }
 
         void KeepTrail()
@@ -2945,6 +3419,8 @@ namespace SmokeLab
                     Vector3 d = w.Sim.Origin - top.Sim.Origin;
                     if (Mathf.Abs(d.x) <= 0.5f * size.x && Mathf.Abs(d.y) <= 0.5f * size.y && Mathf.Abs(d.z) <= 0.5f * size.z) return;
                 }
+            // (Tune.ProfileTrail: the card made to finish what came before, so that the making below is timed alone)
+            if (Tune.ProfileTrail > 0.5f) Atlas.Sync(top.Sim.Vel.Tex);
             var clock = System.Diagnostics.Stopwatch.StartNew();
             double kernelMs = Kernels.GetMs, volumeMs = Atlas.MakeMs;
             int kernelNew = Kernels.GetNew, volumeNew = Atlas.MadeNew;
@@ -2952,26 +3428,112 @@ namespace SmokeLab
             string cost = "made in " + clock.Elapsed.TotalMilliseconds.ToString("F0") + " ms (its kernels " + (Kernels.GetMs - kernelMs).ToString("F0") + " ms, " + (Kernels.GetNew - kernelNew)
                           + " of them new; its volumes " + (Atlas.MakeMs - volumeMs).ToString("F0") + " ms, " + (Atlas.MadeNew - volumeNew) + " of them new)";
             k.Feeds = false; k.Level = top.Level; k.Phase = Windows.Count;
-            if (k.Sim.Ground && S.Terrain && k.Sim.H <= 8f) k.ScanGround(false);
+            if (k.Sim.Ground && S.Terrain && (Tune.GroundCoarse > 0.5f || k.Sim.H <= 8f)) k.ScanGround(false);     // (p232)
             Setup(k);
             if (Tune.TrailLightCopy > 0.5f) k.LightFrom(top);         // (its light the copied window's: SmokeLight.WarmFrom)
             keepers.Add(k);                 // (it is filled later this frame, with the other trail windows, once the windows have stepped and moved)
+            // (p213: and now as well, from the window it copies as that one is, so that a merge below, which may take it,
+            // takes smoke rather than an empty box; taken again later this frame where the copied window has stepped)
+            if (Tune.TrailFreshKept > 0.5f) k.TakeFrom(top);
             happened += "trail window made; ";
+            if (Tune.ProfileTrail > 0.5f)
+            {
+                Atlas.Sync(k.Sim.Vel.Tex);
+                Debug.Log("[SmokeLab] trail window made: its making, filling and the card's part of them " + clock.Elapsed.TotalMilliseconds.ToString("F1") + " ms, "
+                          + (Atlas.MadeNew - volumeNew) + " volumes new, " + (Kernels.GetNew - kernelNew) + " kernels new");
+            }
+            if (Tune.ProfileTrail > 0.5f) profileTrailAt = Time.frameCount + Mathf.RoundToInt(Tune.ProfileTrail) - 1;
             if (VolumetricExplosions.Lab.Chatty) Debug.Log("[SmokeLab] trail window " + keepers.Count + " made, cells of " + k.Sim.H.ToString("0.#") + " m, its floor at " + k.Sim.Origin.y.ToString("F0") + " m, " + cost);
             // No more than so many. The two oldest of one cell size become one window of twice the cell size (twice the
             // box: it holds both), so the same number of windows holds a trail that grows longer and coarser towards
             // its old end, which is the far end; only when nothing can be merged does the oldest go, fading.
             int live = 0;
             foreach (var x in keepers) if (x.Retire < 0f) live++;
-            for (int guard = 0; guard < 8 && live > S.TrailWindows; guard++)
+            // (p251: so many as the card's memory guard allows, and no merge while the card is short: a merge makes its
+            // window before the two it takes go)
+            for (int guard = 0; guard < 8 && live > TrailCap; guard++)
             {
-                if (MergeOldest()) { live--; continue; }
+                if (!cardShort && MergeOldest(Tune.TrailFreshKept > 0.5f ? k : null)) { live--; continue; }
+                // (p219b, Tune.ClimbTubeFade: under the climb's tube, which has taken the window's trail as it draws it, faded out
+                // sooner than the six seconds a trail window otherwise fades over, the picture going over to the tube meanwhile)
+                float fade = Tune.ClimbTubes > 0.5f && Tune.ClimbTubeTake > 0.5f ? Mathf.Clamp(Tune.ClimbTubeFade, 0.5f, 6f) : 6f;
                 for (int i = 0; i < keepers.Count; i++)
-                    if (keepers[i].Retire < 0f) { keepers[i].Retire = 6f; keepers[i].RetireSpan = 6f; live--; break; }
+                    if (keepers[i].Retire < 0f) { keepers[i].Retire = fade; keepers[i].RetireSpan = fade; live--; break; }
             }
         }
 
-        bool MergeOldest()
+        /// <summary>
+        /// (p218, Tune.ClimbTubes) The flown craft's engines this frame, together: their flow-weighted place, their velocity, and
+        /// the soot (the windows' law: by the air's thinness, Window.SetSources), white smoke, water and heat they make a second,
+        /// laid as one tube (Tubes.FeedClimb). Not where the air is thinner than Tune.ClimbTubeThin Pa.
+        /// </summary>
+        void FeedClimb()
+        {
+            var v = FlightGlobals.ActiveVessel;
+            if (v == null || v.mainBody == null || !v.mainBody.atmosphere) return;
+            float pres = (float)(v.mainBody.GetPressure(v.altitude) * 1000.0);
+            if (pres < Tune.ClimbTubeThin) return;
+            float high = Exhaust.SootLeft(pres);                // (p247)
+            double flow = 0.0, soot = 0.0, white = 0.0, water = 0.0, heat = 0.0;
+            Vector3d at = Vector3d.zero;
+            Vector3 vel = Vector3.zero;
+            foreach (var j in Said)
+            {
+                if (!j.Active || j.Tail || j.Mdot <= 0f || j.Kind == null) continue;
+                double m = j.Mdot;
+                flow += m; at += j.Pos * m; vel = j.Vel;
+                soot += m * Mathf.Lerp(j.Kind.Soot, j.Kind.SootHigh * Tune.SootHighMul, high); white += m * j.Kind.White; water += m * j.Kind.Vapor; heat += m * j.Kind.Heat;
+            }
+            if (flow <= 0.0) return;
+            Tubes.FeedClimb(unchecked((int)v.persistentId) ^ 0x5C1B0000, v.mainBody, at / flow, (Vector3d)vel, (float)soot, (float)white, (float)water, (float)heat);
+        }
+
+        bool MergeOldest(Window fresh)
+        {
+            // (p213, Tune.TrailFreshKept: not the window KeepTrail has just made while another pair can be merged. The
+            // furthest pair from a camera on the ground is the newest, so the new window was the one merged, before it
+            // took its smoke (later in the frame): the merged window took it empty, and while it went, unstepped and
+            // never filled, the merged window took its emptiness again at each of its own steps, and every coarser window
+            // took the gap in turn. Session 449: a gap every second trail window, a bead every 530 m up the whole trail.
+            // Left out, it keeps the newest stretch of the trail in its fine cells as well. With nothing else to merge, as
+            // with one or two trail windows, it is merged as before, KeepTrail having filled it first.)
+            int pick = PairToMerge(fresh);
+            if (pick < 0 && fresh != null) pick = PairToMerge(null);
+            if (pick >= 0)
+            {
+                int i = pick;
+                Window a = keepers[i], b = keepers[i + 1];
+                float h2 = a.Sim.H * 2f;
+                Vector3 size = a.Size, o = a.Sim.Origin - new Vector3(0.5f * size.x, 0f, 0.5f * size.z);
+                o = new Vector3(Mathf.Floor(o.x / h2) * h2, Mathf.Floor(o.y / h2) * h2, Mathf.Floor(o.z / h2) * h2);
+                if (Tune.ProfileTrail > 0.5f) Atlas.Sync(a.Sim.Vel.Tex);
+                var mclock = System.Diagnostics.Stopwatch.StartNew();
+                int mNew = Atlas.MadeNew;
+                var m = new Window(Kernels, a, o, 2);
+                m.Feeds = false; m.Level = a.Level + 1; m.Phase = Windows.Count;
+                Setup(m);
+                m.GentleFirst = Tune.TrailLightCopy > 0.5f;
+                m.TakeFrom(a); m.TakeFrom(b);
+                if (Tune.ProfileTrail > 0.5f)
+                {
+                    Atlas.Sync(m.Sim.Vel.Tex);
+                    Debug.Log("[SmokeLab] trail windows merged: the new one's making, filling and the card's part of them " + mclock.Elapsed.TotalMilliseconds.ToString("F1")
+                              + " ms, " + (Atlas.MadeNew - mNew) + " volumes new");
+                }
+                keepers.Insert(i, m);
+                // (the two go a second later, unfaded: by then the new one has been lit, and it shows the same smoke)
+                a.Retire = 1f; a.RetireSpan = 0f; b.Retire = 1f; b.RetireSpan = 0f;
+                happened += "two trail windows merged; ";
+                if (VolumetricExplosions.Lab.Chatty) Debug.Log("[SmokeLab] two trail windows of " + a.Sim.H.ToString("0.#") + " m cells merged into one of " + h2.ToString("0.#") + " m"
+                                                               + (a == fresh || b == fresh ? ", the one just made among them" : ""));
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Of the trail windows next to each other in keepers, the pair MergeOldest merges (the index of its first),
+        /// leaving out any pair with <paramref name="skip"/>; -1 if none.</summary>
+        int PairToMerge(Window skip)
         {
             // (the pair furthest from the camera, not the oldest: seen from the ground the old end of a trail is the near
             // one, and merged there first it stood as a smooth fat column over the pad after a minute)
@@ -2981,32 +3543,17 @@ namespace SmokeLab
             {
                 Window a = keepers[i], b = keepers[i + 1];
                 // (up to cells of 128 m: the far end of a trail 12 km long is a line a few pixels wide)
-                if (a.Retire >= 0f || b.Retire >= 0f || !a.SameGrid(b) || a.Sim.H * 2f > 128f) continue;
+                // (p218: with the climb's tube, up to Tune.ClimbTubeCell: the oldest trail window is dropped instead, and the tube
+                // drawn where it was)
+                float most2 = Tune.ClimbTubes > 0.5f ? Mathf.Max(Tune.ClimbTubeCell, 1f) : 128f;
+                if (a.Retire >= 0f || b.Retire >= 0f || !a.SameGrid(b) || a.Sim.H * 2f > most2 + 0.01f) continue;
+                if (skip != null && (a == skip || b == skip)) continue;
                 float d = cam != null ? Mathf.Min(a.Distance(cam.transform.position), b.Distance(cam.transform.position)) + 1f : keepers.Count - i;
                 // (a finer pair before a coarser one at the same distance: there is more to gain)
                 d /= a.Sim.H;
                 if (d > most) { most = d; pick = i; }
             }
-            if (pick >= 0)
-            {
-                int i = pick;
-                Window a = keepers[i], b = keepers[i + 1];
-                float h2 = a.Sim.H * 2f;
-                Vector3 size = a.Size, o = a.Sim.Origin - new Vector3(0.5f * size.x, 0f, 0.5f * size.z);
-                o = new Vector3(Mathf.Floor(o.x / h2) * h2, Mathf.Floor(o.y / h2) * h2, Mathf.Floor(o.z / h2) * h2);
-                var m = new Window(Kernels, a, o, 2);
-                m.Feeds = false; m.Level = a.Level + 1; m.Phase = Windows.Count;
-                Setup(m);
-                m.GentleFirst = Tune.TrailLightCopy > 0.5f;
-                m.TakeFrom(a); m.TakeFrom(b);
-                keepers.Insert(i, m);
-                // (the two go a second later, unfaded: by then the new one has been lit, and it shows the same smoke)
-                a.Retire = 1f; a.RetireSpan = 0f; b.Retire = 1f; b.RetireSpan = 0f;
-                happened += "two trail windows merged; ";
-                if (VolumetricExplosions.Lab.Chatty) Debug.Log("[SmokeLab] two trail windows of " + a.Sim.H.ToString("0.#") + " m cells merged into one of " + h2.ToString("0.#") + " m");
-                return true;
-            }
-            return false;
+            return pick;
         }
 
         /// <summary>
@@ -3029,11 +3576,28 @@ namespace SmokeLab
                 if (w.Lit) sb.Append(" lit");
                 if (w.MovedNow != Vector3Int.zero) sb.Append(" moved ").Append(w.MovedNow.x).Append(' ').Append(w.MovedNow.y).Append(' ').Append(w.MovedNow.z);
                 if (w.Light.Fade < 1f) sb.Append(" fading ").Append(w.Light.Fade.ToString("F2"));
+                if (w.Presence < 1f) sb.Append(" coming ").Append(w.Presence.ToString("F2"));   // (p95's fade-in: the picture going over to it; p208b)
                 if (!w.Asleep) sb.Append(w.Pass == 1 ? " near" : w.Pass == 2 ? " far" : " undrawn");
                 sb.Append(" | ");
             }
             sb.Append(',').Append(happened);
             return sb.ToString();
+        }
+
+        // (p208b) The picture's uFallSeam: Tune.FallSeam 1 only while some window is coming in (Window.Presence below 1,
+        // p95's fade-in), 0 otherwise. (p208c: the whole chain's handover; where no window comes in it draws what the
+        // two windows did before, but for where a third window's face lies in a settled window's three cells.) view.comp
+        // tests each sample's two windows itself, so to a card that reads the value as it comes this changes nothing; a
+        // driver that folds held-still values into the program (NVIDIA's, p179) can leave p208's work out of it while
+        // nothing comes in, as it can with 0. Session 412's launch bench, four rounds at 26 s: 42.4, 42.1, 41.7 and 26.1 ms
+        // without p208, 44.3, 43.9, 38.8 and 33.7 with it, the drop in the last rounds most likely the driver's folding
+        // (untested), and there p208 cost 29%, not 4%. (Values over 1.5 are given as they are: 2 always, 3 always in p208c's
+        // order, for tests, p208d.)
+        float FallSeamNow()
+        {
+            if (Tune.FallSeam > 1.5f || Tune.FallSeam < 0.5f) return Tune.FallSeam;
+            foreach (var w in Windows) if (w.Presence < 1f) return Tune.FallSeam;
+            return 0f;
         }
 
         void Drop(Window w)
@@ -3093,6 +3657,12 @@ namespace SmokeLab
             {
                 try { TickMists(); }
                 catch (Exception e) { mists.Clear(); Debug.LogError("[SmokeLab] blasts' vapour stopped after an error: " + e); }
+            }
+            // (p218, Tune.ClimbTubes) the flown craft's engines laid as a tube as well, from this frame's jets
+            if (Tune.ClimbTubes > 0.5f && S.OnePass && !Tubes.Failed && Said.Count > 0)
+            {
+                try { FeedClimb(); }
+                catch (Exception e) { Tune.ClimbTubes = 0f; Debug.LogError("[SmokeLab] the climb's tube stopped after an error: " + e); }
             }
             try { Frame(); }
             finally { Said.Clear(); Puffs.Clear(); mistPuffs.Clear(); mistOf.Clear(); }
@@ -3215,7 +3785,10 @@ namespace SmokeLab
                 if (Time.captureFramerate > 0) { if (pinnedAt != Time.captureFramerate) { pinnedAt = Time.captureFramerate; pinFrames = 0; } pinFrames++; }      // (p196b)
                 else pinnedAt = 0;
                 happened = "";
-                foreach (var w in Windows) { w.SteppedNow = false; w.MovedNow = Vector3Int.zero; w.Age += dt; }
+                // (p208b: and under Settings.Hold, the windows' ages held too: a held bench's settings are each drawn with the windows
+                // coming in as far as at its start. Session 413's benches aged them on: the made-up crash's 4 m outer window, 1 s
+                // old at 2 s, was fully in after the bench's first round.)
+                foreach (var w in Windows) { w.SteppedNow = false; w.MovedNow = Vector3Int.zero; if (!S.Hold) w.Age += dt; }
 
                 // the settings file is read again when it changes, so the look can be tuned while the game runs
                 if (Frames % 30 == 0)
@@ -3246,8 +3819,14 @@ namespace SmokeLab
                 // what the windows are placed around: where the flown vessel's exhaust leaves it
                 Vector3d focus = v != null ? v.GetWorldPos3D() : Vector3d.zero;
                 double mass = 0; Vector3d sum = Vector3d.zero;
-                foreach (var j in Jets) if (j.Active) { sum += j.Pos * j.Mdot; mass += j.Mdot; }
+                Vector3d jetWay = Vector3d.zero;
+                foreach (var j in Jets) if (j.Active) { sum += j.Pos * j.Mdot; mass += j.Mdot; jetWay += (Vector3d)j.Dir * j.Mdot; }
                 if (mass > 0) focus = sum / mass;
+                // (p249, Tune.FollowJet) what the follower and its outer windows keep in their upper part: the jets' hand-over,
+                // where the grid's smoke begins, by the follower's own reckoning of it last frame (Window.HandOver)
+                Vector3d chaseAt = focus;
+                if (Tune.FollowJet > 0.5f && Chase != null && mass > 0 && Chase.HandOver > 0f && jetWay.sqrMagnitude > 1e-12)
+                    chaseAt = focus + jetWay.normalized * Mathf.Min(Chase.HandOver, Tune.FollowJetMost);
                 Sources.Cluster(Jets, Mathf.Max(2.5f, 1.2f * S.Cell), 5);
                 bool bursting = false;
                 // (several blasts waiting for a window, as when a rocket's parts all go in one frame but lie more than
@@ -3268,6 +3847,12 @@ namespace SmokeLab
                     }
                     if (b.Age <= b.BurstTime) bursting = true;
                     b.Age += dt * rails;
+                    if (!b.BurstLogged && b.Age > b.BurstTime + 0.5f && VolumetricExplosions.Lab.Chatty)      // (p246: the tests' and a player's log setting only)
+                    {
+                        b.BurstLogged = true;
+                        Debug.Log("[SmokeLab] a blast's burst (" + b.Mass.ToString("0.#") + " kg): " + b.BurstLaid.ToString("0.0000") + " s laid of " + b.BurstTime.ToString("0.0000")
+                                  + " (" + (b.BurstTime > 0f ? b.BurstLaid / b.BurstTime : 0f).ToString("0.00") + "), frames of " + (1000f * dt).ToString("0.0") + " ms");
+                    }
                     FlyBrands(b, dt);
                     // (p97) the light its fire sends into the scene, measured in its window every other frame while it is
                     // young and every eighth after (Lights.cs sets its lamp from it)
@@ -3312,7 +3897,7 @@ namespace SmokeLab
                 // (p169e) Blasts at sea: each waits for a blast's burst there to be over (its window made, its ball made over no more),
                 // then is laid by the finest window over its place (Window.LaySpout); and every window over it lets its spray fall
                 // back as rain while it lasts and for a minute after (react.comp uDropFall).
-                foreach (var x in Windows) { x.SeaRain = false; if (x.Sim != null) x.Sim.SprayOn = false; }
+                foreach (var x in Windows) { x.SeaRain = false; if (x.Sim != null) { x.Sim.SprayOn = false; x.Sim.SprayEarth = false; x.Sim.SprayRound++; } }
                 for (int i = Spouts.Count - 1; i >= 0; i--)
                 {
                     var s = Spouts[i];
@@ -3333,6 +3918,12 @@ namespace SmokeLab
                         {
                             s.Parts = SprayParts.Make(s, s.Owner);
                             if (s.Parts != null) Debug.Log("[SmokeLab] a blast at sea's drops: " + s.Parts.Said);
+                            // (p235, Tune.SeaFoamMake: the white water it leaves on the sea, as a field its throw and its parcels feed)
+                            if (s.Parts != null && !s.Land && Tune.SeaFoamMake > 0.5f)
+                            {
+                                var fo = SeaFoam.Make(s, s.Parts);
+                                if (fo != null) { s.Parts.Foam = fo; Foams.Add(fo); if (Foams.Count > 8) { Foams[0].Release(); Foams.RemoveAt(0); } Debug.Log("[SmokeLab] a blast at sea's foam: " + fo.Said); }
+                            }
                         }
                         Debug.Log("[SmokeLab] a blast at sea's splash laid" + (s.Waited > 0f ? " after " + s.Waited.ToString("F2") + " s" : "") + " in the " + s.Owner.Sim.H.ToString("0.#")
                                   + " m window #" + s.Owner.Serial + ": " + s.Ways.Length + " jets up to " + s.High[0].ToString("F0") + " m (its water at the top in " + s.Top.ToString("F1")
@@ -3357,14 +3948,28 @@ namespace SmokeLab
                         foreach (var x in Windows) if (x.Body == s.Body && Stands(x, sw)) x.SeaRain = true;
                 }
 
+                // (p235) the foam the blasts at sea left on the water: fed, faded and drifted, each with the wind there
+                for (int i = Foams.Count - 1; i >= 0; i--)
+                {
+                    var fo = Foams[i];
+                    if (fo.Done || fo.Body != FlightGlobals.currentMainBody) { fo.Release(); Foams.RemoveAt(i); continue; }
+                    bool fed = false;
+                    foreach (var sp in Spouts) if (sp != null && sp.Parts != null && sp.Parts.Foam == fo && !sp.Parts.Done) { fed = true; break; }
+                    fo.Step(dt * rails, FoamWind(fo), fed);
+                    string told = fo.Tell();
+                    if (told != null) Debug.Log("[SmokeLab] a blast at sea's foam " + told + " (p235)");
+                    if (fo.Done) { Debug.Log("[SmokeLab] a blast at sea's foam gone " + fo.T.ToString("F0") + " s after it (p235)"); fo.Release(); Foams.RemoveAt(i); }
+                }
                 TickMark("thumps");
                 if (lights == null) lights = new SceneLights();
                 lights.Gain = S.SceneLight;
                 lights.Update(HostFlames ? noJets : Jets, Blasts, world);
                 HideStockBlasts();
                 TickMark("scene lights");
+                GuardCard();                                            // (p251)
 
                 // ---- which windows there are ----
+                PacedNow = 0;
                 foreach (var w in Windows)
                 {
                     w.UpdateFrame();
@@ -3389,7 +3994,19 @@ namespace SmokeLab
                     // step's advection moves, had not, and the picture drew it a cell off for the frame: above 72 frames a
                     // second only, so never in a test film at 60, but in play on a fast card.)
                     if (Tune.MoveOnStep > 0.5f && S.Step && S.StepRate > 0f && w.Owed < 0.92f / S.StepRate) w.Due = false;
-                    if (S.Terrain && w.Sim.Ground && !w.HasGround && w.Body == world && w.Sim.H <= 8f) w.ScanGround(false);   // come down to the ground
+                    // (p244, Tune.UnseenPace) A window whose whole nest the camera saw nothing of at the last picture, in a
+                    // view a little wider than its own (SeenWide, Draw), with nothing feeding it, is stepped when its owed time
+                    // would pass its longest step by the next frame, and only then, whatever its level's beat (which could
+                    // make it wait past that and drop time) and out of the turns: its air keeps the game's time, stepped and
+                    // lit a half to a thirty-second as often, and its jerks seen by nobody.
+                    w.PaceDue = false;
+                    if (Tune.UnseenPace > 0.5f && S.Step && !w.SeenWide && w.Fed == 0 && w.Retire < 0f)
+                    {
+                        bool now = w.Owed + dt > w.LongestStep;
+                        if (w.Due && !now) PacedNow++;
+                        w.Due = now; w.PaceDue = now;
+                    }
+                    if (S.Terrain && w.Sim.Ground && !w.HasGround && w.Body == world && (Tune.GroundCoarse > 0.5f || w.Sim.H <= 8f)) w.ScanGround(false);   // come down to the ground (p232: any cells)
                 }
                 TickMark("windows' state");
                 // The standing window, the follower and any window with a source in it are stepped every frame: theirs is
@@ -3402,7 +4019,7 @@ namespace SmokeLab
                 {
                     turns.Clear();
                     float least = S.StepRate > 0f ? 0.92f / S.StepRate : 1e-4f;
-                    foreach (var w in Windows) if (w.Due && !w.Asleep && w.Owed >= least && w.Fed == 0 && w != Site && w != Chase) turns.Add(w);
+                    foreach (var w in Windows) if (w.Due && !w.Asleep && w.Owed >= least && w.Fed == 0 && w != Site && w != Chase && !w.PaceDue) turns.Add(w);     // (p244: an unseen one at its pace is stepped)
                     // (A card with room to spare has more of them stepped: as many times the level's figure as the card
                     // is faster than the slowest the level is for. A window that waits two frames in three moves in
                     // jerks too, the upper column of a launch at the lowest level; only a card at the bottom of its
@@ -3457,9 +4074,9 @@ namespace SmokeLab
                     {
                         // (p83: an outer window it shares with the standing window parts from it before it would move;
                         // nothing is shared unless Tune.ShareOuters was on when the follower was made)
-                        if (Site != null) PartOuters(focus, focus + v.srf_velocity * Tune.ShareLead);
-                        if (Tune.MoveOnStep < 0.5f || Chase.Due) Chase.Follow(focus);
-                        foreach (var o in Windows) if (o.Due && Around(o, Chase) && !Shared(o)) o.Follow(focus);
+                        if (Site != null) PartOuters(chaseAt, chaseAt + v.srf_velocity * Tune.ShareLead);
+                        if (Tune.MoveOnStep < 0.5f || Chase.Due) Chase.Follow(chaseAt);
+                        foreach (var o in Windows) if (o.Due && Around(o, Chase) && !Shared(o)) o.Follow(chaseAt);
                         if (S.TrailWindows > 0) KeepTrail();
                         // back on the ground and staying there: the follower becomes the standing window of this place
                         landed = Chase.Sim.Ground && v.LandedOrSplashed ? landed + dt : 0f;
@@ -3483,8 +4100,17 @@ namespace SmokeLab
                 // frame: windows come and go)
                 foreach (var w in Windows) w.Sim.Outer = null;
                 TickMark("nukes followed");
+                // (Tune.ProfileTrail: the frame a trail window is made, or one so many frames after it, timed part by part)
+                if (profileTrailAt == Time.frameCount) { ProfileOnce = true; Debug.Log("[SmokeLab] the frame timed next is " + (Tune.ProfileTrail < 1.5f ? "the one" : (Mathf.RoundToInt(Tune.ProfileTrail) - 1) + " after the one") + " a trail window was made in"); }
                 profiling = ProfileOnce && Windows.Count > 0;
-                if (profiling) { prof = new System.Text.StringBuilder(); Atlas.Sync(Windows[0].Sim.Vel.Tex); profClock.Reset(); profClock.Start(); }
+                if (profiling)
+                {
+                    prof = new System.Text.StringBuilder(); profClock.Reset(); profClock.Start();
+                    Atlas.Sync(Windows[0].Sim.Vel.Tex);
+                    // (Tune.ProfileTrail: what the card still had to do when this frame's parts began, timed too)
+                    if (Tune.ProfileTrail > 0.5f) prof.Append("the card's work asked before ").Append(profClock.Elapsed.TotalMilliseconds.ToString("F1")).Append("; ");
+                    profClock.Reset(); profClock.Start();
+                }
                 if (Tune.ReadOuter > 0.5f)
                     foreach (var kv in outer)
                         if (Windows.Contains(kv.Key) && Windows.Contains(kv.Value)) kv.Key.Sim.Outer = kv.Value.Sim;
@@ -3519,6 +4145,7 @@ namespace SmokeLab
                     Window o = Site, next; padChain.Add(o);
                     for (int i = 0; i < 4 && outer.TryGetValue(o, out next); i++) { padChain.Add(next); o = next; }
                 }
+                NoteDrawnOver();          // (NestShare: from the last picture's passes and order)
                 for (int i = Windows.Count - 1; i >= 0; i--)
                 {
                     var w = Windows[i];
@@ -3552,6 +4179,7 @@ namespace SmokeLab
                         w.Asleep = w.Fed == 0 && w.Quiet > 2f && w.Light.Densest < 2e-5f && !fedFromInside;
                     }
                     else w.Asleep = false;
+                    w.AwakeFrames = w.Asleep ? 0 : w.AwakeFrames + 1;        // (NestShare: 1 in the frame it is made or wakes)
                     if (S.Step && !w.Asleep)
                     {
                         watch.Reset(); watch.Start();
@@ -3569,9 +4197,11 @@ namespace SmokeLab
                             bool stepSplit = profiling && Tune.StepParts > 0.5f;
                             if (stepSplit) { partNames.Clear(); partMs.Clear(); FluidSim.Part = PartMark; partClock.Reset(); partClock.Start(); }
                             // (p173b: a blast at sea's drops laid in its cells for this step, and flown with it if it is their finest)
+                            w.Sim.SprayRound++;                                   // (p225b: a new round of laying its drops)
                             foreach (var sp in Spouts) if (sp != null && sp.Parts != null && !sp.Parts.Done) sp.Parts.BeforeStep(w, took);
                             w.Step(took, Mathf.Max(bursting ? 3 : 1, inParts) * Mathf.Max(1, S.StepX) * Mathf.Max(1, Mathf.RoundToInt(Tune.StepSplit)));
                             tickSteps++;
+                            if (w.BurstOf != null) w.BurstOf.BurstLaid += w.BurstSecs;       // (p246)
                             FluidSim.Part = null;
                             w.Owed = 0f;
                             if (profiling) Mark("step " + w.Sim.H.ToString("0.##") + " m", w.Sim.Vel.Tex);
@@ -3592,8 +4222,30 @@ namespace SmokeLab
                 JetMs = Mathf.Lerp(JetMs, (float)((FluidSim.JetTicks - jetTicksMark) * 1000.0 / System.Diagnostics.Stopwatch.Frequency), 0.05f);
                 jetTicksMark = FluidSim.JetTicks;
                 TickMark("stepped");
+                // (p202, Tune.PreTake, for tests) the fields again after the steps and before the hand-overs, in the first frame
+                // with a step after a test wrote them: what the takes are about to overwrite (ksp/build/take_erase.py)
+                if (preTakeAt != null && tickSteps > 0)
+                {
+                    string pre = preTakeAt; preTakeAt = null;
+                    var serials = new StringBuilder();
+                    foreach (var w in Windows) serials.Append(serials.Length > 0 ? "," : "").Append(w.Serial);
+                    try { Debug.Log("[SmokeLab] fields before the hand-overs (Tune.PreTake), at " + preTakeTime.ToString("0.###") + " s, windows " + serials + ": " + DumpFields(pre, preTakeTime)); }
+                    catch (Exception e) { Debug.Log("[SmokeLab] fields before the hand-overs not written: " + e.Message); }
+                }
+                // (Tune.ProfileTakes: in a profiled frame each pass of the hand-overs waited for and logged, after a wait alone)
+                if (profiling && Tune.ProfileTakes > 0.5f && Windows.Count > 0 && S.Step)
+                {
+                    var syncOn = Windows[0].Sim.Vel.Tex;
+                    Mark("before the hand-overs", syncOn);
+                    Mark("a wait alone", syncOn, "F3");
+                    Mark("another wait alone", syncOn, "F3");
+                    FluidSim.PassDone = what => Mark(what, syncOn, "F3");
+                }
                 if (S.Step)
                 {
+                    // ((p206) a window that takes this frame holds, in its steps until it next takes, the boxes these takes
+                    // note of the finer windows: FluidSim.NoteTaken)
+                    foreach (var w in Windows) if (Tune.TakeOnTurn < 0.5f || TakesNow(w, false)) w.Sim.BeginTaken();
                     // standing windows of the follower's size keep what it leaves behind; then every window takes from
                     // the windows of half its cell size inside it
                     if (Chase != null)
@@ -3621,6 +4273,12 @@ namespace SmokeLab
                         for (int i = 0; i < keepers.Count; i++)
                         {
                             var k = keepers[i];
+                            // ((p213b, Tune.TrailGoingFilled) one merged away goes on taking the follower's coarsest window
+                            // where they meet, until it goes: merged as soon as it was made (MergeOldest, with one or two
+                            // trail windows), its box is the one the rocket is climbing through, and the smoke laid there in
+                            // its last second was missing from it, drawn in front of that window's there, and from the
+                            // merged window, which takes it: session 450's l1, a gap of 56 to 112 m every 300 m of trail)
+                            if (k.Retire >= 0f && !k.Asleep && Tune.TrailGoingFilled > 0.5f && top != null && top != Chase && top.Sim.H == k.Sim.H) k.TakeFrom(top);
                             if (k.Asleep || k.Retire >= 0f) continue;
                             if (Site != null)
                                 foreach (var x in Windows)
@@ -3629,10 +4287,17 @@ namespace SmokeLab
                             if (top != null && top != Chase && top.Sim.H == k.Sim.H && k.TakeFrom(top)) k.Quiet = 0f;
                         }
                     }
+                    SeamBands();          // (p202: the bands first, from what the windows behind hold after their steps)
                     foreach (var w in Windows)
+                    {
+                        if (w.Asleep || w.Retire >= 0f) continue;
+                        if (Tune.TakeOnTurn > 0.5f && !TakesNow(w)) continue;
+                        if (Tune.NestShare > 0.5f && ShareNests(w)) continue;
                         foreach (var f in Windows)
-                            if (f != w && !w.Asleep && w.Retire < 0f && f.Sim.H < w.Sim.H && w.TakeFrom(f)) w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
+                            if (f != w && f.Sim.H < w.Sim.H && w.TakeFrom(f)) w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
+                    }
                 }
+                FluidSim.PassDone = null;
                 TickMark("hand-overs");
                 if (Windows.Count > 0) Mark("hand-overs", Windows[0].Sim.Vel.Tex);
                 for (int i = Windows.Count - 1; i >= 0 && !S.Hold; i--)
@@ -3653,13 +4318,17 @@ namespace SmokeLab
                 // turn never fell on a lighting frame would stay dark), and the windows take different frames for it.
                 bool lighting = false;
                 int every = Mathf.Max(1, S.LightEvery);
+                LitLessNow = 0; LitNow = 0;
                 foreach (var w in Windows)
                 {
                     // (a trail window's smoke changes slowly and is far off: it is lit on every fourth of its turns, but
                     // always on its first, or it would stand unlit for seconds)
-                    int ev = every * (w.LitOnce && keepers.Contains(w) && !(w.GentleFirst && w.Age < 1.5f) ? 4 : 1);
+                    // ((p244f) and an unseen nest's on every fourth: Tune.UnseenLight)
+                    bool litLess = w.LitOnce && !w.SeenView;
+                    int ev = every * ((w.LitOnce && keepers.Contains(w) && !(w.GentleFirst && w.Age < 1.5f)) || litLess ? 4 : 1);
+                    if (litLess && !w.Asleep && w.Due) LitLessNow++;
                     w.Lit = S.Relight && w.Due && !w.Asleep && (w.Turns++ % ev == 0 || !w.LitOnce);
-                    if (w.Lit) w.LitOnce = true;
+                    if (w.Lit) { w.LitOnce = true; LitNow++; }
                     lighting |= w.Lit;
                 }
                 if (lighting)
@@ -3720,6 +4389,8 @@ namespace SmokeLab
                             if (w.Lit && !w.Asleep)
                                 w.Light.Probe(w.Sim.H.ToString("0.#") + (w == Site ? "m site" : w == Chase ? "m follower" : IsOuter(w) ? "m outer" : keepers.Contains(w) ? "m trail" : "m own") + "#" + w.Serial, Frames);
                 }
+                // (p215: the next window's volumes made ahead, a few a frame, after this frame's windows were made)
+                if (Tune.MakeAhead > 0.5f) Atlas.Ahead(Mathf.RoundToInt(Tune.MakeAhead));
                 TickMark("lit"); TickEnd();
             }
             catch (Exception e)
@@ -3755,6 +4426,12 @@ namespace SmokeLab
                 // while the load was still rising (ksp/build/run_s46 f1, run_s47 k1). Not while a film is taken (its
                 // frames must all be drawn alike), and not measured at all while frames are fast at full size.
                 bool timing = false;
+                // (p243, Tune.GuardCardClock) Where it can be, the pass is timed on the graphics card's own clock (CardClock):
+                // every frame it is drawn, the processor never waiting, and the guard takes the middle of the last few times
+                // when it comes to choose. 2: timed both ways, the guard going by the wait as before, the log giving both.
+                bool clock = Tune.GuardCardClock > 0.5f && S.Adaptive && Time.captureFramerate == 0 && CardClock.Ready;
+                bool clockOnly = clock && Tune.GuardCardClock < 1.5f;
+                if (clock) CardClock.Gather(Time.unscaledTime);
                 if (!S.Adaptive || Time.captureFramerate > 0) guardScale = 1f;
                 else
                 {
@@ -3770,8 +4447,9 @@ namespace SmokeLab
                         && (guardScale < 1f || ms > Tune.GuardFast) && (frameMs > 1.25f * timedFrame || frameMs < 0.75f * timedFrame))
                     { timing = true; guardEvery = 2f; }
                     if (timing) { nextTiming = now + 2f; lastTiming = now; timedFrame = frameMs; }
-                    // (how long frames are, the frames the pass is timed in left out: timing it makes that frame longer)
-                    else if (ms < 250f) frameMs = frameMs <= 0f ? ms : Mathf.Lerp(frameMs, ms, 0.1f);
+                    // (how long frames are, the frames the pass is timed in left out: timing it makes that frame longer; not on
+                    // the card's own clock, p243)
+                    if ((!timing || clockOnly) && ms < 250f) frameMs = frameMs <= 0f ? ms : Mathf.Lerp(frameMs, ms, 0.1f);
                 }
                 int w = Mathf.Max(64, Mathf.RoundToInt(cam.pixelWidth * S.RenderScale * guardScale)), h = Mathf.Max(36, Mathf.RoundToInt(cam.pixelHeight * S.RenderScale * guardScale));
                 var depth = S.Depth ? Shader.GetGlobalTexture("_CameraDepthTexture") : null;
@@ -3780,12 +4458,20 @@ namespace SmokeLab
                 bool tubes = false;
                 if (trails)
                 {
-                    try { tubes = Tubes.Prepare(cam, w, h); }
+                    try
+                    {
+                        if (Tune.PicKeepersOut > 0.5f) { boxesNoKeepers.Clear(); foreach (var x in Windows) if (!keepers.Contains(x)) boxesNoKeepers.Add(x); }
+                        Tubes.SetBoxes(Tune.PicKeepersOut > 0.5f ? boxesNoKeepers : Windows); tubes = Tubes.Prepare(cam, w, h); Tubes.TakeFrom(keepers);
+                    }
                     catch (Exception e) { TubesFailed(e); }
                 }
                 if (!anyAwake) return tubes && DrawTubesAlone(cam, src, dst, w, h, depth, linear);
 
                 RenderTexture acc = null, aux = null;
+                // (p254, Tune.SeaFlakes) a blast at sea's water drawn as its flakes, first: the march and all after it take the host's
+                // depth with them in it, and stop at them
+                var hostDepth = depth;
+                depth = DrawSeaFlakes(cam, depth, w, h);
                 Mark("the game's own picture", src);
                 order.Clear(); parts.Clear();
                 if (S.OnePass)
@@ -3808,7 +4494,8 @@ namespace SmokeLab
                     // that had not been handed it yet, and for a second the trail under the nozzles was not there:
                     // ksp/build/run_s77, gap_launch.) The far pass leaves the near pass's boxes alone (View: leave).
                     farOrder.Clear(); ranked.Clear();
-                    foreach (var win in Windows) { win.Pass = 0; if (!win.Asleep) { win.Near = win.Distance(eye); ranked.Add(win); } }
+                    // (Tune.PicFinerOut, tests: windows of finer cells than that left out, their coarser windows' copies drawn)
+                    foreach (var win in Windows) { win.Pass = 0; win.LeftAlone = false; win.HeldBy = 0; if (!win.Asleep) { win.Near = win.Distance(eye); if (!(Tune.PicFinerOut > 0f && win.Sim.H < Tune.PicFinerOut) && !(Tune.PicKeepersOut > 0.5f && keepers.Contains(win))) ranked.Add(win); } }
                     for (int turn = 0; turn < 4; turn++)
                         foreach (var kv in outer) if (!kv.Key.Asleep && !kv.Value.Asleep && kv.Value.Near > kv.Key.Near) kv.Value.Near = kv.Key.Near;
                     float chaseNear = Chase != null && Chase.Age < Tune.FollowerSettle ? -0.5f : -2f;      // (a new follower's chain after the standing one's: Rank)
@@ -3823,9 +4510,56 @@ namespace SmokeLab
                     // one distance, its finest windows first, so that what is left to the far pass is its coarsest.
                     for (int turn = 0; turn < 4; turn++)
                         foreach (var kv in outer) if (!kv.Key.Asleep && !kv.Value.Asleep && kv.Key.Near > kv.Value.Near) kv.Key.Near = kv.Value.Near;
+                    // (p214, Tune.UnseenLast) And a nest the camera sees nothing of after every nest it sees some of, the
+                    // follower's too, so that it takes a place in a pass only if one is left. Session 449's tf at 60 s, a Kerbal
+                    // X 15.8 km up seen from the ground 3.2 km from the pad: the two passes' fourteen places held the six
+                    // windows round the pad, the standing chain's and two burning boosters', all below the picture's foot,
+                    // and the four newest trail windows, of 8 and 16 m cells under the follower's, were not drawn: the trail
+                    // there was drawn from the trail windows of 32 to 128 m cells that hold their copies (ksp/build/in_view.py).
+                    foreach (var win in ranked) win.SeenNow = Tune.UnseenLast < 0.5f || !win.Unseen(cam);
+                    if (Tune.UnseenLast > 0.5f)
+                        for (int turn = 0; turn < 4; turn++)
+                            foreach (var kv in outer)
+                                if (!kv.Key.Asleep && !kv.Value.Asleep && kv.Key.SeenNow != kv.Value.SeenNow) kv.Key.SeenNow = kv.Value.SeenNow = true;
+                    // (p244, Tune.UnseenPace) And whether it sees anything of the nest in a view widened by UnseenWiden, for the
+                    // steps: a nest it sees nothing of is stepped at its longest step's pace (the tick's windows' state). Every
+                    // window awake, whether drawn or not; a window asleep or just made counts as seen.
+                    // ((p244b) And as seen: a window anything feeds, and one whose box meets the follower's coarsest window's (the
+                    // follower's own nest, and the newest trail windows, which take its copy at their steps): the follower's outer
+                    // windows move only when they step, so that, held back, they fell behind it and the smoke it let out outside
+                    // their boxes was lost, and the trail windows made from them came out 280 to 300 m apart where 264, and
+                    // thinner. Session 558.) ((p244d) And one that holds an explosive's fireball in its first half minute (SetSources'
+                    // ballR): laid in a fifth of a second, it burns for twenty, and how it burns, mixes and rises goes by the length
+                    // of its steps; paced at 1/15 s, it kept half as much soot again (sessions 560, 561, 564). (p244c) Or one fed
+                    // within the last Tune.UnseenQuiet seconds, 0 since session 563: at 30 s, next to none was ever paced.)
+                    // ((p244e, Tune.UnseenGround 0) And one standing on the ground: a pad's cloud paced came out with a quarter to
+                    // four fifths more of itself over 0.05/m, in six launches of six (sessions 559, 565): the air's mixing goes by
+                    // the length of its steps.)
+                    var chaseTop = Chase != null && !Chase.Asleep && Windows.Contains(Chase) ? Coarsest(Chase) : null;
+                    foreach (var win in Windows)
+                        win.SeenWide = win.Asleep || Tune.UnseenPace < 0.5f || win.Fed > 0 || win.Quiet < Tune.UnseenQuiet || win.Sim.BallR > 0f
+                                       || (Tune.UnseenGround < 0.5f && win.Sim.Ground)
+                                       || (chaseTop != null && (win == chaseTop || Meets(win, chaseTop)))
+                                       || !win.Unseen(cam, Mathf.Max(1f, Tune.UnseenWiden));
+                    if (Tune.UnseenPace > 0.5f)
+                        for (int turn = 0; turn < 4; turn++)
+                            foreach (var kv in outer)
+                                if (!kv.Key.Asleep && !kv.Value.Asleep && kv.Key.SeenWide != kv.Value.SeenWide) kv.Key.SeenWide = kv.Value.SeenWide = true;
+                    // (p244f, Tune.UnseenLight) And for the lighting, whatever feeds it: a nest the camera sees nothing of in the
+                    // widened view is lit on every fourth of its turns, as a trail window always is. Its light is its picture's
+                    // alone (the air's own cooling reads its own opacity, coarsen.comp; the shadow on the scene is worked out over
+                    // the windows drawn, sunshade.comp), so its air goes on as it would; a camera turning to it finds it lit on its
+                    // next turn, the widened view a little ahead of that.
+                    foreach (var win in Windows) win.SeenView = win.Asleep || Tune.UnseenLight < 0.5f || !win.Unseen(cam, Mathf.Max(1f, Tune.UnseenWiden));
+                    if (Tune.UnseenLight > 0.5f)
+                        for (int turn = 0; turn < 4; turn++)
+                            foreach (var kv in outer)
+                                if (!kv.Key.Asleep && !kv.Value.Asleep && kv.Key.SeenView != kv.Value.SeenView) kv.Key.SeenView = kv.Value.SeenView = true;
                     ranked.Sort(ByNearness);
                     // (Tune.PassMost, for tests: fewer windows in the near pass, the rest far, p128)
                     int nearMost = Mathf.Clamp(Mathf.RoundToInt(Tune.PassMost), 1, SmokeView.Max);
+                    if (Tune.PassJoin > 0.5f && ranked.Count > nearMost) JoinPasses(nearMost, Chase != null && !Chase.Asleep ? chaseNear : 0f);
+                    else
                     for (int i = 0; i < ranked.Count && i < nearMost + SmokeView.Max; i++)
                     {
                         ranked[i].Pass = i < nearMost ? 1 : 2;
@@ -3833,14 +4567,20 @@ namespace SmokeLab
                     }
                     // (each pass wants its windows finest cells first, and of equals the follower, then the standing one)
                     order.Sort(ByFineness); farOrder.Sort(ByFineness);
+                    // (2026-12-16) No window left to draw, though some are awake (Tune.PicFinerOut, for tests, can leave out
+                    // every one): only the trails. View.Draw takes its first window as the frame's own (wins[0]), and with none
+                    // the drawing stopped after an error and the old engine made the flight's smoke (session 427's n9E).
+                    if (order.Count == 0) { FreeFlakes(); return tubes && DrawTubesAlone(cam, src, dst, w, h, hostDepth, linear); }
                     acc = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
                     acc.filterMode = FilterMode.Bilinear;
                     aux = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
                     aux.filterMode = FilterMode.Point;
-                    viewPass.Detail = S.Detail; viewPass.Bumps = Tune.LumpBumps; viewPass.Veil = Tune.LumpVeil; viewPass.VeilCut = Tune.LumpVeilCut; viewPass.Halo = Tune.LumpHalo; viewPass.Fade = Tune.LumpFade; viewPass.Face = Tune.LumpFace; viewPass.LumpSkip = Tune.LumpSkip; viewPass.SkinK = Tune.LumpSkinK; viewPass.Warp = Tune.LumpWarp; viewPass.Crease = Tune.LumpCrease; viewPass.WarpScale = Tune.LumpWarpScale; viewPass.Frames = Tune.OtherFrames; viewPass.SoftGive = Tune.SoftGive; viewPass.Ragged = Mathf.Clamp(Tune.SeamRagged, 0f, 4f); viewPass.RagLen = Mathf.Clamp(Tune.SeamRagLen, 0.25f, 8f); viewPass.SameDeep = Tune.SameDeep; viewPass.SameBand = Tune.SameBand;
+                    viewPass.Detail = S.Detail; viewPass.Bumps = Tune.LumpBumps; viewPass.Veil = Tune.LumpVeil; viewPass.VeilCut = Tune.LumpVeilCut; viewPass.Halo = Tune.LumpHalo; viewPass.Fade = Tune.LumpFade; viewPass.Face = Tune.LumpFace; viewPass.LumpSkip = Tune.LumpSkip; viewPass.SkinK = Tune.LumpSkinK; viewPass.Warp = Tune.LumpWarp; viewPass.Crease = Tune.LumpCrease; viewPass.WarpScale = Tune.LumpWarpScale; viewPass.Keep = Tune.LumpKeep; viewPass.KeepW = Tune.LumpKeepW; viewPass.KeepA = Tune.LumpKeepA; viewPass.KeepRamp = Tune.LumpKeepRamp; viewPass.KeepReach = Tune.LumpKeepReach; viewPass.Frames = Tune.OtherFrames; viewPass.SoftGive = Tune.SoftGive; viewPass.Ragged = Mathf.Clamp(Tune.SeamRagged, 0f, 4f); viewPass.RagLen = Mathf.Clamp(Tune.SeamRagLen, 0.25f, 8f); viewPass.SameDeep = Tune.SameDeep; viewPass.SameBand = Tune.SameBand; viewPass.FallSeam = FallSeamNow(); viewPass.TrOnly = Tune.PicTrOnly;
                     viewPass.Blocks = Tune.BlockSkip > 0.5f; viewPass.SunChain = Tune.SunChain > 0.5f; viewPass.ChainTie = Tune.ChainTie; viewPass.TopFade = Tune.TopFade; viewPass.ClearFade = Tune.ClearFade > 0.5f; viewPass.Skip = Tune.EmptySkip; viewPass.Thin = Tune.ThinOut; viewPass.PixK = Tune.PixStep; viewPass.LodK = Tune.FarLod; viewPass.Budget = Tune.RayBudget; viewPass.GlowStep = Tune.GlowStep; viewPass.GlowKeep = Tune.GlowKeep; viewPass.GlowMost = Mathf.Clamp(Mathf.RoundToInt(Tune.GlowMost), 0, 48); viewPass.GlowSub = Tune.GlowSub; viewPass.GlowNear = Tune.GlowNear; viewPass.GlowFine = Tune.GlowFine; viewPass.GlowEdges = Tune.GlowEdges; viewPass.StepK = Tune.StepK; viewPass.Deep = Tune.DeepStep; viewPass.ThinStep = Tune.ThinStep; viewPass.ThinMost = Tune.ThinMost; viewPass.BlockMost = Tune.BlockMost; viewPass.LumpDeep = Tune.LumpDeep; viewPass.StopT = Tune.MarchStop; viewPass.LinK = Tune.ThinLinear; viewPass.Split = Tune.SplitTest; viewPass.Tiny = Tune.TinyStep; viewPass.Jitter = Tune.Jitter > 0.5f;
                     SeaFoamOn(viewPass);                                                    // (p169e, since session 298)
-                    if (timing) { Atlas.Sync(src); guardClock.Reset(); guardClock.Start(); }
+                    viewPass.FaceHeld = Tune.FaceHeld > 0.5f;                               // (p211)
+                    if (timing && !clockOnly) { Atlas.Sync(src); guardClock.Reset(); guardClock.Start(); }
+                    if (clock) CardClock.Before();
                     RenderTexture behind = null, shadeTex = null, farAt = null;
                     int farShade = 0;
                     bool far = farOrder.Count > 0;
@@ -3885,15 +4625,43 @@ namespace SmokeLab
                         // same frame, was near, and the far window's smoke inside that box, a column's whole middle, was left
                         // to a window that did not hold it: for six seconds the cloud's head stood in the sky over nothing,
                         // until a window was made and the order changed. ksp/build/run_s114, v_crash3, frames 1000 to 1310.)
-                        foreach (var n in order)
+                        // ((p210, Tune.FarLeaveMeets, session 430) and only far windows that meet it: one that does not holds no
+                        // copy of its smoke. A trail window of the standing frame, its floor at 520 m, made the far pass leave the
+                        // standing 2 m and 4 m windows' boxes on the pad alone, a crash's windows' smoke in them too, drawn in
+                        // neither pass there: the crash's column cut straight at the 4 m window's east face, session 429's e110f.)
+                        // ((p211, Tune.CrossPass, session 431) Each near window's box left alone by the far windows drawn behind
+                        // it where they meet, of any frame, and by those alone (a mask a box: view.comp): one pass of all the
+                        // windows would draw the near one there, and the far windows drawn in front of it as they are (with
+                        // PassJoin none is). Each such window holds a copy of the near one's state there: a coarser one of its
+                        // frame (Window.TakeFrom), one of another frame (ShareNests, DrawnBefore across the passes). Not one
+                        // of its frame and its cells: those take nothing from each other, one pass draws the point from the
+                        // one it lies deeper inside (view.comp's uSameDeep), and split between the passes they are drawn
+                        // both, as before.)
+                        leaveMask.Clear();
+                        if (Tune.CrossPass > 0.5f)
+                            foreach (var n in order)
+                            {
+                                int m = 0;
+                                for (int j = 0; j < farOrder.Count && j < SmokeView.Max; j++)
+                                {
+                                    var f = farOrder[j];
+                                    if (ByFineness(n, f) < 0 && Meets(n, f) && !(f.SameFrame(n) && Mathf.Abs(f.Sim.H - n.Sim.H) < 0.01f * n.Sim.H)) m |= 1 << j;
+                                }
+                                if (m != 0) { leave.Add(n); leaveMask.Add(m); n.LeftAlone = true; n.HeldBy = m; }
+                            }
+                        else
                         {
-                            bool copy = false, own = false;
-                            foreach (var f in farOrder)
-                                if (f.SameFrame(n)) { if (n.Sim.H < f.Sim.H - 1e-3f) copy = true; else own = true; }
-                            if (copy && !own) leave.Add(n);
+                            bool meetsOnly = Tune.FarLeaveMeets > 0.5f;
+                            foreach (var n in order)
+                            {
+                                bool copy = false, own = false;
+                                foreach (var f in farOrder)
+                                    if (f.SameFrame(n) && (!meetsOnly || Meets(n, f))) { if (n.Sim.H < f.Sim.H - 1e-3f) copy = true; else own = true; }
+                                if (copy && !own) { leave.Add(n); leaveMask.Add((1 << SmokeView.Max) - 1); n.LeftAlone = true; n.HeldBy = (1 << SmokeView.Max) - 1; }
+                            }
                         }
                         viewPass.Draw(behind, farAt != null ? farAt : aux, cam, farOrder, depth, false, null, null, leave, false, null, farShade, null, farAt != null,
-                                      null, -1, false, tubes);
+                                      null, -1, false, tubes, leaveMask);
                         if (profiling) Mark("the smoke's far picture (" + farOrder.Count + " windows)", behind);
                     }
                     int trailX = -1;
@@ -3921,10 +4689,22 @@ namespace SmokeLab
                     if (Tune.GlowRank > 0.5f && glows.Count > 0) RankGlows(cam, eye);          // (p103)
                     for (int rep = 0; rep < Mathf.Max(1, S.DrawX); rep++) viewPass.Draw(acc, aux, cam, order, depth, S.DrawFlame && !HostFlames, behind, glows, null, S.DrawFlame && Tune.SmokyCores > 0.5f, shadeTex, shadeTex != null ? 1 : 0, farAt, false, far ? farOrder : null, trailX, !far);
                     if (shadeTex != null) RenderTexture.ReleaseTemporary(shadeTex);
+                    if (clock) CardClock.After();
+                    float took = -1f;
                     if (timing)
                     {
-                        Atlas.Sync(acc);
-                        PictureMs = (float)guardClock.Elapsed.TotalMilliseconds;
+                        float waited = -1f, onCard = clock ? CardClock.Recent(Time.unscaledTime, 1f) : -1f;
+                        if (!clockOnly) { Atlas.Sync(acc); waited = (float)guardClock.Elapsed.TotalMilliseconds; }
+                        if (clock && !clockOnly)
+                            happened += "the pass timed " + waited.ToString("F1") + " ms by waiting, " + (onCard >= 0f ? onCard.ToString("F1") : "-") +
+                                        " on the card's clock (newest " + CardClock.Newest.ToString("F1") + "); ";
+                        took = clockOnly ? onCard : waited;
+                        // (none on the card's clock yet, a moment after the smoke came into view: timed again the next frame)
+                        if (took < 0f) { nextTiming = 0f; timing = false; }
+                    }
+                    if (timing)
+                    {
+                        PictureMs = took;
                         // the pass's cost goes with the picture's pixels: the size that would bring it to the budget,
                         // most of the way there at once (and no fiddling over a few hundredths)
                         // (The pass's share of the frame: what is left of the frame aimed at after everything else in it, the
@@ -3989,6 +4769,10 @@ namespace SmokeLab
                     if (acc != null) RenderTexture.ReleaseTemporary(acc);
                     acc = next;
                 }
+                // (p226, Tune.EarthDots) an explosive's earth drawn as its clods, over and under the smoke's picture
+                acc = DrawEarthDots(cam, acc, depth, w, h);
+                // (p254) and a blast at sea's flakes under the smoke's picture
+                acc = LayFlakes(acc, w, h);
                 // a small copy of the smoke's own picture, for the test log (Describe reads it back)
                 if (lastSmoke == null)
                 {
@@ -4008,12 +4792,14 @@ namespace SmokeLab
                 RenderTexture.ReleaseTemporary(done);
                 RenderTexture.ReleaseTemporary(scene);
                 RenderTexture.ReleaseTemporary(acc);
+                FreeFlakes();
                 DrawMs = Mathf.Lerp(DrawMs, (float)watch.Elapsed.TotalMilliseconds, 0.05f);
                 return true;
             }
             catch (Exception e)
             {
                 broken = true;
+                FreeFlakes();
                 Debug.LogError("[SmokeLab] drawing stopped after an error: " + e);
                 return false;
             }
@@ -4076,7 +4862,210 @@ namespace SmokeLab
             return false;
         }
 
+        // (p254, Tune.SeaFlakes) a blast at sea's flakes this frame: their samples (light and cover; depth and 1 / shade), the host's
+        // depth with them in it, the part of the smoke's picture they cover and that picture's size and samples a pixel across
+        RenderTexture flakeC, flakeZ, flakeM;
+        Vector4 flakeRect, flakePic;
+        Kernel flakeMerge, flakeLay;
+        bool flakesSaid;
+        int flakeProbeNext;
+        float flakeProbeAge;
+        static readonly float[] FlakeProbeAt = { 0.5f, 1f, 2f, 3f, 4f, 6f, 8f, 1e9f };
+
+        /// <summary>
+        /// (p254, Tune.SeaFlakes) A blast at sea's water drawn as its flakes before the smoke (SprayParts.DrawFlakes) in the part
+        /// of the smoke's picture (<paramref name="w"/> by <paramref name="h"/>) its blasts' boxes fall in, Tune.SeaFlakesSS samples
+        /// a pixel across (fewer where that would be more than Tune.SeaFlakesBudget samples); and the host's depth with them in it
+        /// (seaflake.comp MODE 0), which the march and all after it take for the host's, so that the smoke stops at them as at a
+        /// surface. LayFlakes lays them under the smoke's picture. The host's depth as it was where none is drawn; after an error,
+        /// never again this game (logged once).
+        /// </summary>
+        Texture DrawSeaFlakes(Camera cam, Texture depth, int w, int h)
+        {
+            FreeFlakes();
+            if (!SprayParts.FlakesOn || Kernels == null) return depth;
+            float x0 = w, y0 = h, x1 = 0f, y1 = 0f, zn = 1e9f, zf = 0f, age = 0f;
+            bool any = false;
+            foreach (var sp in Spouts)
+            {
+                if (sp == null || sp.Parts == null || !sp.Parts.Flakes) continue;
+                float a0, b0, a1, b1, n0, f0;
+                if (!sp.Parts.FlakeBox(cam, w, h, out a0, out b0, out a1, out b1, out n0, out f0)) continue;
+                any = true; age = sp.Parts.Age;
+                x0 = Mathf.Min(x0, a0); y0 = Mathf.Min(y0, b0); x1 = Mathf.Max(x1, a1); y1 = Mathf.Max(y1, b1); zn = Mathf.Min(zn, n0); zf = Mathf.Max(zf, f0);
+            }
+            if (!any) return depth;
+            try
+            {
+                if (flakeMerge == null) { flakeMerge = Kernels.Get("seaflake_mode0"); flakeLay = Kernels.Get("seaflake_mode1"); }
+                // (the part in steps of 128 pixels: a temporary picture of a new size is made afresh, and the box grows each frame)
+                int qx0 = Mathf.Clamp(Mathf.FloorToInt(x0 / 128f) * 128, 0, w - 1), qy0 = Mathf.Clamp(Mathf.FloorToInt(y0 / 128f) * 128, 0, h - 1);
+                int qx1 = Mathf.Clamp(Mathf.CeilToInt(x1 / 128f) * 128, qx0 + 1, w), qy1 = Mathf.Clamp(Mathf.CeilToInt(y1 / 128f) * 128, qy0 + 1, h);
+                x0 = qx0; y0 = qy0;
+                int rw = qx1 - qx0, rh = qy1 - qy0;
+                int ss = Mathf.Clamp(Mathf.RoundToInt(Tune.SeaFlakesSS), 1, 4);
+                while (ss > 1 && (float)rw * rh * ss * ss > Tune.SeaFlakesBudget) ss--;
+                bool rev = SystemInfo.usesReversedZBuffer;
+                flakeRect = new Vector4(x0, y0, rw, rh);
+                flakePic = new Vector4(w, h, ss, rev ? 1f : 0f);
+                flakeC = RenderTexture.GetTemporary(rw * ss, rh * ss, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                flakeZ = RenderTexture.GetTemporary(rw * ss, rh * ss, 0, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+                flakeC.filterMode = FilterMode.Point; flakeZ.filterMode = FilterMode.Point;
+                Graphics.SetRenderTarget(flakeZ); GL.Clear(false, true, Color.clear);
+                Graphics.SetRenderTarget(flakeC); GL.Clear(true, true, Color.clear);
+                var dpar = new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, rev ? 1f : 0f);
+                foreach (var sp in Spouts) if (sp != null && sp.Parts != null && sp.Parts.Flakes) sp.Parts.DrawFlakes(cam, flakeC, flakeZ, depth, dpar, flakeRect, flakePic, zn, zf);
+                if (!flakesSaid)
+                {
+                    flakesSaid = true;
+                    Debug.Log("[SmokeLab] a blast at sea's water drawn as its flakes (p254): " + Mathf.Clamp(Mathf.Round(Tune.SeaFlakesPer), 1f, 64f) + " a parcel, over "
+                              + rw + " by " + rh + " of the smoke's " + w + " by " + h + " pixels, " + ss + " samples a pixel across, " + zn.ToString("F0") + " to "
+                              + zf.ToString("F0") + " m deep" + (depth != null ? ", the host's depth " + depth.width + " by " + depth.height : ", no host depth")
+                              + (rev ? ", reversed" : ""));
+                }
+                try { ProbeFlakes(age); } catch (Exception e) { Debug.LogWarning("[SmokeLab] the flakes' probe (p254): " + e.Message); }
+                if (depth == null) return null;
+                flakeM = RenderTexture.GetTemporary(depth.width, depth.height, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
+                flakeM.filterMode = FilterMode.Point;
+                flakeMerge.Flat("uFlakeC", flakeC).Flat("uFlakeZ", flakeZ).V("uRect", flakeRect).V("uPic", flakePic).I3("uRes", depth.width, depth.height, 0)
+                          .Flat("uDepth", depth).V("uDepthPar", dpar).RunFlat(flakeM);
+                return flakeM;
+            }
+            catch (Exception e)
+            {
+                SprayParts.FlakesBroken = true;
+                Debug.LogError("[SmokeLab] a blast at sea's water is no longer drawn as its flakes, after an error (p254): " + e);
+                FreeFlakes();
+                return depth;
+            }
+        }
+
+        /// <summary>(p254) The smoke's picture <paramref name="acc"/> with this frame's flakes under it (seaflake.comp MODE 1): a new
+        /// picture in its place (acc released), or acc as it was where none were drawn.</summary>
+        RenderTexture LayFlakes(RenderTexture acc, int w, int h)
+        {
+            if (acc == null || flakeC == null || flakeLay == null) return acc;
+            RenderTexture next = null;
+            try
+            {
+                next = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                next.filterMode = acc.filterMode;
+                flakeLay.Flat("uSmoke", acc).Flat("uFlakeC", flakeC).Flat("uFlakeZ", flakeZ).V("uRect", flakeRect).V("uPic", flakePic).I3("uRes", w, h, 0).RunFlat(next);
+                RenderTexture.ReleaseTemporary(acc);
+                return next;
+            }
+            catch (Exception e)
+            {
+                SprayParts.FlakesBroken = true;
+                Debug.LogError("[SmokeLab] a blast at sea's flakes are no longer laid with the smoke, after an error (p254): " + e);
+                if (next != null) RenderTexture.ReleaseTemporary(next);
+                return acc;
+            }
+        }
+
+        void FreeFlakes()
+        {
+            if (flakeC != null) { RenderTexture.ReleaseTemporary(flakeC); flakeC = null; }
+            if (flakeZ != null) { RenderTexture.ReleaseTemporary(flakeZ); flakeZ = null; }
+            if (flakeM != null) { RenderTexture.ReleaseTemporary(flakeM); flakeM = null; }
+        }
+
+        /// <summary>(p254, for tests: Tune.SeaFlakesProbe) At a blast's FlakeProbeAt ages, its flakes' samples read back (slow) and
+        /// logged: how many of the part are covered, and their light.</summary>
+        void ProbeFlakes(float age)
+        {
+            if (Tune.SeaFlakesProbe < 0.5f || flakeC == null) return;
+            if (age < flakeProbeAge) flakeProbeNext = 0;
+            flakeProbeAge = age;
+            if (age < FlakeProbeAt[flakeProbeNext]) return;
+            while (age >= FlakeProbeAt[flakeProbeNext]) flakeProbeNext++;
+            var tex = new Texture2D(flakeC.width, flakeC.height, TextureFormat.RGBAHalf, false, true);
+            var old = RenderTexture.active;
+            RenderTexture.active = flakeC;
+            tex.ReadPixels(new Rect(0, 0, flakeC.width, flakeC.height), 0, 0, false);
+            RenderTexture.active = old;
+            var raw = tex.GetRawTextureData<ushort>();
+            long n = raw.Length / 4, covered = 0;
+            double lum = 0, most = 0;
+            for (long i = 0; i < n; i++)
+            {
+                if (Mathf.HalfToFloat(raw[(int)(4 * i + 3)]) < 0.5f) continue;
+                covered++;
+                double l = 0.2126 * Mathf.HalfToFloat(raw[(int)(4 * i)]) + 0.7152 * Mathf.HalfToFloat(raw[(int)(4 * i + 1)]) + 0.0722 * Mathf.HalfToFloat(raw[(int)(4 * i + 2)]);
+                lum += l; if (l > most) most = l;
+            }
+            UnityEngine.Object.Destroy(tex);
+            Debug.Log("[SmokeLab] a blast at sea's flakes at " + age.ToString("F2") + " s: " + covered + " of " + n + " samples covered ("
+                      + (n > 0 ? 100.0 * covered / n : 0).ToString("F1") + "%), their light " + (covered > 0 ? lum / covered : 0).ToString("F0") + " cd/m2 on the mean, "
+                      + most.ToString("F0") + " at most (p254)");
+        }
+
         RenderTexture lastSmoke, lastCost;
+        Kernel underlay;                // (p226) lays the earth's clods with the smoke's picture
+        bool dotsBroken;                // (p226) after an error drawing them: never again this flight
+
+        /// <summary>
+        /// (p226, Tune.EarthDots) An explosive's earth drawn as its clods (SprayParts.DrawDots) and laid with the smoke's
+        /// picture <paramref name="acc"/> (underlay.comp: those nearer the camera than their crater over it, the rest under
+        /// it): a new picture in its place (acc released), or acc as it was where no earth flies. Its pictures are the
+        /// smoke's size, <paramref name="w"/> by <paramref name="h"/>; after an error, the smoke's alone (logged once).
+        /// </summary>
+        RenderTexture DrawEarthDots(Camera cam, RenderTexture acc, Texture depth, int w, int h)
+        {
+            if (acc == null || dotsBroken || Kernels == null) return acc;
+            bool any = false;
+            if (Tune.EarthDots >= 0.5f) foreach (var sp in Spouts) if (sp != null && sp.Parts != null && sp.Parts.Dots) { any = true; break; }
+            bool foam = Tune.SeaFoamField > 0.5f && FoamField() != null;       // (p235: the sea's foam fields, under the smoke)
+            if (!any && !foam) return acc;
+            RenderTexture front = null, back = null, next = null, bins = null;
+            try
+            {
+                if (underlay == null) underlay = Kernels.Get("underlay");
+                front = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                back = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                front.filterMode = FilterMode.Point; back.filterMode = FilterMode.Point;
+                Graphics.SetRenderTarget(front); GL.Clear(false, true, Color.clear);
+                Graphics.SetRenderTarget(back); GL.Clear(false, true, Color.clear);
+                var dpar = new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f);
+                // (p230b, Tune.DotsOcclude) the dots hiding those behind them: first each pixel's optical depth into four bins of
+                // depth round the newest blast's crater (two in front of it, two behind, a bin as deep as its reach), then each
+                // dot's light let through by those in front of it
+                bool occ = any && Tune.DotsOcclude > 0.5f;
+                var occV = Vector4.zero;
+                if (occ)
+                {
+                    Spout s0 = null;
+                    foreach (var sp in Spouts) if (sp != null && sp.Parts != null && sp.Parts.Dots) s0 = sp;
+                    var ct = cam.transform;
+                    float zs = Vector3.Dot((Vector3)(s0.World - (Vector3d)ct.position), ct.forward);
+                    occV = new Vector4(1f, 0f, zs, Mathf.Max((s0.Land ? 2f : 1f) * s0.Reach, 2f));
+                    bins = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                    bins.filterMode = FilterMode.Point;
+                    Graphics.SetRenderTarget(bins); GL.Clear(false, true, Color.clear);
+                    foreach (var sp in Spouts) if (sp != null && sp.Parts != null && sp.Parts.Dots) sp.Parts.DrawDots(cam, bins, back, depth, dpar, occV, null);
+                    occV.y = 1f;
+                }
+                if (any) foreach (var sp in Spouts) if (sp != null && sp.Parts != null && sp.Parts.Dots) sp.Parts.DrawDots(cam, front, back, depth, dpar, occV, bins);
+                if (foam) foreach (var fo in Foams) if (fo != null && !fo.Done && fo.Body == FlightGlobals.currentMainBody) fo.Draw(cam, front, back, depth, dpar, FoamLight(fo), bins, occ);
+                next = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                next.filterMode = acc.filterMode;
+                underlay.Flat("uSmoke", acc).Flat("uFront", front).Flat("uBack", back).I3("uRes", w, h, 0).V("uLay", new Vector4(occ ? 1f : 0f, 0f, 0f, 0f)).RunFlat(next);
+                RenderTexture.ReleaseTemporary(front); RenderTexture.ReleaseTemporary(back);
+                if (bins != null) { RenderTexture.ReleaseTemporary(bins); bins = null; }
+                RenderTexture.ReleaseTemporary(acc);
+                return next;
+            }
+            catch (Exception e)
+            {
+                dotsBroken = true;
+                Debug.LogError("[SmokeLab] an explosive's earth is no longer drawn as its clods, after an error (p226): " + e);
+                if (front != null) RenderTexture.ReleaseTemporary(front);
+                if (back != null) RenderTexture.ReleaseTemporary(back);
+                if (next != null) RenderTexture.ReleaseTemporary(next);
+                if (bins != null) RenderTexture.ReleaseTemporary(bins);
+                return acc;
+            }
+        }
         int lastCostW, lastCostH;                           // the size of the picture lastCost is a small copy of
 
         // (p175, for tests: Tune.ProbePasses) Two pictures and a shade kept for the flight, of the picture's size.
@@ -4137,6 +5126,14 @@ namespace SmokeLab
         }
         /// <summary>The most outer and trail windows stepped in a frame just now (Settings.StepsAFrame, times the card's room to spare).</summary>
         public int StepsNow { get; private set; }
+        /// <summary>(p244) The windows stepped in the last tick, and those of them that would have been due and were not, the camera
+        /// seeing nothing of their nests (Tune.UnseenPace): for the test's lag record.</summary>
+        public int StepsLast { get { return tickSteps; } }
+        /// <summary>(p244f) The windows due this tick that were lit on every fourth of their turns as unseen (h140's lag record).</summary>
+        public int LitLessNow { get; private set; }
+        /// <summary>(h140) The windows lit this tick.</summary>
+        public int LitNow { get; private set; }
+        public int PacedNow { get; private set; }
         static Texture2D lastCostCopy;
 
         /// <summary>
@@ -4266,12 +5263,16 @@ namespace SmokeLab
         {
             var sb = new StringBuilder();
             int n = 0;
+            // ((p202, Tune.PreTake) and again after the next steps, before the hand-overs: tag + "_pre")
+            if (Tune.PreTake > 0.5f && !prefix.EndsWith("_pre")) { preTakeAt = prefix + "_pre"; preTakeTime = time; }
             foreach (var w in Windows)
             {
                 int kind = w == Site ? 0 : w == Chase ? 1 : IsOuter(w) ? 2 : 3;
                 string name = prefix + "_w" + n + (kind == 0 ? "_standing" : kind == 1 ? "_follower" : kind == 2 ? "_outer" : "_other") + ".fld";
                 try { w.Sim.Dump(name, kind, w.Level, time); sb.Append(System.IO.Path.GetFileName(name)).Append(' '); }
                 catch (Exception e) { sb.Append("(window ").Append(n).Append(" not written: ").Append(e.Message).Append(") "); }
+                // (Tune.LightDump: and its light, at the end of its next solve: "light written" in the log)
+                if (Tune.LightDump > 0.5f && w.Light != null) w.Light.DumpTo = System.IO.Path.ChangeExtension(name, null) + "_light.lfd";
                 n++;
             }
             // (p173: a blast at sea's parcels of drops, each where it is and how it goes: ksp/build/parts_plot.py)
@@ -4298,7 +5299,9 @@ namespace SmokeLab
             foreach (var w in Windows)
             {
                 sb.Append("; ").Append(w == Chase ? "follower" : w == Site ? "standing" : IsOuter(w) ? "outer" : "other").Append(" window (").Append(w.Sim.H).Append(" m cells) at ").Append(w.Sim.Origin.ToString("F0"))
-                  .Append(w.Sim.Ground ? " on the ground" : " in the air").Append(w.Asleep ? ", asleep" : "").Append(", ").Append(w.GroundNote()).Append(", sources ").Append(w.Fed)
+                  .Append(w.Sim.Ground ? " on the ground" : " in the air").Append(w.Asleep ? ", asleep" : "")
+                  .Append(w.Presence < 1f ? ", coming in " + w.Presence.ToString("F2") : "")       // (p95's fade-in, p208b)
+                  .Append(", ").Append(w.GroundNote()).Append(", sources ").Append(w.Fed)
                   .Append(", a step ").Append(w.Sim.StepPasses).Append(" passes, lit ").Append(w.LightPasses).Append(" passes");
                 if (FluidSim.Budget)
                     sb.Append(", white smoke by the books: holds ").Append(w.Sim.BNow.ToString("F1")).Append(" kg (").Append(w.Sim.BSolid.ToString("F1")).Append(" of it in solid cells), sources and burning ").Append(w.Sim.BReact.ToString("F1"))
@@ -4346,7 +5349,7 @@ namespace SmokeLab
             SmokeCamera.OffFrames = 0; SmokeCamera.OffMost = 0f;
             // (p143) the missile trails: how many, their nodes, and the last picture's segments, lit nodes and tile entries
             sb.Append("; missile trails ").Append(Tubes.Count).Append(" (").Append(Tubes.NodeCount).Append(" nodes, ").Append(Tubes.Fed).Append(" motors' frames fed")
-              .Append(", ").Append(Tubes.PuffCount).Append(" hits' puffs now, ").Append(Tubes.Puffed).Append(" laid as tubes (").Append(Tubes.Merged).Append(" more into young ones) and ").Append(HitsLaid).Append(" into windows; fires' pushes laid ").Append(FirePushes).Append(", still fires' columns ").Append(Tubes.ColumnCount).Append(Tubes.ColumnCount > 0 ? " (the last fed " + Tubes.ColumnQ.ToString("0") + " kW, its foot " + Tubes.ColumnFoot.ToString("0.0") + " m up, the fire " + Tubes.ColumnR.ToString("0.00") + " m round)" : "")
+              .Append(", ").Append(Tubes.PuffCount).Append(" hits' puffs now, ").Append(Tubes.Puffed).Append(" laid as tubes (").Append(Tubes.Merged).Append(" more into young ones) and ").Append(HitsLaid).Append(" into windows; nest shares made ").Append(SharesMade).Append(", left out ").Append(SharesPruned).Append(", seam bands kept ").Append(BandsMade).Append(", steps holding a finer window's copy ").Append(FluidSim.TakenSteps).Append(" (boxes left out ").Append(FluidSim.TakenDropped).Append(")").Append(", steps holding a seam's copy ").Append(FluidSim.SeamSteps).Append(" (seams left out ").Append(FluidSim.SeamsDropped).Append(")").Append(", takes waited for a step ").Append(TakesWaited).Append(", hand-over passes ").Append(FluidSim.SmokeTakes).Append(" of smoke and ").Append(FluidSim.WindTakes).Append(" of wind by frame ").Append(Frames).Append(", boxed takes ").Append(FluidSim.BoxTakesMade).Append(FluidSim.BoxWhole > 0 ? " over " + (100.0 * FluidSim.BoxCells / FluidSim.BoxWhole).ToString("0.0") + "% of their windows" : "").Append("; fires' pushes laid ").Append(FirePushes).Append(", still fires' columns ").Append(Tubes.ColumnCount).Append(Tubes.ColumnCount > 0 ? " (the last fed " + Tubes.ColumnQ.ToString("0") + " kW, its foot " + Tubes.ColumnFoot.ToString("0.0") + " m up, the fire " + Tubes.ColumnR.ToString("0.00") + " m round)" : "")
               .Append(", leaks' mists ").Append(Tubes.LeakCount).Append(" (").Append(Tubes.LeaksFed).Append(" frames fed")
               .Append(Tubes.LeaksFed > 0 ? ", the last " + Tubes.LeakKgsLast.ToString("F2") + " kg/s of mist evaporating in " + Tubes.LeakEvapLast.ToString("F1") + " s" : "").Append(")")   // (p153)
               .Append(Tubes.Failed ? ", STOPPED after an error" : "").Append("; last picture: ").Append(Tubes.Segments).Append(" segments, ").Append(Tubes.Lit)

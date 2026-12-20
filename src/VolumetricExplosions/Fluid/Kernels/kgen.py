@@ -494,7 +494,7 @@ LIGHT_KERNELS = [
     ("pllight.comp", {}, LIGHT), ("difgather.comp", {}, LIGHT), ("difjacobi.comp", {}, {}), ("difjacobi.comp", {"RESID": 1}, {}), ("difcoarse.comp", {"MODE": 0}, {}), ("difcoarse.comp", {"MODE": 1}, {}),
     ("difrestrict.comp", {}, {}), ("difprolong.comp", {}, {}), ("difcarry.comp", {"MODE": 0}, {}), ("difcarry.comp", {"MODE": 1}, {}),
     ("difsurf.comp", {"MODE": 0}, {}), ("difsurf.comp", {"MODE": 1}, {}), ("difsurf.comp", {"MODE": 2}, {}),
-    ("difsurf.comp", {"MODE": 3}, {}), ("render.comp", {"MSMODE": 2, "LSZ": 1}, LIGHT), ("develop.comp", {"LSZ": 1}, {}), ("composite.comp", {"LSZ": 1}, {}), ("glare.comp", {"LSZ": 1, "MODE": 0}, {}), ("glare.comp", {"LSZ": 1, "MODE": 1}, {}), ("shift4.comp", {}, {}), ("view.comp", {"LSZ": 1}, {}), ("sunshade.comp", {"LSZ": 1}, {}),
+    ("difsurf.comp", {"MODE": 3}, {}), ("render.comp", {"MSMODE": 2, "LSZ": 1}, LIGHT), ("develop.comp", {"LSZ": 1}, {}), ("underlay.comp", {"LSZ": 1}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 0}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 0}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 2}, {}), ("composite.comp", {"LSZ": 1}, {}), ("glare.comp", {"LSZ": 1, "MODE": 0}, {}), ("glare.comp", {"LSZ": 1, "MODE": 1}, {}), ("shift4.comp", {}, {}), ("view.comp", {"LSZ": 1}, {}), ("sunshade.comp", {"LSZ": 1}, {}),
     ("trailprep.comp", {"LSZ": 1}, {}), ("trails.comp", {"LSZ": 1}, {}),       # (p143: the missile trails, Tubes.cs)
     # (p177: the picture pass again for two to five windows, view_nwin2 to view_nwin5: a pass draws with the smallest that holds its windows, View.cs)
     ("view.comp", {"LSZ": 1, "NWIN": 2}, {}), ("view.comp", {"LSZ": 1, "NWIN": 3}, {}), ("view.comp", {"LSZ": 1, "NWIN": 4}, {}), ("view.comp", {"LSZ": 1, "NWIN": 5}, {}),
@@ -599,6 +599,8 @@ SIM_KERNELS = [
     ("mg_smooth.comp", {}, {}), ("mg_residual.comp", {"MODE": 0}, {}), ("mg_residual.comp", {"MODE": 1}, {}),
     ("mg_restrict_beta.comp", {}, {}), ("mg_prolong.comp", {}, {}), ("project.comp", {}, {}), ("sgs.comp", {}, {}), ("sgs_smooth.comp", {}, {}), ("budget.comp", {}, {}), ("budget_src.comp", {}, {}), ("budget_land.comp", {}, {}), ("mix.comp", {}, {}), ("advect_tc.comp", {}, {}), ("shift.comp", {}, {}), ("overlay.comp", {"PAIR": 0}, {}), ("overlay.comp", {"PAIR": 1}, {}),
     ("restrict2.comp", {"KIND": 0}, {}), ("restrict2.comp", {"KIND": 1}, {}), ("adopt.comp", {"PAIR": 0}, {}), ("adopt.comp", {"PAIR": 1}, {}), ("brands.comp", {}, {}),
+    ("across.comp", {"KIND": 0}, {}), ("across.comp", {"KIND": 1}, {}),       # (Tune.NestShare, session 384: two nests where they meet)
+    ("boxcopy.comp", {"PAIR": 0}, {}), ("boxcopy.comp", {"PAIR": 1}, {}),     # (Tune.BoxTakes, session 384: a take's box put back)
     ("vort.comp", {"MODE": 0}, {}), ("vort.comp", {"MODE": 1}, {}),
     ("sprayparts.comp", {"LSZ": 1}, {}), ("spraysmooth.comp", {}, {}),       # (p173: a blast at sea's drops, SprayParts.cs)
 ]

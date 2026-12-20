@@ -44,7 +44,14 @@ namespace VolumetricExplosions
                 // (the share of the part's longest side that reaches as far as wanted: a part smaller than that gives the most it can)
                 Mesh cut = Site.CutPatch(shell, Mathf.Clamp(reach / longest, 0.08f, 0.6f), size, out _, out float got);
                 if (cut == null) return null;
-                var p = new BrandPiece { mesh = cut, size = size, Reach = Mathf.Max(0.1f, got) };
+                // (2026-12-18: and shrunk whole to half again what was wanted, at most. A long part's triangles are long (a 70 m
+                // hull's 8.75 m, its mesh's 1.25 m stretched sevenfold), the share's least 0.08 of its length is 5.6 m, and its
+                // patch of a few of them came out ten metres long and more, a glowing orange strip where a fragment of a quarter
+                // of a metre was wanted (the research folder's sessions 462 to 464); shrunk, the strips were gone (465). A part
+                // of a few metres gives about what was asked, and is left as it is)
+                float fit = reach > 0f && got > 1.5f * reach ? 1.5f * reach / got : 1f;
+                size *= fit;
+                var p = new BrandPiece { mesh = cut, size = size, Reach = Mathf.Max(0.1f, got * fit) };
                 p.holder = new GameObject("VolumetricExplosions burning piece") { layer = 0 };
                 p.tf = p.holder.transform;
                 p.tf.localScale = size;

@@ -1,0 +1,164 @@
+// (Tune.NestShare, session 384) A window takes another window's smoke and wind where that one lies over it and is drawn
+// there in its place, whatever the two windows' frames and cell sizes. Windows of one frame do so every frame
+// (restrict2.comp, overlay.comp); windows of two frames, a standing window's nest and a blast's beside it, did not, and
+// the picture draws each point from the first window whose box holds it: a 2 m standing window hid a 2.5 m blast
+// window's fire wherever its box stood, and the fire ended at a flat face there (session 380, fr2b). Each window now
+// holds, where another frame's window is drawn over it, what that one holds; the window drawn reads it back through its
+// faces from its own outer windows, as a nest's finer window does.
+// Each cell (each face, for the wind) is the mean of uK x uK x uK points in it (uK x uK on a face), each the other
+// volume's value there where the point lies in its box and this volume's own where not; the smoke by mass, as
+// restrict2.comp takes it. uAt + uAx q.x + uAy q.y + uAz q.z: the other volume's cell coordinates of this volume's cell
+// coordinate q (both with a cell's low corner at its index).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "round.glsl"
+uniform ivec3 uDN;          // this (receiving) volume's size
+uniform ivec3 uSrcN;        // the other volume's size
+uniform vec3 uAt, uAx, uAy, uAz;
+uniform int uK;
+// (p202, Tune.SeamBand) Where two windows of other frames with cells alike meet, the one drawn in front keeps a band inside
+// its faces as the one behind's: the one behind takes the front one's only inside that band (uInLo, uInHi: how far inside
+// the other volume's low and high faces a point must lie to count as in its box, its cells; zero: its whole box, as
+// before), and the front one takes the one behind's in the band alone (uBandOn 1: only this volume's cells within uBandLo
+// of its low faces or uBandHi of its high faces take anything; the rest keep their own).
+uniform vec3 uInLo, uInHi;
+uniform int uInOn;
+uniform int uBandOn;
+uniform vec3 uBandLo, uBandHi;
+// (p202b, Tune.SeamDeep) Past the band, the deeper decides: a place is the front window's where it lies as many of its
+// cells in from its faces as it lies in from the other's (its floor not counted on the ground), the other's where it lies
+// deeper in that one. The seam then runs half way across where the two overlap, as overlapping (overset) grids are cut,
+// each point taken from the grid it lies deepest in, away from both windows' faces. uDstV, uSrcV: this volume's cells and the
+// other's, in their windows' cells (1 / R; 1 for the wind).
+uniform int uSeamDeep;
+uniform float uDstV, uSrcV;
+uniform int uDstGround, uSrcGround;
+float depthOf(vec3 p, vec3 n, int ground) {
+    vec3 d = min(p, n - p);
+    // (both on the ground, their floors and tops at much the same heights: their sides alone decide, or every place near
+    // their tops would be the front one's, both lying as shallow there)
+    if (uDstGround == 1 && uSrcGround == 1) return min(d.x, d.z);
+    if (ground == 1) d.y = n.y - p.y;
+    return min(min(d.x, d.y), d.z);
+}
+// (the other volume's point m holds this volume's point q: whether it counts as in the other's box)
+bool inSrc(vec3 m, vec3 q) {
+    bool inside = all(greaterThanEqual(m, uInLo)) && all(lessThanEqual(m, vec3(uSrcN) - uInHi));
+    if (!inside || uInOn != 1 || uSeamDeep != 1) return inside;
+    return depthOf(m, vec3(uSrcN), uSrcGround) * uSrcV >= depthOf(q, vec3(uDN), uDstGround) * uDstV;
+}
+// (this volume's cell c, whose middle is the other's point mid: whether it keeps its own)
+bool keepsOwn(ivec3 c, vec3 mid) {
+    if (uBandOn != 1) return false;
+    vec3 p = vec3(c) + vec3(0.5);
+    bool past = all(greaterThan(p, uBandLo)) && all(lessThan(p, vec3(uDN) - uBandHi));
+    if (!past || uSeamDeep != 1) return past;
+    return depthOf(p, vec3(uDN), uDstGround) * uDstV >= depthOf(mid, vec3(uSrcN), uSrcGround) * uSrcV;
+}
+uniform sampler3D uDst0, uSrc0;
+layout(rgba16f, binding = 0) uniform writeonly image3D o0;
+#if KIND == 1
+uniform sampler3D uDst1, uSrc1;
+layout(rgba16f, binding = 1) uniform writeonly image3D o1;
+uniform float uTAmb, uSrcTAmb;   // each window's own air's heat (what the volumes' first number is over)
+#else
+uniform vec3 uRx, uRy, uRz;      // this window's axes in the other window's frame (its wind's components are along them)
+// (Tune.TakeMarginUp and TakeMarginOut, as restrict2.comp: under the other window's top, over uTopLim of its cells, this
+// window keeps its own wind, but takes the other's upward wind where that one's air leaves)
+uniform float uTopLim, uMarginOut;
+// (p161, Tune.FarFaces) 1 = the window keeps the wind through its far faces (east, north, top) in w, as grid.glsl's
+// farAxis says where: this window's own are taken as its faces inside are; the other's are read where they lie
+uniform int uDstFar, uSrcFar;
+int farOf(ivec3 c, ivec3 n, int on) {
+    int f = -1;
+    if (on == 1) {
+        if (c.y == n.y - 1) f = 1;
+        else if (c.x == n.x - 1) f = 0;
+        else if (c.z == n.z - 1) f = 2;
+    }
+    return f;
+}
+const vec3 UNITF[3] = vec3[3](vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0));
+// the other window's wind along its own axis a at its point m (cells; its face along a at index i lies at m[a] = i)
+float srcComp(int a, vec3 m) {
+    vec3 n = vec3(uSrcN);
+    // (its face along a at index i lies at m[a] = i, half way across the other two: so its texel's middle is at m + half a
+    // cell along a)
+    float r = textureLod(uSrc0, (m + 0.5 * UNITF[a]) / n, 0.0)[a];
+    // (its far face along a, past the last cell's low face, where it keeps it: there between the two)
+    if (uSrcFar == 1 && m[a] > n[a] - 1.0) {
+        ivec3 g = clamp(ivec3(floor(m)), ivec3(0), uSrcN - 1);
+        g[a] = uSrcN[a] - 1;
+        if (farOf(g, uSrcN, 1) == a) {
+            vec4 last = texelFetch(uSrc0, g, 0);
+            r = mix(last[a], last.w, clamp(m[a] - (n[a] - 1.0), 0.0, 1.0));
+        }
+    }
+    return r;
+}
+// this window's wind through its face along a at its point p (cells), the mean of uK x uK points across the face: the
+// other's where a point lies in its box, `own` where not
+float faceVal(int a, vec3 p, float own) {
+    vec3 e1 = UNITF[(a + 1) % 3], e2 = UNITF[(a + 2) % 3];
+    vec3 R = a == 0 ? uRx : (a == 1 ? uRy : uRz);
+    float s = 0.0, k = float(uK);
+    int got = 0;
+    for (int j = 0; j < uK; j++) for (int i = 0; i < uK; i++) {
+        vec3 q = p + e1 * ((float(i) + 0.5) / k - 0.5) + e2 * ((float(j) + 0.5) / k - 0.5);
+        vec3 m = uAt + uAx * q.x + uAy * q.y + uAz * q.z;
+        float v = own;
+        if (inSrc(m, q)) {
+            vec3 u = vec3(srcComp(0, m), srcComp(1, m), srcComp(2, m));
+            float w = dot(u, R);
+            bool high = m.y > uTopLim;
+            // (under its top: this window's own; or, for the upward wind, the other's where its air leaves)
+            if (!high || (a == 1 && uMarginOut > 0.5 && w > 0.0)) { v = w; got++; }
+        }
+        s += v;
+    }
+    return got > 0 ? s / (k * k) : own;
+}
+#endif
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uDN))) return;
+    vec3 mid = uAt + uAx * (float(c.x) + 0.5) + uAy * (float(c.y) + 0.5) + uAz * (float(c.z) + 0.5);
+    vec3 reach = 0.5 * (abs(uAx) + abs(uAy) + abs(uAz)) + vec3(1.0);
+    bool near = all(greaterThan(mid + reach, vec3(0.0))) && all(lessThan(mid - reach, vec3(uSrcN)));
+#if KIND == 1
+    vec4 A0 = texelFetch(uDst0, c, 0), B0 = texelFetch(uDst1, c, 0);
+    if (!near || keepsOwn(c, mid)) { imageStore(o0, c, A0); imageStore(o1, c, B0); return; }
+    // (By mass, as restrict2.comp: what the cells hold is per kilogram of gas, so each point counts by its density, as a
+    // share of the air's; the cell then has the points' mass in their room, and their mass of everything.)
+    float wOwn = uTAmb / max(uTAmb + A0.x, 0.25 * uTAmb);
+    vec3 inv = 1.0 / vec3(uSrcN);
+    float k = float(uK), ws = 0.0, wv = 0.0;
+    vec4 a = vec4(0.0), b = vec4(0.0);
+    int got = 0;
+    for (int kz = 0; kz < uK; kz++) for (int ky = 0; ky < uK; ky++) for (int kx = 0; kx < uK; kx++) {
+        vec3 q = vec3(c) + (vec3(float(kx), float(ky), float(kz)) + 0.5) / k;
+        vec3 m = uAt + uAx * q.x + uAy * q.y + uAz * q.z;
+        if (inSrc(m, q)) {
+            vec4 A = textureLod(uSrc0, m * inv, 0.0), B = textureLod(uSrc1, m * inv, 0.0);
+            A.x += uSrcTAmb - uTAmb;                                     // (the other window's heat, over this one's air)
+            float w = uTAmb / max(uTAmb + A.x, 0.25 * uTAmb);
+            ws += w; a += w * A; b += w * B;
+            got++;
+        } else { ws += wOwn; a += wOwn * A0; b += wOwn * B0; }
+        wv += 1.0;
+    }
+    if (got == 0) { imageStore(o0, c, A0); imageStore(o1, c, B0); return; }
+    imageStore(o0, c, toHalf(vec4(wv * uTAmb / ws - uTAmb, a.yzw / ws), c, 14)); imageStore(o1, c, toHalf(b / ws, c, 15));
+#else
+    vec4 d4 = texelFetch(uDst0, c, 0);
+    if (!near || keepsOwn(c, mid)) { imageStore(o0, c, d4); return; }
+    vec4 r = d4;
+    vec3 p = vec3(c) + 0.5;
+    r.x = faceVal(0, p - 0.5 * UNITF[0], d4.x);
+    r.y = faceVal(1, p - 0.5 * UNITF[1], d4.y);
+    r.z = faceVal(2, p - 0.5 * UNITF[2], d4.z);
+    // (p161) this window's own far face, where it keeps one, as its faces inside are
+    int fd = farOf(c, uDN, uDstFar);
+    if (fd >= 0) r.w = faceVal(fd, p + 0.5 * UNITF[fd], d4.w);
+    imageStore(o0, c, toHalfWind(r, c, 25));
+#endif
+}

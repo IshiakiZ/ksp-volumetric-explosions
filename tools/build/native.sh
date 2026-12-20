@@ -7,8 +7,9 @@ native() {  # native <folder to put it in> [file name without ending]
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
       # Windows (Git Bash): Microsoft's own C compiler (see msvc, below), where Visual Studio or its Build Tools have it
+      # (with it, p243's timing of the smoke's picture on the card's own clock, Direct3D 11's: gputime.c)
       python3 tools/native/genp.py src/VolumetricExplosions/Site.cs "$TMP/p.h"
-      msvc src/VolumetricExplosions/Native/vfxgrid.c "$out/$name.dll" -I"$(cygpath -m "$TMP")" && return 0 || made=$?
+      msvc src/VolumetricExplosions/Native/vfxgrid.c "$out/$name.dll" -I"$(cygpath -m "$TMP")" -- src/VolumetricExplosions/Native/gputime.c && return 0 || made=$?
       [ "$made" = 2 ] || return 1
       echo "note: no C compiler found (Visual Studio's or its Build Tools' \"Desktop development with C++\"); Volumetric Explosions is built without its library"
       return 0 ;;
@@ -27,10 +28,14 @@ native() {  # native <folder to put it in> [file name without ending]
 # A library for Windows made on Windows by Microsoft's C compiler, from Visual Studio or its Build Tools: found with Visual Studio's
 # own locator and given the paths of the Windows SDK here, so that nothing has to be set up first (no Developer Command Prompt).
 # The C runtime goes into the library itself (-MT), so that it needs nothing installed beside the game. Fails with 2 where there
-# is no such compiler, with 1 where the source does not compile.
-msvc() {  # msvc <C source> <library to make> [more of cl's options]
-  local source="$1" dll="$2" where="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" vs tools kits sdk work w
+# is no such compiler, with 1 where the source does not compile. More C sources after a "--" (cl takes its options before them all).
+msvc() {  # msvc <C source> <library to make> [more of cl's options] [-- more C sources]
+  local source="$1" dll="$2" where="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" vs tools kits sdk work w a after=0
+  local -a opts=() more=()
   shift 2
+  for a in "$@"; do
+    if [ "$a" = "--" ]; then after=1; elif [ "$after" = 1 ]; then more+=("$(cygpath -m "$a")"); else opts+=("$a"); fi
+  done
   [ -x "$where" ] || return 2
   vs="$("$where" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | tr -d '\r')"
   [ -n "$vs" ] || return 2
@@ -42,8 +47,9 @@ msvc() {  # msvc <C source> <library to make> [more of cl's options]
   [ -n "$sdk" ] || return 2
   work="$(mktemp -d)"; w="$(cygpath -m "$work")"
   # (cl's options begin with a slash as easily as with a dash, and Git Bash would take "/O2" for a path: so dashes, and its paths as Windows' own)
-  if ! PATH="$tools/bin/Hostx64/x64:$PATH" MSYS2_ARG_CONV_EXCL='*' cl.exe -nologo -O2 -std:c17 -MT -LD "$@" \
-         -I"$(cygpath -m "$tools/include")" -I"$(cygpath -m "$kits/Include/$sdk/ucrt")" -Fo"$w/" -Fe"$(cygpath -m "$dll")" "$(cygpath -m "$source")" \
+  if ! PATH="$tools/bin/Hostx64/x64:$PATH" MSYS2_ARG_CONV_EXCL='*' cl.exe -nologo -O2 -std:c17 -MT -LD "${opts[@]}" \
+         -I"$(cygpath -m "$tools/include")" -I"$(cygpath -m "$kits/Include/$sdk/ucrt")" \
+         -I"$(cygpath -m "$kits/Include/$sdk/um")" -I"$(cygpath -m "$kits/Include/$sdk/shared")" -Fo"$w/" -Fe"$(cygpath -m "$dll")" "$(cygpath -m "$source")" "${more[@]}" \
          -link -nologo -LIBPATH:"$(cygpath -m "$tools/lib/x64")" -LIBPATH:"$(cygpath -m "$kits/Lib/$sdk/ucrt/x64")" -LIBPATH:"$(cygpath -m "$kits/Lib/$sdk/um/x64")" \
          -IMPLIB:"$w/made.lib" kernel32.lib > "$work/log"; then
     tr -d '\r' < "$work/log" >&2; rm -rf "$work"; return 1

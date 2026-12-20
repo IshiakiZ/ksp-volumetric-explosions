@@ -50,8 +50,15 @@ namespace SmokeLab
         public bool LastPlain = true;                      // the last sweep of a solve is not over-relaxed (Solve says why)
         public float GridShare = 0.8f;
         public float Fade = 1f;                            // below 1 the smoke thins out optically (a window being retired)
+        /// <summary>(p219) The smoke's optical properties a fine cell (optical.comp: extinction, absorption, dust's extinction, a
+        /// glow's), with their coarser levels (Mip): what the climb's tube reads back to take a trail window's trail over.</summary>
+        public Atlas Optics { get { return o; } }
         public float HazeCut = 0f;                         // smoke thinner than this share of the smoke around it is dropped (optical.comp; 0 = none)
         public float ShadowAmb = 0.35f;                    // the part of a host surface's light that is not the sun's
+        public float SunSin = 1f;                          // (p239) the sine of the sun's true height here (SunDir is held over the horizon)
+        /// <summary>(p239) The shadow's floor on the host's scene just now: ShadowAmb with the sun high, none (1) once the game's
+        /// sun has left the ground (Window.ShadowFloor, Tune.ShadowSun).</summary>
+        public float ShadowFloor { get { return Window.ShadowFloor(ShadowAmb, SunSin); } }
 
         readonly FluidSim sim;
         readonly Kernels kernels;
@@ -64,9 +71,13 @@ namespace SmokeLab
         readonly Atlas[] lentLv;                           // so the two change pictures, not places
         readonly Atlas[] phi = new Atlas[2], ps = new Atlas[2], pj = new Atlas[2], pn = new Atlas[2];
         Atlas was, dlt;                                    // the fluence before this solve, and what the solve changed (difcarry.comp): made when first wanted
+        // (p216, Tune.LendLight) the volumes a solve writes before it reads them, and nothing reads after it: every window's of
+        // this size together (Atlas.Borrow). The second of each pair changes PICTURES with the first (SwapWith), never places.
+        Atlas[] lentQ, lentKeep, lentSecond, lentSecondN, lentWas, lentLeft;
+        bool lends;
         Kernel carry0, carry1;
         // the multigrid's coarser levels, made when first wanted
-        class Level { public int Nx, Ny, Nz, L; public Atlas K, Src, Leak, R; public Atlas[] E = new Atlas[2]; }
+        class Level { public int Nx, Ny, Nz, L; public Atlas K, Src, Leak, R; public Atlas[] E = new Atlas[2]; public Atlas[] LentK, LentS, LentE; }
         List<Level> levels;
         int levelsFor = -1;
         Atlas left0, leak0;                                // what is left over on the lighting grid, and its leak
@@ -100,14 +111,35 @@ namespace SmokeLab
             lv = new Atlas(sim.Mx, sim.My, sim.Mz, half);
             lentLv = Atlas.Borrow("sun", 1, sim.Mx, sim.My, sim.Mz, half); lv2 = lentLv[0];
             k = new Atlas(lx, ly, lz, half, FilterMode.Point);
-            q = new Atlas(lx, ly, lz, full, FilterMode.Point); qs = new Atlas(lx, ly, lz, full, FilterMode.Point); qe = new Atlas(lx, ly, lz, full, FilterMode.Point);
-            keep = new Atlas(lx, ly, lz, half, FilterMode.Point);
-            ga = new Atlas(lx, ly, lz, half, FilterMode.Point); ga.Clear(new Color(0f, 0f, 0f, 1f));
-            pl = new Atlas(lx, ly, lz, half, FilterMode.Point);
-            mx = new Atlas(lx, ly, lz, full, FilterMode.Bilinear, 1);
-            for (int i = 0; i < 2; i++)
+            // (p216, 2026-12-18: what a solve works in, lent. A climb at the high settings holds 18 to 21 windows of some 200 MB
+            // each, and this PC's card, a language model's server holding 9 GB of its 16, was full through session 455's;
+            // these are 47 MB of a window's 106 for its light, and a card of 6 or 8 GB has no room for the rest twenty times.
+            // What stays each window's own: k and phi[0] (the window inside reads them, Far), dlt (and the change it hands
+            // down), mx, o, lv and the surface's ps, pj and pn[0] (the picture reads them).)
+            lends = Tune.LendLight > 0.5f;
+            if (lends)
             {
-                phi[i] = new Atlas(lx, ly, lz, full); ps[i] = new Atlas(lx, ly, lz, full); pj[i] = new Atlas(lx, ly, lz, full); pn[i] = new Atlas(lx, ly, lz, half);
+                lentQ = Atlas.Borrow("light q", 3, lx, ly, lz, full, FilterMode.Point); q = lentQ[0]; qs = lentQ[1]; qe = lentQ[2];
+                lentKeep = Atlas.Borrow("light keep", 3, lx, ly, lz, half, FilterMode.Point); keep = lentKeep[0]; ga = lentKeep[1]; pl = lentKeep[2];
+            }
+            else
+            {
+                q = new Atlas(lx, ly, lz, full, FilterMode.Point); qs = new Atlas(lx, ly, lz, full, FilterMode.Point); qe = new Atlas(lx, ly, lz, full, FilterMode.Point);
+                keep = new Atlas(lx, ly, lz, half, FilterMode.Point);
+                ga = new Atlas(lx, ly, lz, half, FilterMode.Point);
+                pl = new Atlas(lx, ly, lz, half, FilterMode.Point);
+            }
+            ga.Clear(new Color(0f, 0f, 0f, 1f));
+            mx = new Atlas(lx, ly, lz, full, FilterMode.Bilinear, 1);
+            phi[0] = new Atlas(lx, ly, lz, full); ps[0] = new Atlas(lx, ly, lz, full); pj[0] = new Atlas(lx, ly, lz, full); pn[0] = new Atlas(lx, ly, lz, half);
+            if (lends)
+            {
+                lentSecond = Atlas.Borrow("light second", 3, lx, ly, lz, full); phi[1] = lentSecond[0]; ps[1] = lentSecond[1]; pj[1] = lentSecond[2];
+                lentSecondN = Atlas.Borrow("light second n", 1, lx, ly, lz, half); pn[1] = lentSecondN[0];
+            }
+            else
+            {
+                phi[1] = new Atlas(lx, ly, lz, full); ps[1] = new Atlas(lx, ly, lz, full); pj[1] = new Atlas(lx, ly, lz, full); pn[1] = new Atlas(lx, ly, lz, half);
             }
             optical = Take("optical"); boundsK = Take("bounds"); lightvol = Take("lightvol"); setup = Take("difsetup"); shift = Take("difshift");
             pllight = Take("pllight"); gather = Take("difgather"); jacobi = Take("difjacobi");
@@ -269,6 +301,7 @@ namespace SmokeLab
         public void UpdateOptics()
         {
             optical.Tex("uA", sim.A).Tex("uB", sim.B).I3("uM", sim.Mx, sim.My, sim.Mz).F("uRhoAmb", sim.RhoAmb).F("uTAmb", sim.TAmb).V("uMEC", Mec * Fade).F("uDustSeen", Tune.DustSeen)
+                   .V("uDrop", new Vector4(Tune.DropSize > 0.5f ? Tune.DropSootN : 0f, Tune.DropAirN, Tubes.DropPhase, Tubes.DropRho)).F("uDropMec", Mec.z)   // (p253)
                    .V("uAbs", new Vector4((float)(1 - Albedo[0]), (float)(1 - Albedo[1]), (float)(1 - Albedo[2]), (float)(1 - Albedo[3])))
                    .F("uSeg", sim.Seg).F("uSegMax", sim.SegMax).F("uSegFuel", sim.SegFuel).F("uSegAir", sim.SegAir).F("uClump", sim.Clump)
                    .F("uOwnNear", Tune.OwnNear).F("uOwnTrue", Tune.OwnTrue)          // (p103)
@@ -278,13 +311,20 @@ namespace SmokeLab
                    // (p173, Tune.SeaParts: a blast at sea's flying drops, SprayParts.cs; no more than Tune.SeaPartsDepthMost of optical
                    // depth a smoke cell, which the march draws without dark specks)
                    .Tex("uSprayD", sim.SprayOn && sim.SprayD0 != null ? sim.SprayD0 : sim.A)
-                   .V("uSprayOpt", new Vector4(sim.SprayOn && sim.SprayD0 != null ? 1f : 0f, 1f / (sim.H * sim.H * sim.H), Mathf.Max(Tune.SeaPartsDepthMost, 0f) / Mathf.Max(hf, 1e-3f), 0f))
+                   .V("uSprayOpt", new Vector4(sim.SprayOn && sim.SprayD0 != null && !(sim.SprayEarth ? Tune.EarthDots > 0.5f : Tune.SeaDots > 0.5f || SprayParts.FlakesOn) ? 1f : 0f, 1f / (sim.H * sim.H * sim.H), Mathf.Max(Tune.SeaPartsDepthMost, 0f) / Mathf.Max(hf, 1e-3f),
+                                               sim.SprayEarth ? 1f + Mathf.Clamp01(1f - Tune.EarthPartsAlbedo) : 0f))
                    .Run(o);
             OpticsAt = sim.Origin;                               // (p154: where the window stood when what AskDensest reads was made)
             kernels.BuildMips(o, Tune.BlockMost > 0.5f);         // (p118: and each block's densest cell, for view.comp's long steps)
+            // (p226b, Tune.EarthDots) an explosive's earth drawn as dots is not in the optical volume: the sun's light counts
+            // its clods and the powder its parcels carry (spraysplat.hlsl) where they fly, as the air's dust and the clods
+            // drawn here would stop it (lvsum.comp, lightvol.comp), and so does the scattered light's solve (p226c, Solve)
+            Atlas sd0, sd1;
+            Vector4 sprayL;
+            SprayLight(out sd0, out sd1, out sprayL);
             if (!FastSun)
             {
-                lightvol.Tex("uO", o).I3("uLV", sim.Mx, sim.My, sim.Mz).V("uBox", box).V("uSunDir", SunDir).F("uHf", hf).F("uGeff", GEff).F("uFd", FDelta).Run(lv);
+                lightvol.Tex("uO", o).Tex("uSprayD0", sd0).Tex("uSprayD1", sd1).V("uSprayL", sprayL).I3("uLV", sim.Mx, sim.My, sim.Mz).V("uBox", box).V("uSunDir", SunDir).F("uHf", hf).F("uGeff", GEff).F("uFd", FDelta).Run(lv);
                 return;
             }
             // by doubling: samples one cell apart on the sun's dominant axis; each pass doubles the reach (see lvsum.comp)
@@ -296,10 +336,25 @@ namespace SmokeLab
             Atlas dst = passes % 2 == 1 ? lv : lv2, src = dst == lv ? lv2 : lv;
             for (int i = 0; i < passes; i++)
             {
-                if (i == 0) lvsum0.Tex("uO", o).I3("uLV", sim.Mx, sim.My, sim.Mz).V("uOff", v).F("uLen", hf / m).F("uGeff", GEff).F("uFd", FDelta).Run(dst);
+                if (i == 0) lvsum0.Tex("uO", o).Tex("uSprayD0", sd0).Tex("uSprayD1", sd1).V("uSprayL", sprayL).I3("uLV", sim.Mx, sim.My, sim.Mz).V("uOff", v).F("uLen", hf / m).F("uGeff", GEff).F("uFd", FDelta).Run(dst);
                 else lvsum1.Tex("uT", src).I3("uLV", sim.Mx, sim.My, sim.Mz).V("uOff", v * (1 << i)).Run(dst);
                 var t = dst; dst = src; src = t;
             }
+        }
+
+        /// <summary>(p226b, p226c, Tune.EarthDots) What the light counts of an explosive's earth drawn as dots: its parcels' two
+        /// volumes (FluidSim.SprayD0, SprayD1: the clods' faces, the powder they carry) and how (lvsum.comp's uSprayL).</summary>
+        void SprayLight(out Atlas sd0, out Atlas sd1, out Vector4 sprayL)
+        {
+            // (p230: and a blast at sea's drops drawn as dots, Tune.SeaDots: what they take in of the light the air's water's share)
+            // (p254: or as flakes, Tune.SeaFlakes)
+            bool dotsLit = sim.SprayOn && (sim.SprayEarth ? Tune.EarthDots > 0.5f : Tune.SeaDots > 0.5f || SprayParts.FlakesOn) && sim.SprayD0 != null && sim.SprayD1 != null;
+            sd0 = dotsLit ? sim.SprayD0 : sim.A; sd1 = dotsLit ? sim.SprayD1 : sim.A;
+            // (p255, Tune.SeaDropsWater) a blast at sea's drops are water: x 2 keeps them out of the dust's share (its tint,
+            // difsetup.comp), and their fine water absorbs as the air's water does, not as the dust (Albedo[3])
+            bool water = !sim.SprayEarth && Tune.SeaDropsWater > 0.5f;
+            sprayL = new Vector4(dotsLit ? (water ? 2f : 1f) : 0f, 1f / (sim.H * sim.H * sim.H), Mathf.Clamp01(1f - (sim.SprayEarth ? Tune.EarthPartsAlbedo : (float)Albedo[2])),
+                                 Mathf.Clamp01(1f - (float)(water ? Albedo[2] : Albedo[3])));
         }
 
         /// <summary>
@@ -334,7 +389,10 @@ namespace SmokeLab
         {
             float eps = 0.004f, dmax = 10f * dh, trStar = (1f - GEff) / (1f - FDelta);
             WriteSky(); var plColor = WritePlumes(); sim.Params.Apply(false);
-            Scene(setup).Tex("uLv", lv).I3("uDN", lx, ly, lz).I("uDR", DR).F("uHf", hf).F("uDH", dh).F("uTauMax", TauMax).F("uGeff", GEff).F("uFd", FDelta).Run(k, qs, qe);
+            Atlas sd0, sd1;
+            Vector4 sprayL;
+            SprayLight(out sd0, out sd1, out sprayL);                          // (p226c)
+            Scene(setup).Tex("uSolid", sim.SolidVol).F("uLightSolid", Tune.LightSolid).Tex("uLv", lv).Tex("uSprayD0", sd0).Tex("uSprayD1", sd1).V("uSprayL", sprayL).I3("uDN", lx, ly, lz).I("uDR", DR).F("uHf", hf).F("uDH", dh).F("uTauMax", TauMax).F("uGeff", GEff).F("uFd", FDelta).Run(k, qs, qe);
             if (WantGlow) MeasureGlow();
             shift.Tex("uK", k).Tex("uQs", qs).Tex("uQe", qe).I3("uDN", lx, ly, lz).F("uDH", dh).F("uEps", eps).F("uDmax", dmax).F("uGstar", GStar)
                  .F("uOpen", 1f).F("uStair", 1f).F("uTrStar", trStar).F("uSub", 1f).F("uGroundY", GroundY).V("uSunDir", SunDir).Run(q, keep);
@@ -347,7 +405,12 @@ namespace SmokeLab
             // difcarry.comp)
             if (HandsDown)
             {
-                if (was == null) { was = new Atlas(lx, ly, lz, RenderTextureFormat.ARGBFloat); dlt = new Atlas(lx, ly, lz, RenderTextureFormat.ARGBFloat); dlt.Clear(Color.clear); }
+                if (was == null)
+                {
+                    if (lends) { lentWas = Atlas.Borrow("light was", 1, lx, ly, lz, RenderTextureFormat.ARGBFloat); was = lentWas[0]; }
+                    else was = new Atlas(lx, ly, lz, RenderTextureFormat.ARGBFloat);
+                    dlt = new Atlas(lx, ly, lz, RenderTextureFormat.ARGBFloat); dlt.Clear(Color.clear);
+                }
                 Graphics.Blit(phi[0].Tex, was.Tex);
             }
             if (!reset && CarryShare > 0f && Beyond != null && Beyond.Changed && Beyond.dlt != null)
@@ -355,7 +418,7 @@ namespace SmokeLab
                 var b = Beyond;
                 carry1.Tex("uPhi", phi[0]).Tex("uChange", b.dlt).I3("uDN", lx, ly, lz).V("uOutOffL", -BeyondLo / b.dh).F("uOutScaleL", dh / b.dh)
                       .I3("uOutDN", b.lx, b.ly, b.lz).F("uTheta", CarryShare).Run(phi[1]);
-                var t = phi[0]; phi[0] = phi[1]; phi[1] = t;
+                phi[0].SwapWith(phi[1]);
             }
             outer = Mathf.Max(1, outer);
             bool grids = Grids > 0;
@@ -392,6 +455,48 @@ namespace SmokeLab
             if (HandsDown) { carry0.Tex("uPhi", phi[0]).Tex("uWas", was).I3("uDN", lx, ly, lz).Run(dlt); Changed = true; }
             Scene(surf2).Tex("uPS", ps[0]).Tex("uPJ", pj[0]).Tex("uPN", pn[0]).I3("uDN", lx, ly, lz).F("uDH", dh).Run(ps[1], pj[1], pn[1]);
             Scene(surf1).Tex("uPS", ps[1]).Tex("uPJ", pj[1]).Tex("uPN", pn[1]).I3("uDN", lx, ly, lz).F("uDH", dh).Run(ps[0], pj[0], pn[0]);
+            if (DumpTo != null) { string to = DumpTo; DumpTo = null; WriteDump(to); }
+        }
+
+        /// <summary>(Tune.LightDump, a measuring tool, never for play: ksp/build/light_check.py in the research folder) Set
+        /// to a file's path to have the next solve write the light's volumes there when it ends, while the volumes it
+        /// borrows (p216) are still its own: the fluence (phi), what the picture and the dots read (PS), the coefficients
+        /// (K: sigma_a, sigma_tr), the fire's own source (Qe), the light gathered from facing smoke (GA), the plumes' light
+        /// (PL) and the whole source (Q), each on the lighting grid.</summary>
+        public string DumpTo;
+        public string DumpNote = "";
+
+        void WriteDump(string path)
+        {
+            var vols = new[] { phi[0], ps[0], k, qe, ga, pl, q };
+            try
+            {
+                using (var f = new System.IO.BinaryWriter(System.IO.File.Create(path)))
+                {
+                    f.Write(0x4C46444Cu); f.Write(1);                    // "LDFL", the layout's version
+                    f.Write(lx); f.Write(ly); f.Write(lz); f.Write(DR);
+                    f.Write(dh); f.Write(hf); f.Write(box.x); f.Write(box.y); f.Write(box.z);
+                    f.Write(sim.Origin.x); f.Write(sim.Origin.y); f.Write(sim.Origin.z); f.Write(sim.H);
+                    f.Write(SunDir.x); f.Write(SunDir.y); f.Write(SunDir.z); f.Write(SunE.x); f.Write(SunE.y); f.Write(SunE.z);
+                    f.Write(Ground.x); f.Write(Ground.y); f.Write(Ground.z); f.Write(GroundY); f.Write(TauMax); f.Write(Time);
+                    f.Write(vols.Length);
+                    foreach (var a in vols)
+                    {
+                        float[] px = FluidSim.ReadAtlas(a).ToArray();
+                        int t = a.Tiles, w = a.Width;
+                        for (int z = 0; z < lz; z++)
+                            for (int y = 0; y < ly; y++)
+                                for (int x = 0; x < lx; x++)
+                                {
+                                    int i = 4 * (((z / t) * ly + y) * w + (z % t) * lx + x);
+                                    f.Write(px[i]); f.Write(px[i + 1]); f.Write(px[i + 2]); f.Write(px[i + 3]);
+                                }
+                    }
+                }
+                DumpNote = System.IO.Path.GetFileName(path) + " at " + Time.ToString("0.###") + " s";
+            }
+            catch (Exception e) { DumpNote = System.IO.Path.GetFileName(path) + " not written: " + e.Message; }
+            Debug.Log("[SmokeLab] light written: " + DumpNote);
         }
 
         Kernel Sweeping(Kernel kk, Vector3 plColor, float eps, float dmax)
@@ -403,7 +508,7 @@ namespace SmokeLab
         void Sweep(Vector3 plColor, float eps, float dmax, int parity, float omega)
         {
             Sweeping(jacobi, plColor, eps, dmax).I("uParity", parity).F("uOmega", omega).F("uSorKnee", Tune.SorKnee).Run(phi[1]);
-            var t = phi[0]; phi[0] = phi[1]; phi[1] = t;
+            phi[0].SwapWith(phi[1]);
         }
 
         /// <summary>The coarser grids of the multigrid cycle: each twice the cell of the one before, while every side
@@ -419,17 +524,28 @@ namespace SmokeLab
             }
             levels = new List<Level>(); levelsFor = want;
             var full = RenderTextureFormat.ARGBFloat;
-            left0 = new Atlas(lx, ly, lz, full, FilterMode.Point); leak0 = new Atlas(lx, ly, lz, full, FilterMode.Point);
+            if (lends) { lentLeft = Atlas.Borrow("light left", 2, lx, ly, lz, full, FilterMode.Point); left0 = lentLeft[0]; leak0 = lentLeft[1]; }
+            else { left0 = new Atlas(lx, ly, lz, full, FilterMode.Point); leak0 = new Atlas(lx, ly, lz, full, FilterMode.Point); }
             int nx = lx, ny = ly, nz = lz;
             for (int l = 1; l <= want; l++)
             {
                 if (nx % 2 != 0 || ny % 2 != 0 || nz % 2 != 0 || Mathf.Min(nx, Mathf.Min(ny, nz)) / 2 < 4) break;
                 nx /= 2; ny /= 2; nz /= 2;
                 var lv2 = new Level { Nx = nx, Ny = ny, Nz = nz, L = l };
-                lv2.K = new Atlas(nx, ny, nz, RenderTextureFormat.ARGBHalf, FilterMode.Point);
-                lv2.Src = new Atlas(nx, ny, nz, full, FilterMode.Point); lv2.Leak = new Atlas(nx, ny, nz, full, FilterMode.Point);
-                lv2.R = new Atlas(nx, ny, nz, full, FilterMode.Point);
-                lv2.E[0] = new Atlas(nx, ny, nz, full); lv2.E[1] = new Atlas(nx, ny, nz, full);
+                if (lends)
+                {
+                    // (a level's volumes hold nothing from one cycle to the next: E[0] is cleared at the start of each)
+                    lv2.LentK = Atlas.Borrow("light level k", 1, nx, ny, nz, RenderTextureFormat.ARGBHalf, FilterMode.Point); lv2.K = lv2.LentK[0];
+                    lv2.LentS = Atlas.Borrow("light level s", 3, nx, ny, nz, full, FilterMode.Point); lv2.Src = lv2.LentS[0]; lv2.Leak = lv2.LentS[1]; lv2.R = lv2.LentS[2];
+                    lv2.LentE = Atlas.Borrow("light level e", 2, nx, ny, nz, full); lv2.E[0] = lv2.LentE[0]; lv2.E[1] = lv2.LentE[1];
+                }
+                else
+                {
+                    lv2.K = new Atlas(nx, ny, nz, RenderTextureFormat.ARGBHalf, FilterMode.Point);
+                    lv2.Src = new Atlas(nx, ny, nz, full, FilterMode.Point); lv2.Leak = new Atlas(nx, ny, nz, full, FilterMode.Point);
+                    lv2.R = new Atlas(nx, ny, nz, full, FilterMode.Point);
+                    lv2.E[0] = new Atlas(nx, ny, nz, full); lv2.E[1] = new Atlas(nx, ny, nz, full);
+                }
                 levels.Add(lv2);
             }
         }
@@ -437,8 +553,13 @@ namespace SmokeLab
         void FreeLevels()
         {
             if (levels == null) return;
-            foreach (var lv2 in levels) { lv2.K.Release(); lv2.Src.Release(); lv2.Leak.Release(); lv2.R.Release(); lv2.E[0].Release(); lv2.E[1].Release(); }
-            left0.Release(); leak0.Release();
+            foreach (var lv2 in levels)
+            {
+                if (lv2.LentK != null) { Atlas.GiveBack(lv2.LentK); Atlas.GiveBack(lv2.LentS); Atlas.GiveBack(lv2.LentE); }
+                else { lv2.K.Release(); lv2.Src.Release(); lv2.Leak.Release(); lv2.R.Release(); lv2.E[0].Release(); lv2.E[1].Release(); }
+            }
+            if (lentLeft != null) { Atlas.GiveBack(lentLeft); lentLeft = null; }
+            else { left0.Release(); leak0.Release(); }
             levels = null; left0 = leak0 = null; levelsFor = -1;
         }
 
@@ -485,7 +606,7 @@ namespace SmokeLab
             }
             prolong.Tex("uPhi", phi[0]).Tex("uE", levels[0].E[0]).Tex("uK", k).I3("uDN", lx, ly, lz)
                    .F("uDH", dh).F("uEps", eps).F("uFloor", 1f).F("uShare", GridShare).Run(phi[1]);
-            var p = phi[0]; phi[0] = phi[1]; phi[1] = p;
+            phi[0].SwapWith(phi[1]);
             for (int i = 0; i < 2 * Mathf.Max(1, GridSweeps); i++) Sweep(plColor, eps, dmax, i & 1, 1f);
         }
 
@@ -508,7 +629,7 @@ namespace SmokeLab
             if (depth == null) depthPar = Vector4.zero;
             Scene(render, hdr.width, hdr.height).Flat("uDepth", depth != null ? depth : Texture2D.whiteTexture).V("uDepthPar", depthPar)
                 .Flat("uBehind", behind != null ? behind : nothingBehind).V("uClipLo", clipLo).V("uClipHi", clipHi).F("uClipMode", clipMode)
-                .F("uShade", shade ? 1f : 0f).F("uShadowAmb", ShadowAmb).I("uNumPl", DrawPlumes ? Mathf.Min(Plumes.Count, 8) : 0).Tex("uLv", lv).Tex("uFlu", phi[0]).Tex("uPS", ps[0]).Tex("uPJ", pj[0]).Tex("uPN", pn[0]).Tex("uMx", mx)
+                .F("uShade", shade ? 1f : 0f).F("uShadowAmb", ShadowFloor).I("uNumPl", DrawPlumes ? Mathf.Min(Plumes.Count, 8) : 0).Tex("uLv", lv).Tex("uFlu", phi[0]).Tex("uPS", ps[0]).Tex("uPJ", pj[0]).Tex("uPN", pn[0]).Tex("uMx", mx)
                 .V("uCamPos", camPos).V("uCamR", right).V("uCamU", up).V("uCamF", forward).F("uTanHalf", tanHalf)
                 .F("uStep", hf * 0.75f).F("uSurf", 1f).F("uHf", hf).I("uDR", DR).F("uDH", dh).F("uOpenK", OpenK).F("uGroundGather", 1f).F("uCubic", 1f)
                 .F("uNoBg", noBackground ? 1f : 0f).F("uGeff", GEff).F("uFd", FDelta).F("uB2w", 1f - FDelta).F("uG2b", GStar).V("uPlColor", plColor)
@@ -599,7 +720,7 @@ namespace SmokeLab
         {
             if (other == null || other == this || other.lx != lx || other.ly != ly || other.lz != lz) return false;
             Graphics.Blit(other.phi[0].Tex, phi[0].Tex);
-            Graphics.Blit(other.ga.Tex, ga.Tex);
+            if (other.ga != ga) Graphics.Blit(other.ga.Tex, ga.Tex);
             Graphics.Blit(other.mx.Tex, mx.Tex);
             kernels.BuildMips(mx);
             return true;
@@ -611,7 +732,7 @@ namespace SmokeLab
             if (cells == Vector3Int.zero) return;
             int sx = cells.x * sim.R / DR, sy = cells.y * sim.R / DR, sz = cells.z * sim.R / DR;
             shift4.Tex("uIn", phi[0]).I3("uSN", lx, ly, lz).I3("uSh", sx, sy, sz).Run(phi[1]);
-            var t = phi[0]; phi[0] = phi[1]; phi[1] = t;
+            phi[0].SwapWith(phi[1]);
             shift4.Tex("uIn", mx).I3("uSN", lx, ly, lz).I3("uSh", sx, sy, sz).Run(qe);         // qe is rebuilt by the next solve
             Graphics.Blit(qe.Tex, mx.Tex);
             kernels.BuildMips(mx);
@@ -1031,11 +1152,17 @@ namespace SmokeLab
         public void Release()
         {
             Atlas.GiveBack(lentLv);
-            foreach (var t in new[] { o, lv, k, q, qs, qe, keep, ga, pl, mx, phi[0], phi[1], ps[0], ps[1], pj[0], pj[1], pn[0], pn[1] }) t.Release();
+            foreach (var t in new[] { o, lv, k, mx, phi[0], ps[0], pj[0], pn[0] }) t.Release();
+            if (lends) { Atlas.GiveBack(lentQ); Atlas.GiveBack(lentKeep); Atlas.GiveBack(lentSecond); Atlas.GiveBack(lentSecondN); }
+            else foreach (var t in new[] { q, qs, qe, keep, ga, pl, phi[1], ps[1], pj[1], pn[1] }) t.Release();
             UnityEngine.Object.Destroy(bb);
             if (boundsRow != null) boundsRow.Release();
             if (glowRow != null) { glowG.Release(); glowP.Release(); glowRow.Release(); glowRow = null; }
-            if (was != null) { was.Release(); dlt.Release(); was = dlt = null; }
+            if (was != null)
+            {
+                if (lentWas != null) { Atlas.GiveBack(lentWas); lentWas = null; } else was.Release();
+                dlt.Release(); was = dlt = null;
+            }
             FreeLevels();
             kernels.Give(kernelsMine);
         }
