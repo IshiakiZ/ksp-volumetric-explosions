@@ -301,7 +301,7 @@ namespace SmokeLab
 
         // Property ids are looked up once per name: no strings are built while the game runs (that would feed the
         // garbage collector every frame, and a collection is a visible hitch).
-        sealed class TexIds { public int Tex, Dim, Wrap; public int[] MipTex = new int[Kernels.Mips - 1], MipDim = new int[Kernels.Mips - 1]; public string[] MipName = new string[Kernels.Mips - 1]; }
+        sealed class TexIds { public int Tex, Dim, Wrap; public string WrapName; public int[] MipTex = new int[Kernels.Mips - 1], MipDim = new int[Kernels.Mips - 1]; public string[] MipName = new string[Kernels.Mips - 1]; }
         readonly Dictionary<string, TexIds> texIds = new Dictionary<string, TexIds>();
         readonly Dictionary<string, int> ids = new Dictionary<string, int>(), intIds = new Dictionary<string, int>();
         static readonly int outDim = Shader.PropertyToID("uOutDim_f");
@@ -325,7 +325,7 @@ namespace SmokeLab
             TexIds t;
             if (!texIds.TryGetValue(name, out t))
             {
-                t = new TexIds { Tex = Shader.PropertyToID(name), Dim = Shader.PropertyToID(name + "_dim_f"), Wrap = Shader.PropertyToID(name + "_wrap_f") };
+                t = new TexIds { Tex = Shader.PropertyToID(name), Dim = Shader.PropertyToID(name + "_dim_f"), Wrap = Shader.PropertyToID(name + "_wrap_f"), WrapName = name + "_wrap_f" };
                 for (int i = 0; i < t.MipTex.Length; i++)
                 {
                     t.MipTex[i] = Shader.PropertyToID(name + "_m" + (i + 1));
@@ -336,7 +336,9 @@ namespace SmokeLab
             }
             Mat.SetTexture(t.Tex, a.Tex);
             Mat.SetVector(t.Dim, J(name, t.Dim, a.Dim));
-            float wrap = J(name + "_wrap_f", t.Wrap, (float)a.Wrap);    // (p179b: turned too, ViewJitter 16)
+            // (p179b: turned too, ViewJitter 16; the name kept with the ids since 2026-12-23: built here for every volume bound,
+            // it was a new string each time, a few hundred a step, most of the 50 KB of garbage a tick the steps made, session 600)
+            float wrap = J(t.WrapName, t.Wrap, (float)a.Wrap);
             Mat.SetFloat(t.Wrap, wrap);
             if (Fixed != null)                                          // (p180)
             {
@@ -354,7 +356,7 @@ namespace SmokeLab
             if (Watch && Watched)
             {
                 Saw(name, t.Tex, a.Dim, a.Tex);
-                Saw(name + "_wrap_f", t.Wrap, new Vector4(wrap, 0f, 0f, 0f), null);
+                Saw(t.WrapName, t.Wrap, new Vector4(wrap, 0f, 0f, 0f), null);
                 if (a.Mip != null)
                     for (int i = 0; i < a.Mip.Length && i < t.MipTex.Length; i++) Saw(t.MipName[i], t.MipTex[i], a.Mip[i].Dim, a.Mip[i].Tex);
             }
@@ -545,6 +547,27 @@ namespace SmokeLab
             Runs++;
             for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 6 * n.z, 1);
         }
+
+        // (2026-12-23) Run and RunBox with one to five volumes named take them in an array of their own, used again: through the
+        // params array, every pass made a new one (session 600: with the names above, 50 KB of garbage a tick in the steps and
+        // 25 KB in the light, a launch's). Never nested: neither draws another pass.
+        static readonly Atlas[][] outsOf = { null, new Atlas[1], new Atlas[2], new Atlas[3], new Atlas[4], new Atlas[5] };
+        static Atlas[] Outs(Atlas a) { var o = outsOf[1]; o[0] = a; return o; }
+        static Atlas[] Outs(Atlas a, Atlas b) { var o = outsOf[2]; o[0] = a; o[1] = b; return o; }
+        static Atlas[] Outs(Atlas a, Atlas b, Atlas c) { var o = outsOf[3]; o[0] = a; o[1] = b; o[2] = c; return o; }
+        static Atlas[] Outs(Atlas a, Atlas b, Atlas c, Atlas d) { var o = outsOf[4]; o[0] = a; o[1] = b; o[2] = c; o[3] = d; return o; }
+        static Atlas[] Outs(Atlas a, Atlas b, Atlas c, Atlas d, Atlas e) { var o = outsOf[5]; o[0] = a; o[1] = b; o[2] = c; o[3] = d; o[4] = e; return o; }
+        static void Let(Atlas[] o) { System.Array.Clear(o, 0, o.Length); }     // (no volume kept from being let go)
+        public void Run(Atlas a) { var o = Outs(a); Run(o); Let(o); }
+        public void Run(Atlas a, Atlas b) { var o = Outs(a, b); Run(o); Let(o); }
+        public void Run(Atlas a, Atlas b, Atlas c) { var o = Outs(a, b, c); Run(o); Let(o); }
+        public void Run(Atlas a, Atlas b, Atlas c, Atlas d) { var o = Outs(a, b, c, d); Run(o); Let(o); }
+        public void Run(Atlas a, Atlas b, Atlas c, Atlas d, Atlas e) { var o = Outs(a, b, c, d, e); Run(o); Let(o); }
+        public void RunBox(Vector3Int lo, Vector3Int n, Atlas a) { var o = Outs(a); RunBox(lo, n, o); Let(o); }
+        public void RunBox(Vector3Int lo, Vector3Int n, Atlas a, Atlas b) { var o = Outs(a, b); RunBox(lo, n, o); Let(o); }
+        public void RunBox(Vector3Int lo, Vector3Int n, Atlas a, Atlas b, Atlas c) { var o = Outs(a, b, c); RunBox(lo, n, o); Let(o); }
+        public void RunBox(Vector3Int lo, Vector3Int n, Atlas a, Atlas b, Atlas c, Atlas d) { var o = Outs(a, b, c, d); RunBox(lo, n, o); Let(o); }
+        public void RunBox(Vector3Int lo, Vector3Int n, Atlas a, Atlas b, Atlas c, Atlas d, Atlas e) { var o = Outs(a, b, c, d, e); RunBox(lo, n, o); Let(o); }
 
         /// <summary>Draw into one to eight volumes of the same shape.</summary>
         public void Run(params Atlas[] outs)

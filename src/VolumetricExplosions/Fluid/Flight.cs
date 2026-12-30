@@ -166,7 +166,7 @@ namespace SmokeLab
     /// running nozzles (Said) and the small things that burn, smoke or raise dust (Puffs). It finds nothing out for
     /// itself.
     /// </summary>
-    public sealed class SmokeFlight : MonoBehaviour
+    public sealed partial class SmokeFlight : MonoBehaviour
     {
         public static SmokeFlight Instance;
         public static Kernels Kernels;
@@ -400,6 +400,8 @@ namespace SmokeLab
         /// drawn here and no engine's light is thrown on the scene from here (the cores light the smoke all the same).</summary>
         public static float HostFlamesAt = -100f;
         static bool HostFlames { get { return Time.time - HostFlamesAt < 1f; } }
+        /// <summary>(0.14.4) Whether the air draws engines' flames at all: this test setting and the player's (Settings.AirFlames).</summary>
+        bool AirFlames { get { return S.DrawFlame && VolumetricExplosions.Settings.AirFlames; } }
         /// <summary>The wind ten metres up where things are happening, the game's axes, m/s, if the host says one.</summary>
         public static Vector3 HostWind;
         public static bool HostWindSet;
@@ -2990,6 +2992,8 @@ namespace SmokeLab
         readonly System.Diagnostics.Stopwatch tickClock = new System.Diagnostics.Stopwatch();
         readonly string[] tickNames = new string[24];
         readonly double[] tickMs = new double[24];
+        readonly double[] tickKB = new double[24];          // (tests) the garbage each part of the tick made, KB
+        long monoAtMark = -1;
         int tickN;
         double tickMark;
         int tickSteps;              // (the windows stepped in this tick, and the time their sources took)
@@ -2998,12 +3002,24 @@ namespace SmokeLab
         void TickMark(string what)
         {
             double now = tickClock.Elapsed.TotalMilliseconds;
-            if (tickN < tickNames.Length) { tickNames[tickN] = what; tickMs[tickN] = now - tickMark; tickN++; }
+            if (tickN < tickNames.Length)
+            {
+                // (tests: the managed heap's growth over the part too; a part the collector ran in counts none)
+                if (tickStatsOn && monoAtTick >= 0)
+                {
+                    long m = UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong();
+                    tickKB[tickN] = monoAtMark >= 0 && m >= monoAtMark ? (m - monoAtMark) / 1024.0 : 0.0;
+                    monoAtMark = m;
+                }
+                else tickKB[tickN] = 0.0;
+                tickNames[tickN] = what; tickMs[tickN] = now - tickMark; tickN++;
+            }
             tickMark = now;
         }
         void TickEnd()
         {
             double total = tickClock.Elapsed.TotalMilliseconds;
+            if (tickStatsOn) TickStat(total);
             if (Tune.SlowTick <= 0f || total < Tune.SlowTick || Time.realtimeSinceStartup - slowTickLogged < 2f || !VolumetricExplosions.Lab.Chatty) return;
             slowTickLogged = Time.realtimeSinceStartup;
             var sb = new System.Text.StringBuilder("[SmokeLab] a slow tick on the processor, " + total.ToString("F1") + " ms, " + Windows.Count + " windows: ");
@@ -3011,6 +3027,90 @@ namespace SmokeLab
             sb.Append("(").Append(tickSteps).Append(" steps; the sources ").Append(tickSrcMs.ToString("F1")).Append(" ms) ");
             if (happened.Length > 0) sb.Append("(").Append(happened.Trim()).Append(")");
             Debug.Log(sb.ToString());
+        }
+
+        int groundTurn;                                         // (p256) where the windows' looks at their ground go on from
+
+        // (p256, for tests) Each part of the tick over a stretch of ticks: its time in all, its longest and how many ticks it
+        // took over 2 ms of; and the windows' looks at their ground (Window.LooksFrom). From TickPartsFrom to TickParts: the test
+        // harness asks from ignition to the last picture (h144). Nothing is counted until it is asked for.
+        readonly Dictionary<string, double[]> tickStats = new Dictionary<string, double[]>();
+        readonly List<string> tickStatOrder = new List<string>();
+        int tickStatTicks, tickStatOver;
+        double tickStatMs, tickStatLongest;
+        bool tickStatsOn;
+        // (and the garbage made: the managed heap's use at the tick's start and end, and from one tick's start to the next,
+        // the whole game's; a tick or a frame the collector ran in is not counted, its heap having shrunk)
+        long monoAtTick = -1, monoAtFrame = -1;
+        double garbageTickKB, garbageTickMost, garbageFrameKB, garbageFrameMost;
+        int garbageTicks, garbageFrames, garbageCollected;
+        void TickGarbageFrom()
+        {
+            long now = UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong();
+            if (monoAtFrame >= 0)
+            {
+                long made = now - monoAtFrame;
+                if (made >= 0) { garbageFrames++; garbageFrameKB += made / 1024.0; garbageFrameMost = Math.Max(garbageFrameMost, made / 1024.0); }
+                else garbageCollected++;
+            }
+            monoAtFrame = now; monoAtTick = now; monoAtMark = now;
+        }
+        public void TickPartsFrom()
+        {
+            tickStats.Clear(); tickStatOrder.Clear(); tickStatTicks = 0; tickStatOver = 0; tickStatMs = 0.0; tickStatLongest = 0.0; tickStatsOn = true;
+            monoAtTick = -1; monoAtFrame = -1; garbageTickKB = garbageTickMost = garbageFrameKB = garbageFrameMost = 0.0; garbageTicks = garbageFrames = garbageCollected = 0;
+            Window.LooksFrom();
+        }
+        void TickStat(double total)
+        {
+            tickStatTicks++; tickStatMs += total;
+            if (monoAtTick >= 0)
+            {
+                long made = UnityEngine.Profiling.Profiler.GetMonoUsedSizeLong() - monoAtTick;
+                if (made >= 0) { garbageTicks++; garbageTickKB += made / 1024.0; garbageTickMost = Math.Max(garbageTickMost, made / 1024.0); }
+                monoAtTick = -1;
+            }
+            if (total > tickStatLongest) tickStatLongest = total;
+            if (total > 8.0) tickStatOver++;
+            for (int i = 0; i < tickN; i++)
+            {
+                double[] v;
+                if (!tickStats.TryGetValue(tickNames[i], out v)) { v = new double[4]; tickStats[tickNames[i]] = v; tickStatOrder.Add(tickNames[i]); }
+                v[0] += tickMs[i];
+                if (tickMs[i] > v[1]) v[1] = tickMs[i];
+                if (tickMs[i] > 2.0) v[2] += 1.0;
+                v[3] += tickKB[i];
+            }
+        }
+        public string TickParts()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append(tickStatTicks).Append(" ticks, ").Append(tickStatMs.ToString("F0")).Append(" ms in all, the longest ").Append(tickStatLongest.ToString("F1"))
+              .Append(" ms, ").Append(tickStatOver).Append(" over 8 ms; by part (in all, the longest, the ticks it took over 2 ms of): ");
+            foreach (var name in tickStatOrder)
+            {
+                var v = tickStats[name];
+                if (v[0] < 0.5 && v[1] < 0.5) continue;
+                sb.Append(name).Append(' ').Append(v[0].ToString("F0")).Append(" ms, ").Append(v[1].ToString("F1")).Append(", ").Append((int)v[2]).Append("; ");
+            }
+            sb.Append("the windows' looks at their ground: ").Append(Window.LooksWhole).Append(" whole (").Append(Window.MsWhole.ToString("F1")).Append(" ms), ")
+              .Append(Window.LooksPart).Append(" in part (").Append(Window.ColumnsPart).Append(" columns, ").Append(Window.MsPart.ToString("F1")).Append(" ms), ")
+              .Append(Window.LooksSolid).Append(" only their solid cells laid again (").Append(Window.MsSolid.ToString("F1")).Append(" ms); the longest ")
+              .Append(Window.MsLongest.ToString("F1")).Append(" ms");
+            sb.Append("; garbage made: the air's tick ").Append(garbageTicks > 0 ? (garbageTickKB / garbageTicks).ToString("F1") : "?").Append(" KB a tick (the most ")
+              .Append(garbageTickMost.ToString("F0")).Append(" KB), the whole game ").Append(garbageFrames > 0 ? (garbageFrameKB / garbageFrames).ToString("F0") : "?")
+              .Append(" KB a frame (the most ").Append(garbageFrameMost.ToString("F0")).Append(" KB), collected in ").Append(garbageCollected).Append(" frames");
+            // (and by part of the tick, KB a tick: what makes the air's own)
+            if (tickStatTicks > 0)
+            {
+                sb.Append("; the air's garbage by part, KB a tick:");
+                foreach (var name in tickStatOrder)
+                {
+                    double kb = tickStats[name][3] / tickStatTicks;
+                    if (kb >= 0.05) sb.Append(' ').Append(name).Append(' ').Append(kb.ToString("F1")).Append(';');
+                }
+            }
+            return sb.ToString();
         }
 
         // (and a window's step part by part, Tune.StepParts: FluidSim.Part)
@@ -3728,6 +3828,7 @@ namespace SmokeLab
             try
             {
                 tickClock.Reset(); tickClock.Start(); tickMark = 0.0; tickN = 0; tickSteps = 0; tickSrcMs = 0.0;
+                if (tickStatsOn) TickGarbageFrom();
                 if (!FlightGlobals.ready) return;
                 // (no vessel being flown, after a crash say, does not stop the smoke that is already there)
                 var v = FlightGlobals.ActiveVessel;
@@ -3885,14 +3986,38 @@ namespace SmokeLab
                     // (a building coming down: its block of solid cells comes down with it. The windows that hold the place look
                     // at their ground again as it sinks and once more when it is gone; left standing, the block held the dust
                     // on the roof of a building that was no longer there: ksp/build/run_s61, raze1.)
+                    // ((p256, Tune.GroundKeep) each window asked to look again round the building only, as far as its foot or its
+                    // reach and two cells more: below, each looks once for all that asked it, GroundLooks windows a frame)
                     if (t.Lasting && t.Age >= t.NextScan && S.Terrain)
                     {
                         t.NextScan = t.Age + 0.6f;
                         Vector3d tw = t.World;
                         foreach (var x in Windows)
-                            if (x.Body == t.Body && x.Sim.Ground && x.HasGround && x.Sim.H <= 8f && Stands(x, tw)) x.ScanGround(false);
+                            if (x.Body == t.Body && x.Sim.Ground && x.HasGround && x.Sim.H <= 8f && Stands(x, tw))
+                            {
+                                if (Tune.GroundKeep > 0.5f) x.AskGround(tw, Mathf.Max(t.Foot, t.Reach));
+                                else x.ScanGround(false);
+                            }
                     }
                     if (t.Age > (t.Lasting ? t.Lasts + 2.5f : 1f) || t.Owner == null) Thumps.RemoveAt(i);
+                }
+                // (p256) The windows asked to look at their ground again. A building comes down in stretches, each a thump of its
+                // own made in the same frame, and each made every window there look at all its ground again every 0.6 s, all in
+                // that frame: 16 to 17 ms on the processor in session 595's pad burst (the slow ticks' "thumps"), for two
+                // stretches of the pad's tanks and three windows. Now each window looks once, at the columns round them, and
+                // no more than GroundLooks windows in a frame (the rest in the frames after: a frame or two late in 0.6 s).
+                // (In turns, from the window after the last that looked: a big building's many stretches could ask the first
+                // windows in the list again every frame, and those after them would wait as long as it came down.)
+                if (Tune.GroundKeep > 0.5f && Windows.Count > 0)
+                {
+                    int looks = 0, most = Mathf.Max(1, Mathf.RoundToInt(Tune.GroundLooks)), n = Windows.Count;
+                    for (int k = 0; k < n && looks < most; k++)
+                    {
+                        int j = (groundTurn + k) % n;
+                        if (!Windows[j].GroundAsked) continue;
+                        Windows[j].LookAsked(); looks++;
+                        groundTurn = j + 1;
+                    }
                 }
                 // (p169e) Blasts at sea: each waits for a blast's burst there to be over (its window made, its ball made over no more),
                 // then is laid by the finest window over its place (Window.LaySpout); and every window over it lets its spray fall
@@ -4453,7 +4578,11 @@ namespace SmokeLab
                 }
                 int w = Mathf.Max(64, Mathf.RoundToInt(cam.pixelWidth * S.RenderScale * guardScale)), h = Mathf.Max(36, Mathf.RoundToInt(cam.pixelHeight * S.RenderScale * guardScale));
                 var depth = S.Depth ? Shader.GetGlobalTexture("_CameraDepthTexture") : null;
-                bool linear = cam.allowHDR && src.format != RenderTextureFormat.ARGB32 && src.format != RenderTextureFormat.Default;
+                // ((0.14.4) The game keeps its picture in display (gamma) colours, with an HDR camera too: HDR only lets it hold more
+                // than white, and TUFX has developed it by now. Taken for linear light whenever the camera was HDR (TUFX, and other
+                // mods of the game's looks, make it so), the smoke's own light went into it undeveloped: smoke that should have
+                // shown at 124 of 255 showed at 55, a solid booster's white trail near black (a player's report, 2026-12-26).)
+                bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear && cam.allowHDR && src.format != RenderTextureFormat.ARGB32 && src.format != RenderTextureFormat.Default;
                 Vector3d eye = cam.transform.position;
                 bool tubes = false;
                 if (trails)
@@ -4468,6 +4597,10 @@ namespace SmokeLab
                 if (!anyAwake) return tubes && DrawTubesAlone(cam, src, dst, w, h, depth, linear);
 
                 RenderTexture acc = null, aux = null;
+                // ((0.14.4) Blackrack's clouds, or Natural Weather's, laid on in this frame's picture: the near pass writes where its
+                // smoke lies, and what lies behind the clouds is hidden by them (hisdim.comp); see SmokeCamera.OnRenderObject)
+                LaidClouds his = HisLaid, weather = WeatherLaid;
+                if ((his.On || weather.On) && Tune.HisProbe > 0.5f && Time.unscaledTime >= hisProbeNext) { hisProbeNext = Time.unscaledTime + 1f; SmokeLight.HisProbeAsk = true; }
                 // (p254, Tune.SeaFlakes) a blast at sea's water drawn as its flakes, first: the march and all after it take the host's
                 // depth with them in it, and stop at them
                 var hostDepth = depth;
@@ -4610,7 +4743,9 @@ namespace SmokeLab
                             shadeTex = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
                             shadeTex.filterMode = FilterMode.Point;
                             shadeAll.Clear(); shadeAll.AddRange(order); shadeAll.AddRange(farOrder);
-                            viewPass.Shade(shadeTex, cam, shadeAll, depth, order[0]);
+                            // ((0.14.4) with the mod's "Smoke's shadow" off there is none to work out: Window.ShadowFloor)
+                            if (VolumetricExplosions.Settings.Shadows) viewPass.Shade(shadeTex, cam, shadeAll, depth, order[0]);
+                            else { Graphics.SetRenderTarget(shadeTex); GL.Clear(false, true, Color.clear); }
                             farShade = 2;
                         }
                         // (The boxes it leaves alone are those of near windows that can hold the same smoke as one of its own:
@@ -4687,7 +4822,7 @@ namespace SmokeLab
                     }
                     if (Tune.PuffFlames > 0.5f) PuffGlows();                                    // (p104)
                     if (Tune.GlowRank > 0.5f && glows.Count > 0) RankGlows(cam, eye);          // (p103)
-                    for (int rep = 0; rep < Mathf.Max(1, S.DrawX); rep++) viewPass.Draw(acc, aux, cam, order, depth, S.DrawFlame && !HostFlames, behind, glows, null, S.DrawFlame && Tune.SmokyCores > 0.5f, shadeTex, shadeTex != null ? 1 : 0, farAt, false, far ? farOrder : null, trailX, !far);
+                    for (int rep = 0; rep < Mathf.Max(1, S.DrawX); rep++) viewPass.Draw(acc, aux, cam, order, depth, AirFlames && !HostFlames, behind, glows, null, AirFlames && Tune.SmokyCores > 0.5f, shadeTex, shadeTex != null ? 1 : 0, farAt, false, far ? farOrder : null, trailX, !far, deepOut: Tune.CostMap < 0.5f);
                     if (shadeTex != null) RenderTexture.ReleaseTemporary(shadeTex);
                     if (clock) CardClock.After();
                     float took = -1f;
@@ -4739,7 +4874,7 @@ namespace SmokeLab
                     // a small copy of what each pixel cost (view.comp writes it beside the scene's depth), for CostNote
                     if (lastCost == null) { lastCost = new RenderTexture(320, 180, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear); lastCost.filterMode = FilterMode.Point; }
                     Graphics.Blit(aux, lastCost);
-                    lastCostW = aux.width; lastCostH = aux.height;
+                    lastCostW = aux.width; lastCostH = aux.height; lastCostDeep = Tune.CostMap < 0.5f;
                     order.Clear();
                 }
                 // otherwise window by window, back to front (0 whole, 1 in front of the follower's box, 2 behind it)
@@ -4786,7 +4921,8 @@ namespace SmokeLab
                 Graphics.Blit(src, scene);
                 var done = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 Windows[0].Light.Composite(scene, acc, done, S.Ev100, linear, S.Glare, aux, depth,
-                                           new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f));
+                                           new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f),
+                                           Tune.CostMap < 0.5f ? his : default(LaidClouds), Tune.CostMap < 0.5f ? weather : default(LaidClouds), TanHalf(cam));
                 if (aux != null) RenderTexture.ReleaseTemporary(aux);
                 Graphics.Blit(done, dst);
                 RenderTexture.ReleaseTemporary(done);
@@ -4842,7 +4978,8 @@ namespace SmokeLab
                 Graphics.Blit(src, scene);
                 var done = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 Tubes.Composite(scene, acc, done, S.Ev100, linear, S.Glare, aux, depth,
-                                new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f));
+                                new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f),
+                                HisLaid, WeatherLaid, TanHalf(cam));
                 Graphics.Blit(done, dst);
                 RenderTexture.ReleaseTemporary(done);
                 RenderTexture.ReleaseTemporary(scene);
@@ -5067,6 +5204,7 @@ namespace SmokeLab
             }
         }
         int lastCostW, lastCostH;                           // the size of the picture lastCost is a small copy of
+        bool lastCostDeep;                                  // ((0.14.4) it holds where the smoke lies: view.comp, uDeepOut; Tune.CostMap)
 
         // (p175, for tests: Tune.ProbePasses) Two pictures and a shade kept for the flight, of the picture's size.
         RenderTexture probeAcc, probeAux, probeShade;
@@ -5092,7 +5230,7 @@ namespace SmokeLab
                 probeShade = new RenderTexture(w, h, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
                 probeShade.filterMode = FilterMode.Point; probeShade.Create();
             }
-            viewPass.Draw(probeAcc, probeAux, cam, wins, depth, S.DrawFlame && !HostFlames, null, glows, null, S.DrawFlame && Tune.SmokyCores > 0.5f,
+            viewPass.Draw(probeAcc, probeAux, cam, wins, depth, AirFlames && !HostFlames, null, glows, null, AirFlames && Tune.SmokyCores > 0.5f,
                           null, 0, null, false, null, -1, true);
             Mark("probe: the picture again into kept textures", probeAcc);
             viewPass.Shade(probeShade, cam, wins, depth, wins[0]);
@@ -5145,6 +5283,8 @@ namespace SmokeLab
         public string CostNote(string pngPath)
         {
             if (lastCost == null) return "no cost map yet";
+            // ((0.14.4) the near pass's second picture holds where its smoke lies, not what its pixels cost, but with Tune.CostMap 1)
+            if (lastCostDeep) return "march cost a pixel: not counted (Tune.CostMap 1 counts it); picture " + lastCostW + " x " + lastCostH;
             int w = lastCost.width, h = lastCost.height;
             if (lastCostCopy == null) lastCostCopy = new Texture2D(w, h, TextureFormat.RGBAFloat, false, true);
             var old = RenderTexture.active;
@@ -5365,6 +5505,128 @@ namespace SmokeLab
     }
 
     /// <summary>Sits on the flight camera: asks for the scene's depth, and hands the finished picture to the smoke.</summary>
+    public sealed partial class SmokeFlight
+    {
+        // (0.14.4) Blackrack's volumetric clouds' pictures for the air's smoke (hisdim.comp): his clouds' light with how much
+        // shows through them, and how far off they lie (his own names), as SmokeCamera takes them in this frame
+        internal static Texture HisCloud, HisDist;
+        internal static int HisFrame = -1;
+        /// <summary>His clouds, and Natural Weather's (below), as laid on this frame's picture; Pic null where none were.</summary>
+        static LaidClouds HisLaid
+        {
+            get
+            {
+                bool on = HisFrame == Time.frameCount && HisCloud != null && HisDist != null;
+                return new LaidClouds { Pic = on ? HisCloud : null, Dist = on ? HisDist : null, Unit = 100f, Flip = VolumetricExplosions.Layers.HisFlip };
+            }
+        }
+        static LaidClouds WeatherLaid
+        {
+            get
+            {
+                bool on = WeatherFrame == Time.frameCount && WeatherCloud != null && WeatherDist != null;
+                return new LaidClouds { Pic = on ? WeatherCloud : null, Dist = on ? WeatherDist : null, Unit = 1000f };
+            }
+        }
+        /// <summary>The tangents of half the camera's view across and up.</summary>
+        static Vector2 TanHalf(Camera cam) { return new Vector2(1f / cam.projectionMatrix.m00, 1f / cam.projectionMatrix.m11); }
+        static Texture2D fakeHisCloud, fakeHisDist;
+        static float fakeHisAt = -1f;
+        internal static void TakeHis(Camera cam, RenderTexture cloud, RenderTexture dist)
+        {
+            HisCloud = HisDist = null;
+            TakeWeather(cam);
+            if (Tune.FakeHis > 0f) { FakeHis(); return; }
+            if (cloud == null || dist == null) return;              // (his clouds not installed, the setting off, or no smoke to hide)
+            // (white where his clouds were not laid on this frame, his renderer's own sign: Scatterer's default, and his OnPostRender's)
+            HisCloud = cloud; HisDist = dist; HisFrame = Time.frameCount;
+        }
+        /// <summary>Whether this frame's picture may hold smoke: his clouds' pictures are copied only then.</summary>
+        internal bool AnySmoke { get { return !broken && HostOn && S != null && S.Enabled && S.Draw && (Windows.Count > 0 || S.OnePass && Tubes.Any && !Tubes.Failed); } }
+
+        // (0.14.4) Natural Weather's clouds, the same way: laid on among the see-through things, their pictures handed to every
+        // shader and taken back after them, before the air's smoke is laid on. Its Clouds.Laid (after its 0.8.0) says what it
+        // laid on this camera in this frame; bound once by reflection (neither mod needs the other for this), and called as a
+        // delegate, which makes no garbage.
+        delegate bool LaidFn(Camera cam, out Texture pic, out Texture dist);
+        static LaidFn weatherLaid;
+        static float hisProbeNext;
+        static bool weatherLooked;
+        internal static Texture WeatherCloud, WeatherDist;
+        internal static int WeatherFrame = -1;
+#if DEV
+        /// <summary>(Development build: "off" or "on": Natural Weather's clouds not read, or read; "probe" and "no probe": Tune.HisProbe 2 and 0; says whether they are and whether this frame's were there.)</summary>
+        public static string WeatherTry(string how)
+        {
+            if (how == "off") Tune.WeatherOff = 1f; else if (how == "on") Tune.WeatherOff = 0f; else if (how == "probe") Tune.HisProbe = 2f; else if (how == "no probe") Tune.HisProbe = 0f;
+            return "Natural Weather's clouds " + (!weatherLooked ? "not looked for yet" : weatherLaid == null ? "not read" : "read") + (Tune.WeatherOff > 0.5f ? ", switched off" : "")
+                + ", last laid " + (WeatherFrame < 0 ? "never" : (Time.frameCount - WeatherFrame) + " frames ago") + (WeatherCloud != null ? ", " + WeatherCloud.width + " by " + WeatherCloud.height : "");
+        }
+#endif
+        static void TakeWeather(Camera cam)
+        {
+            WeatherCloud = WeatherDist = null;
+            if (Tune.WeatherOff > 0.5f) return;
+            if (!weatherLooked)
+            {
+                weatherLooked = true;
+                try
+                {
+#if DEV
+                    // (a development build has all the mods in one assembly; the Natural Weather that is installed is an older one)
+                    var here = typeof(SmokeFlight).Assembly.GetType("NaturalWeather.Clouds", false);
+                    var laid = here != null ? here.GetMethod("Laid", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) : null;
+                    if (laid != null) weatherLaid = (LaidFn)Delegate.CreateDelegate(typeof(LaidFn), laid, false);
+#endif
+                    foreach (var a in AssemblyLoader.loadedAssemblies)
+                    {
+                        if (a.name != "NaturalWeather" || weatherLaid != null) continue;
+                        var t = a.assembly.GetType("NaturalWeather.Clouds", false);
+                        var m = t != null ? t.GetMethod("Laid", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) : null;
+                        if (m != null) weatherLaid = (LaidFn)Delegate.CreateDelegate(typeof(LaidFn), m, false);
+                    }
+                }
+                catch (Exception e) { weatherLaid = null; Debug.Log("[SmokeLab] Natural Weather's clouds not read: " + e.Message); }
+                Debug.Log("[SmokeLab] Natural Weather's clouds " + (weatherLaid != null ? "read: the air's smoke behind them is hidden by them"
+                                                                                       : "not read (not installed, or from before it said what it laid on)"));
+            }
+            if (weatherLaid == null) return;
+            Texture c, d;
+            try { if (!weatherLaid(cam, out c, out d)) return; }
+            catch (Exception e) { weatherLaid = null; Debug.Log("[SmokeLab] Natural Weather's clouds not read: " + e.Message); return; }
+            var cr = c as RenderTexture; var dr = d as RenderTexture;
+            if (cr == null || dr == null || !cr.IsCreated() || !dr.IsCreated()) return;
+            WeatherCloud = cr; WeatherDist = dr; WeatherFrame = Time.frameCount;
+        }
+
+        // (tests, Tune.FakeHis: a cloud of his drawn nowhere, its pictures made up: over the screen's upper part, above
+        // FakeHisEdge of its height, so much of what is behind shows through as FakeHisThrough, FakeHis metres off)
+        static void FakeHis()
+        {
+            if (fakeHisCloud == null || fakeHisAt != Tune.FakeHis + 1000f * Tune.FakeHisEdge + 1e6f * Tune.FakeHisThrough)
+            {
+                const int H = 256;
+                if (fakeHisCloud == null)
+                {
+                    fakeHisCloud = new Texture2D(4, H, TextureFormat.RGBAFloat, false, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+                    fakeHisDist = new Texture2D(4, H, TextureFormat.RFloat, false, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+                }
+                var c = new Color[4 * H]; var d = new Color[4 * H];
+                for (int y = 0; y < H; y++)
+                    for (int x = 0; x < 4; x++)
+                    {
+                        bool cloud = (y + 0.5f) / H > Tune.FakeHisEdge;
+                        c[y * 4 + x] = new Color(0f, 0f, 0f, cloud ? Tune.FakeHisThrough : 1f);
+                        d[y * 4 + x] = new Color(cloud ? Tune.FakeHis / 100f : -1f, 0f, 0f, 0f);
+                    }
+                fakeHisCloud.SetPixels(c); fakeHisCloud.Apply(false);
+                fakeHisDist.SetPixels(d); fakeHisDist.Apply(false);
+                fakeHisAt = Tune.FakeHis + 1000f * Tune.FakeHisEdge + 1e6f * Tune.FakeHisThrough;
+            }
+            HisCloud = fakeHisCloud; HisDist = fakeHisDist; HisFrame = Time.frameCount;
+        }
+    }
+
     public sealed class SmokeCamera : MonoBehaviour
     {
         Camera cam;
@@ -5387,6 +5649,53 @@ namespace SmokeLab
         {
             if (cam == null) return;
             drawnAt = cam.transform.position; drawnTurn = cam.transform.rotation; drawnFrame = Time.frameCount;
+            SetTake();
+        }
+
+        // (0.14.4) Blackrack's volumetric clouds' pictures, copied while they are set. His renderer hands them to every shader as
+        // it lays his clouds on (a command buffer, AfterForwardOpaque) and sets his cloud picture back to white in its
+        // OnPostRender, which Unity calls before OnRenderImage, where the air's smoke is laid on: there it would find white, no
+        // cloud anywhere (the old engine's sheet reads them as it is drawn, among the see-through things). So a command buffer
+        // of ours, after the see-through things, copies the two (histake.comp), in frames that may have smoke to hide; without
+        // his clouds, or with the setting off, there is none.
+        const UnityEngine.Rendering.CameraEvent TakeAt = UnityEngine.Rendering.CameraEvent.AfterForwardAlpha;
+        UnityEngine.Rendering.CommandBuffer take;
+        RenderTexture takenCloud, takenDist;
+        bool taking;
+        void SetTake()
+        {
+            var f = SmokeFlight.Instance;
+            bool want = f != null && f.AnySmoke && VolumetricExplosions.Layers.HisClouds && SmokeFlight.Kernels != null && SmokeFlight.Kernels.Has("histake");
+            if (want && (take == null || takenCloud == null || takenCloud.width != cam.pixelWidth || takenCloud.height != cam.pixelHeight))
+            {
+                LetTaken();
+                int w = cam.pixelWidth, h = cam.pixelHeight;
+                takenCloud = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear) { name = "SmokeLab his clouds", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+                takenDist = new RenderTexture(w, h, 0, RenderTextureFormat.RHalf, RenderTextureReadWrite.Linear) { name = "SmokeLab his clouds' distance", filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+                takenCloud.Create(); takenDist.Create();
+                var k = SmokeFlight.Kernels.Get("histake").I3("uRes", w, h, 0);
+                take = new UnityEngine.Rendering.CommandBuffer { name = "SmokeLab his clouds' pictures" };
+                take.SetRenderTarget(new UnityEngine.Rendering.RenderTargetIdentifier[] { takenCloud, takenDist }, takenCloud);
+                take.DrawProcedural(Matrix4x4.identity, k.Mat, 0, MeshTopology.Triangles, 3, 1);
+            }
+            if (want == taking) return;
+            if (want) cam.AddCommandBuffer(TakeAt, take); else cam.RemoveCommandBuffer(TakeAt, take);
+            taking = want;
+        }
+        void LetTaken()
+        {
+            if (taking && cam != null) cam.RemoveCommandBuffer(TakeAt, take);
+            taking = false;
+            if (take != null) { take.Release(); take = null; }
+            if (takenCloud != null) { takenCloud.Release(); Destroy(takenCloud); takenCloud = null; }
+            if (takenDist != null) { takenDist.Release(); Destroy(takenDist); takenDist = null; }
+        }
+        void OnDisable() { LetTaken(); }
+
+        // (after the scene and before OnPostRender: what this frame's picture has of his clouds and of Natural Weather's, TakeWeather)
+        void OnRenderObject()
+        {
+            if (cam != null && Camera.current == cam) SmokeFlight.TakeHis(cam, taking ? takenCloud : null, taking ? takenDist : null);
         }
 
         void OnRenderImage(RenderTexture src, RenderTexture dst)

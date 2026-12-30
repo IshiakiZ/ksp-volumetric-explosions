@@ -370,14 +370,33 @@ namespace VolumetricExplosions
             else if (name == "ablator" || name == "intakeair") { }
             // Other mods' resources: as resources.cfg lists them (see Resources.cs), or else by what their names say.
             else if (Listed(d, name, kg, units)) { }
-            else if (name.Contains("hydrogen")) { d.fuel += kg; d.hydrogen = true; }
-            else if (name.Contains("oxygen") || name.Contains("oxidi") || name.Contains("nto") || name.Contains("n2o4") || name.Contains("htp") || name.Contains("nitrous")) d.oxidizer += kg;
-            else if (name.Contains("solid")) d.solid += kg;
-            else if (name.Contains("hydrazine") || name.Contains("mono")) d.mono += kg;
-            else if (name.Contains("methane") || name.Contains("kerosene") || name.Contains("methalox") || name.Contains("fuel") || name.Contains("mmh") || name.Contains("udmh") || name.Contains("aerozine") || name.Contains("ethanol") || name.Contains("karbonite")) d.fuel += kg;
-            else if (name.Contains("argon") || name.Contains("krypton") || name.Contains("xenon") || name.Contains("nitrogen") || name.Contains("helium") || name.Contains("carbondioxide")) d.gas += kg;
-            else if (name.Contains("water") || name.Contains("ammonia")) d.vapour += kg;
-            else if (name.Contains("ore") || name.Contains("rock") || name.Contains("dirt") || name.Contains("metal") || name.Contains("regolith")) d.ore += kg;
+            else Guessed(d, resource, kg, units);
+        }
+
+        /// <summary>
+        /// What another mod's resource that resources.cfg does not list counts as: by what its name says, read as Keystone reads
+        /// the names (PropellantNames) since 2026-12-23. Until then by a few words in it, and "Subcooled RP-1" with "CooledLOX" went
+        /// up as nothing at all; hydrogen peroxide counted as hydrogen; fuel and oxygen mixed in one tank, as fuel alone.
+        /// </summary>
+        static void Guessed(Death d, string resource, double kg, double units)
+        {
+            switch (PropellantNames.What(resource))
+            {
+                case PropellantKind.Hydrogen: d.fuel += kg; d.hydrogen = true; break;
+                case PropellantKind.Oxygen: case PropellantKind.Oxidiser: case PropellantKind.Peroxide: case PropellantKind.Nitrous: d.oxidizer += kg; break;
+                case PropellantKind.Solid: d.solid += kg; break;
+                case PropellantKind.Mono: case PropellantKind.Hydrazine: d.mono += kg; break;
+                case PropellantKind.LiquidFuel: case PropellantKind.SomeFuel: case PropellantKind.Kerosene: case PropellantKind.Alcohol:
+                case PropellantKind.Methane: case PropellantKind.Storable: d.fuel += kg; break;
+                // (fuel and oxidiser in one tank: shared out by weight as they burn together)
+                case PropellantKind.Kerolox: d.fuel += kg * 0.28; d.oxidizer += kg * 0.72; break;
+                case PropellantKind.Methalox: d.fuel += kg * 0.22; d.oxidizer += kg * 0.78; break;
+                case PropellantKind.Hydrolox: d.fuel += kg * 0.14; d.oxidizer += kg * 0.86; d.hydrogen = true; break;
+                case PropellantKind.Electric: case PropellantKind.Inert: d.gas += kg; break;
+                case PropellantKind.Water: case PropellantKind.Ammonia: d.vapour += kg; break;
+                case PropellantKind.Ore: d.ore += kg; break;
+                case PropellantKind.Charge: d.charge += units; break;
+            }
         }
 
 #if DEV

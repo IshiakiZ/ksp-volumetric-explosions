@@ -1032,32 +1032,61 @@ namespace SmokeLab
         /// floating on an imaginary floor. With <paramref name="sink"/>, a window standing on the ground first lowers its
         /// floor to the lowest ground found (in steps of two cells, at most 24 m).
         /// </summary>
-        public void ScanGround(bool sink)
+        public void ScanGround(bool sink) { ScanGround(sink, -1, -1, -1, -1); }
+
+        /// <summary>
+        /// (p256, Tune.GroundKeep) The same, with the rays cast again only over columns x0 to x1 by z0 to z1 (inclusive) and
+        /// the ground under the others kept as it was found: over all of them where x0 is below 0, where the window has no
+        /// ground yet, or where its cells are too coarse to cast rays (their ground is the terrain's, read on a lattice over
+        /// the whole window). Everything made from the ground after the rays (the terrain's height where none met anything,
+        /// the sea, the solid cells) is made again as a whole look makes it, each column's being under the sea kept from the
+        /// look that last cast its rays: while nothing has moved outside those columns, the ground and the solid cells come
+        /// out as a whole look's would (Tune.GroundKeepCheck compares them in the log).
+        /// </summary>
+        void ScanGround(bool sink, int x0, int z0, int x1, int z1)
         {
             int nx = Sim.Nx, nz = Sim.Nz, ny = Sim.Ny;
             float h = Sim.H;
+            bool coarse = Tune.GroundCoarse > 0.5f && h > Tune.GroundRaysMost;
+            bool part = x0 >= 0 && ground != null && wetCol != null && !coarse;
+            if (part) { x0 = Mathf.Clamp(x0, 0, nx - 1); x1 = Mathf.Clamp(x1, 0, nx - 1); z0 = Mathf.Clamp(z0, 0, nz - 1); z1 = Mathf.Clamp(z1, 0, nz - 1); }
+            else { x0 = 0; z0 = 0; x1 = nx - 1; z1 = nz - 1; askX0 = int.MaxValue; }           // (a whole look answers what was asked)
             if (ground == null) { ground = new float[nx * nz]; solid = new byte[nx * ny * nz]; }
+            if (wetCol == null) wetCol = new bool[nx * nz];
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             const float above = 300f;
             // (p232, Tune.GroundCoarse: a window of coarse cells casts no rays; it takes the terrain's own height below)
-            if (Tune.GroundCoarse > 0.5f && h > Tune.GroundRaysMost) { for (int c = 0; c < nx * nz; c++) ground[c] = -1e4f; }
+            if (coarse) { for (int c = 0; c < nx * nz; c++) ground[c] = -1e4f; }
             // (p163, Tune.GroundBatch: the rays as one batch on all the processor's cores, or one by one on the game's thread)
-            else if (Tune.GroundBatch > 0.5f) GroundBatched(nx, nz, h, above);
-            else GroundOneByOne(nx, nz, h, above, ground);
+            else if (Tune.GroundBatch > 0.5f) GroundBatched(nx, nz, h, above, x0, z0, x1, z1);
+            else GroundOneByOne(nx, nz, h, above, ground, x0, z0, x1, z1);
             // (p232: where no ray met anything, or none was cast, the terrain's own height)
             if (Tune.GroundCoarse > 0.5f) TerrainUnder(nx, nz, h);
             // (p169e, Tune.SeaAir: at sea the ground is the sea's surface, wherever the rays went through the water to the sea bed,
             // or, in a window standing on the sea, reached nothing (the sea bed is 561 m down 5 km east of the runway, the rays
             // reach 200 m under the frame); the frame's own origin stands alt over it. A ray over land that reached nothing (land
             // whose colliders are not there, far off) is left as it was: no ground known there.)
+            // ((p256) whether each column is under the sea is kept: a part look finds it again for its own columns, whose rays
+            // it cast, and the others' were found by the look that cast theirs; their ground is the sea's level already)
             if (Tune.SeaAir > 0.5f && Body.ocean)
             {
                 float level = (float)(-alt);
                 bool atSea = alt < 1.0 && Body.TerrainAltitude(lat, lon, true) < 0.0;
                 int wet = 0;
-                for (int c = 0; c < nx * nz; c++) if (ground[c] < level && (ground[c] > -1e3f || atSea)) { ground[c] = level; wet++; }
+                for (int z = 0; z < nz; z++)
+                    for (int x = 0; x < nx; x++)
+                    {
+                        int c = x + nx * z;
+                        if (x >= x0 && x <= x1 && z >= z0 && z <= z1)
+                        {
+                            wetCol[c] = ground[c] < level && (ground[c] > -1e3f || atSea);
+                            if (wetCol[c]) ground[c] = level;
+                        }
+                        if (wetCol[c]) wet++;
+                    }
                 AtSea = 2 * wet > nx * nz;
             }
-            else AtSea = false;
+            else { AtSea = false; for (int c = 0; c < nx * nz; c++) wetCol[c] = false; }
             float lowest = 0f;
             for (int c = 0; c < nx * nz; c++)
                 if (ground[c] > -1e3f) lowest = Mathf.Min(lowest, ground[c]);
@@ -1079,6 +1108,21 @@ namespace SmokeLab
                 Sim.FloorY = floor; Sim.Origin.y = floor;
                 Light.GroundY = 0f;
             }
+            BuildSolid();
+            double ms = watch.Elapsed.TotalMilliseconds;
+            if (!checking)
+            {
+                if (part) { LooksPart++; MsPart += ms; ColumnsPart += (x1 - x0 + 1) * (z1 - z0 + 1); }
+                else { LooksWhole++; MsWhole += ms; }
+                MsLongest = Math.Max(MsLongest, ms);
+            }
+        }
+
+        /// <summary>The window's cells under its ground (as it has it) made solid, and handed to its simulation.</summary>
+        void BuildSolid()
+        {
+            int nx = Sim.Nx, nz = Sim.Nz, ny = Sim.Ny;
+            float h = Sim.H;
             bool any = false;
             for (int z = 0; z < nz; z++)
                 for (int x = 0; x < nx; x++)
@@ -1097,6 +1141,81 @@ namespace SmokeLab
             Sim.SetSolid(any ? solid : null);
         }
 
+        // ---- (p256, 2026-12-23, Tune.GroundKeep) the ground looked at again only where it can have changed --------------
+        bool[] wetCol;                                      // each column's ground the sea's (p169e), as last found
+        int askX0 = int.MaxValue, askZ0, askX1, askZ1;      // the columns asked to look at their ground again (AskGround)
+        static bool checking;                               // (a whole look made by CheckLook: not counted)
+        static int lookChecks;
+        /// <summary>(p256, for the tests' log: from SmokeFlight.TickPartsFrom) The windows' looks at their ground: whole, in part
+        /// (and how many columns those cast again), and their solid cells laid again from the ground they had, with the time
+        /// each kind took on the processor, and the longest look.</summary>
+        internal static int LooksWhole, LooksPart, LooksSolid;
+        internal static long ColumnsPart;
+        internal static double MsWhole, MsPart, MsSolid, MsLongest;
+        internal static void LooksFrom() { LooksWhole = LooksPart = LooksSolid = 0; ColumnsPart = 0; MsWhole = MsPart = MsSolid = MsLongest = 0.0; }
+
+        /// <summary>(p256) Whether columns of the window are waiting to look at their ground again (AskGround).</summary>
+        public bool GroundAsked { get { return askX0 != int.MaxValue; } }
+
+        /// <summary>
+        /// (p256, Tune.GroundKeep) Ask the window to look at its ground again within <paramref name="radius"/> metres of a
+        /// world point, and two of its cells more (a building coming down there: its foot or its reach, whichever is the
+        /// greater). Asked again before it has looked, it looks once over all that was asked (LookAsked).
+        /// </summary>
+        public void AskGround(Vector3d world, float radius)
+        {
+            if (ground == null || Sim == null) return;
+            Vector3 f = ToFrame(world);
+            float h = Sim.H, r = Mathf.Max(radius, 0f) + 2f * h;
+            int x0 = Mathf.Max(Mathf.FloorToInt((f.x - r - Sim.Origin.x) / h), 0), x1 = Mathf.Min(Mathf.FloorToInt((f.x + r - Sim.Origin.x) / h), Sim.Nx - 1);
+            int z0 = Mathf.Max(Mathf.FloorToInt((f.z - r - Sim.Origin.z) / h), 0), z1 = Mathf.Min(Mathf.FloorToInt((f.z + r - Sim.Origin.z) / h), Sim.Nz - 1);
+            if (x0 > x1 || z0 > z1) return;
+            if (!GroundAsked) { askX0 = x0; askZ0 = z0; askX1 = x1; askZ1 = z1; return; }
+            askX0 = Mathf.Min(askX0, x0); askZ0 = Mathf.Min(askZ0, z0); askX1 = Mathf.Max(askX1, x1); askZ1 = Mathf.Max(askZ1, z1);
+        }
+
+        /// <summary>(p256) Look at the ground again where it was asked (AskGround), and only there.</summary>
+        public void LookAsked()
+        {
+            if (!GroundAsked) return;
+            int x0 = askX0, z0 = askZ0, x1 = askX1, z1 = askZ1;
+            askX0 = int.MaxValue;
+            if (ground == null || Sim == null) return;
+            ScanGround(false, x0, z0, x1, z1);
+            if (Tune.GroundKeepCheck > 0.5f) CheckLook("columns " + x0 + " to " + x1 + " by " + z0 + " to " + z1 + " looked at again");
+        }
+
+        /// <summary>(p256, Tune.GroundKeep) Moved up or down and not across: the window's columns stand over the ground they
+        /// stood over, which it has (its heights are the frame's, whatever the window's own floor); which of its cells lie
+        /// under it is all that has changed. A whole look cast every column's rays again.</summary>
+        void Resolid()
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            BuildSolid();
+            double ms = watch.Elapsed.TotalMilliseconds;
+            LooksSolid++; MsSolid += ms; MsLongest = Math.Max(MsLongest, ms);
+            if (Tune.GroundKeepCheck > 0.5f) CheckLook("its solid cells laid again from the ground it had, moved up or down");
+        }
+
+        /// <summary>(p256, Tune.GroundKeepCheck, tests) The window's ground and solid cells as a part look or a laying again
+        /// left them, against a whole look made at once, in the log (forty a game at most).</summary>
+        void CheckLook(string what)
+        {
+            if (lookChecks >= 40 || ground == null || solid == null) return;
+            lookChecks++;
+            var g = (float[])ground.Clone();
+            var sd = (byte[])solid.Clone();
+            bool sea = AtSea;
+            checking = true;
+            try { ScanGround(false); }
+            finally { checking = false; }
+            int dg = 0, ds = 0; float most = 0f;
+            for (int c = 0; c < g.Length; c++) { float d = Mathf.Abs(g[c] - ground[c]); if (d > 1e-4f) { dg++; most = Mathf.Max(most, d); } }
+            for (int c = 0; c < sd.Length; c++) if (sd[c] != solid[c]) ds++;
+            Debug.Log("[SmokeLab] ground kept (p256), the " + Sim.H.ToString("0.##") + " m window #" + Serial + ": " + what + "; against a whole look made now, columns that differ "
+                      + dg + (dg > 0 ? " (by up to " + most.ToString("F2") + " m)" : "") + ", solid cells that differ " + ds + " of " + sd.Length + (sea != AtSea ? "; at sea " + sea + " against " + AtSea : ""));
+        }
+
         /// <summary>Where a ray straight down from <paramref name="above"/> metres up in the window's frame, over the middle of
         /// column x, z (or the q-th of its four quarters: q 0 to 3), starts, in the game's world.</summary>
         Vector3 GroundRayFrom(int x, int z, int q, float h, float above)
@@ -1106,14 +1225,14 @@ namespace SmokeLab
             return (Vector3)FrameToWorld(f);
         }
 
-        /// <summary>The ground under every column, one ray at a time on the game's thread (Tune.GroundBatch 0, as until p163):
-        /// its height in the window's frame, or -1e4 where no ray met anything.</summary>
-        void GroundOneByOne(int nx, int nz, float h, float above, float[] into)
+        /// <summary>The ground under every column (p256: of columns x0 to x1 by z0 to z1), one ray at a time on the game's thread
+        /// (Tune.GroundBatch 0, as until p163): its height in the window's frame, or -1e4 where no ray met anything.</summary>
+        void GroundOneByOne(int nx, int nz, float h, float above, float[] into, int x0, int z0, int x1, int z1)
         {
             Vector3 down = -(Vector3)ey;
             RaycastHit hit;
-            for (int z = 0; z < nz; z++)
-                for (int x = 0; x < nx; x++)
+            for (int z = z0; z <= z1; z++)
+                for (int x = x0; x <= x1; x++)
                 {
                     float g;
                     if (h < 4f)
@@ -1173,9 +1292,9 @@ namespace SmokeLab
         /// <summary>(p163, Tune.GroundBatch) The same rays as GroundOneByOne, cast as one batch on the job system's threads
         /// (RaycastCommand: the nearest thing each meets, as Physics.Raycast), into the window's own ground. Under the test
         /// harness the first dozen are cast both ways and the two compared in the log.</summary>
-        void GroundBatched(int nx, int nz, float h, float above)
+        void GroundBatched(int nx, int nz, float h, float above, int x0, int z0, int x1, int z1)
         {
-            int per = h < 4f ? 1 : 4, n = nx * nz * per;
+            int per = h < 4f ? 1 : 4, n = (x1 - x0 + 1) * (z1 - z0 + 1) * per;
             Vector3 down = -(Vector3)ey;
             // (as Physics.Raycast does by itself where the game has the physics follow every move of a transform at once)
             if (Physics.autoSyncTransforms) Physics.SyncTransforms();
@@ -1186,13 +1305,15 @@ namespace SmokeLab
             try
             {
                 int i = 0;
-                for (int z = 0; z < nz; z++)
-                    for (int x = 0; x < nx; x++)
+                for (int z = z0; z <= z1; z++)
+                    for (int x = x0; x <= x1; x++)
                         for (int q = 0; q < per; q++)
                             rays[i++] = new RaycastCommand(GroundRayFrom(x, z, per == 1 ? -1 : q, h, above), down, above + 200f, 1 << 15, 1);
                 RaycastCommand.ScheduleBatch(rays, met, 32).Complete();
-                for (int c = 0, k = 0; c < nx * nz; c++, k += per)
+                for (int z = z0, k = 0; z <= z1; z++)
+                for (int x = x0; x <= x1; x++, k += per)
                 {
+                    int c = x + nx * z;
                     if (per == 1)
                     {
                         var r = met[k];
@@ -1215,14 +1336,16 @@ namespace SmokeLab
             double batched = watch.Elapsed.TotalMilliseconds;
             var one = new float[nx * nz];
             watch.Reset(); watch.Start();
-            GroundOneByOne(nx, nz, h, above, one);
+            GroundOneByOne(nx, nz, h, above, one, x0, z0, x1, z1);
             double single = watch.Elapsed.TotalMilliseconds;
             int differ = 0; float most = 0f;
-            for (int c = 0; c < one.Length; c++)
-            {
-                float d = Mathf.Abs(one[c] - ground[c]);
-                if (d > 0.01f) { differ++; most = Mathf.Max(most, d); }
-            }
+            for (int z = z0; z <= z1; z++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    int c = x + nx * z;
+                    float d = Mathf.Abs(one[c] - ground[c]);
+                    if (d > 0.01f) { differ++; most = Mathf.Max(most, d); }
+                }
             groundChecks++;
             Debug.Log("[SmokeLab] ground scan of a " + h.ToString("0.##") + " m window: " + n + " rays in " + batched.ToString("F1")
                       + " ms as one batch, " + single.ToString("F1") + " ms one by one; columns that differ " + differ
@@ -1343,8 +1466,10 @@ namespace SmokeLab
             if (ground != null && sh != Vector3Int.zero)
             {
                 // the ground has moved under the window: look again while it is near, forget it once the window has climbed away
-                if (Sim.Origin.y - Sim.FloorY < KeepGroundUnder) ScanGround(false);
-                else { ground = null; solid = null; Sim.SetSolid(null); }
+                // ((p256, Tune.GroundKeep) moved up or down only, a launch's follower climbing with its rocket: over the same
+                // ground, its solid cells laid again from it)
+                if (Sim.Origin.y - Sim.FloorY < KeepGroundUnder) { if (Tune.GroundKeep > 0.5f && sh.x == 0 && sh.z == 0) Resolid(); else ScanGround(false); }
+                else { ground = null; solid = null; wetCol = null; askX0 = int.MaxValue; Sim.SetSolid(null); }
             }
         }
 
@@ -1361,8 +1486,8 @@ namespace SmokeLab
             Light.GroundY = Sim.FloorY - Sim.Origin.y;
             if (ground != null)
             {
-                if (Sim.Origin.y - Sim.FloorY < KeepGroundUnder) ScanGround(false);
-                else { ground = null; solid = null; Sim.SetSolid(null); }
+                if (Sim.Origin.y - Sim.FloorY < KeepGroundUnder) { if (Tune.GroundKeep > 0.5f && sh.x == 0 && sh.z == 0) Resolid(); else ScanGround(false); }
+                else { ground = null; solid = null; wetCol = null; askX0 = int.MaxValue; Sim.SetSolid(null); }
             }
             return true;
         }
@@ -1991,6 +2116,7 @@ namespace SmokeLab
                     pl.T0 = k.FlameT0; pl.T1 = k.FlameT1; pl.Kappa = k.FlameKappa; pl.Speed = 0.15f * j.Ve;
                     pl.Shock = 0f; pl.Contrast = 0f;
                     pl.Smoky = k.White > 0f;
+                    pl.Elsewhere = j.Elsewhere;
                     Light.Plumes.Add(pl);
                 }
                 if (ne >= 8 || !Feeds || (j.Tail && splash)) continue;
@@ -2296,8 +2422,11 @@ namespace SmokeLab
 
         /// <summary>(p239) The smoke's shadow's floor on the game's scene: amb (ShadowAmb) with the sun high, rising to 1 as the
         /// game's sun leaves level ground (GroundSunScale), with Tune.ShadowSun; amb as until now without.</summary>
+        /// <remarks>((0.14.4) 1, no shadow laid on anything, with the mod's own "Smoke's shadow" switched off: until then only the
+        /// older engine heeded that switch, as a player found.)</remarks>
         internal static float ShadowFloor(float amb, float sinEl)
         {
+            if (!VolumetricExplosions.Settings.Shadows) return 1f;
             return Tune.ShadowSun > 0.5f ? 1f - (1f - amb) * GroundSunScale(sinEl) : amb;
         }
 

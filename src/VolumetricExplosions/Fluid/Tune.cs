@@ -754,6 +754,29 @@ namespace SmokeLab
         // window of a launch, a blast's, and now every outer window round them) may lower it by GroundSinkShare of its
         // height, and by 24 m whatever that is (24 m alone until now), in steps of two cells from where it stood.
         public static float GroundCoarse = 1f, GroundRaysMost = 8f, GroundLattice = 16f, GroundSinkShare = 0.1f;
+        // (p256, 2026-12-23) GroundKeep 1: a window looks at its ground again only where it can have changed (Window.ScanGround).
+        // Moved up or down and not across (a launch's follower climbing with its rocket), its columns stand over the ground it
+        // has: its solid cells are laid again from it, and no ray is cast. A building coming down over it (each stretch of it a
+        // thump, Flight): the columns round it alone cast their rays again, as far round as its foot or its reach and two cells
+        // more, each window once for all the stretches that asked it, and no more than GroundLooks windows in a frame. Until
+        // now each stretch made every window there cast all its rays again every 0.6 s, all in one frame: 16 to 17 ms on the
+        // processor in session 595's pad burst (the slow ticks' "thumps"), and every move of a launch's follower near the
+        // ground cast them all. 0: as until now. GroundKeepCheck 1 (tests): each such look made whole as well, at once, and
+        // the two compared in the log ("ground kept (p256)").
+        public static float GroundKeep = 1f, GroundLooks = 1f, GroundKeepCheck = 0f;
+        // (0.14.4, tests) FakeOtherFlames 1: every engine's flame taken for one Waterfall draws (OtherFlames), as on a part with its
+        // ModuleWaterfallFX: the air draws no flame of its own for any, its light on the smoke staying. Waterfall is not in the test game.
+        public static float FakeOtherFlames = 0f;
+        // (0.14.4, tests) FakeHis > 0: a cloud of Blackrack's made up for the air's smoke (SmokeFlight.FakeHis), FakeHis metres off
+        // along every ray over the screen's part above FakeHisEdge of its height, letting FakeHisThrough of what is behind through.
+        // Nothing of it is drawn: only the smoke behind it is dimmed. His clouds are not in the test game.
+        public static float FakeHis = 0f, FakeHisEdge = 0.55f, FakeHisThrough = 0.15f;
+        public static float HisProbe = 0f;             // (tests, 0.14.4) 1: once a second, the log tells what the clouds' dimming did (Lighting.ProbeHis)
+        public static float WeatherOff = 0f;           // (tests, 0.14.4) 1: Natural Weather's clouds not read for the air's smoke behind them (a control)
+        // (0.14.4) AirHaze: how much of the air between the camera and far smoke is drawn over it (AirBetween.cs: 1 a clear day's,
+        // 0 none, as until now). CostMap (tests) 1: the near pass writes what its pixels cost (the log's "march cost a pixel")
+        // where it writes where its smoke lies: the general program, no haze and nothing hidden by laid clouds.
+        public static float AirHaze = 1f, CostMap = 0f;
         // (p233, 2026-12-18) How sooty propellant burns. The owner, 12-18: "smoke is way too black, normal rocket fuel is
         // never that black" (session 521's pad crash: its smoke's middle 23 of 255, a tenth of it under 5).
         // FireSoot: grams of soot a kilogram of fuel burning in a window makes at Sooty 1 (Window: Sim.SootYield; 60 as until

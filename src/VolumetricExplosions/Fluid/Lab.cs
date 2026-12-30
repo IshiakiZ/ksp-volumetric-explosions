@@ -674,6 +674,7 @@ namespace VolumetricExplosions
                 {
                     Pos = n.rim, Dir = along.normalized, Mdot = Mathf.Max(0f, n.flow), Ve = Mathf.Max(n.speed, 300f),
                     Kind = Kind(n.fuel, n.smoke <= 0f && n.flow > 0f ? 0f : n.smoke), Vel = (Vector3)n.going, Active = n.flown,
+                    Elsewhere = SmokeLab.OtherFlames.At((Vector3)n.rim),
                 });
                 return true;
             }
@@ -938,6 +939,31 @@ namespace VolumetricExplosions
 
         /// <summary>(Air.Take.) An engine's flame was drawn by the particles this frame (Engine Flames'): the simulated air draws no flame of its own meanwhile.</summary>
         internal static void Flamed() { SmokeLab.SmokeFlight.HostFlamesAt = Time.time; }
+
+#if DEV
+        /// <summary>(Development build: every window's fields written to files that begin so, its light after its next solve with Tune.LightDump (Flight.DumpFields); no words: the windows as they are, in words.)</summary>
+        public static string Fields(string prefix) => flight == null ? "no simulated air" : string.IsNullOrEmpty(prefix) ? flight.Describe(false) : flight.DumpFields(prefix, Time.time);
+        /// <summary>(Development build: the next picture's near pass writes what it was drawn from to files of this name, .txt and .bin; no words: what was last written.)</summary>
+        public static string Drawn(string to) { if (string.IsNullOrEmpty(to)) return SmokeLab.SmokeView.DrawnSaid; SmokeLab.SmokeView.DrawnSaid = ""; SmokeLab.SmokeView.DrawnTo = to; return "asked"; }
+        /// <summary>(Development build: how the host's two smoke settings stand in the engine, and how old the trails' oldest smoke is.)</summary>
+        public static string Hanging() => "hangs " + SmokeLab.SmokeFlight.HostHangs.ToString("F2") + ", smoke's shadow " + (Settings.Shadows ? "on" : "off") + "; " + (flight == null ? "no simulated air" : flight.Tubes.Ages());
+        /// <summary>(Development build: numbers of the simulated air set by name, "LightDump 1 S.Linger 40": the smoke's Tune, or with S. before it its settings; says each as it was and is.)</summary>
+        public static string Tuned(string words)
+        {
+            string[] t = (words ?? "").Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries); string said = "";
+            for (int i = 0; i + 1 < t.Length; i += 2)
+            {
+                bool own = t[i].StartsWith("S.");
+                var f = own ? typeof(SmokeLab.Settings).GetField(t[i].Substring(2)) : typeof(SmokeLab.Tune).GetField(t[i]);
+                float v;
+                if (f == null || !float.TryParse(t[i + 1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v)) { said += t[i] + ": no such number; "; continue; }
+                object of = own ? SmokeLab.SmokeFlight.S : null, was = f.GetValue(of);
+                f.SetValue(of, f.FieldType == typeof(bool) ? v > 0.5f : f.FieldType == typeof(int) ? (object)(int)v : (object)v);
+                said += t[i] + " " + was + " -> " + f.GetValue(of) + "; ";
+            }
+            return said;
+        }
+#endif
 
         // ---- small things
 

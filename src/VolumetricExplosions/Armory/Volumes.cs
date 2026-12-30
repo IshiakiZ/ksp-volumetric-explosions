@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using PropellantKind = VolumetricExplosions.PropellantKind;
+using PropellantNames = VolumetricExplosions.PropellantNames;
 
 namespace VolumetricArmory
 {
@@ -496,8 +498,8 @@ namespace VolumetricArmory
             {
                 PartResource r = rs[i];
                 if (r == null || r.info == null || r.amount <= 0.0) continue;
-                string n = r.resourceName;
-                if (n != "LiquidFuel" && n != "Oxidizer" && n != "MonoPropellant") continue;
+                PropellantKind k = PropellantNames.What(r.resourceName);
+                if (!PropellantNames.IsFuel(k) && !PropellantNames.IsOxidiser(k) && k != PropellantKind.Mono) continue;
                 kgs += rate * Mathf.Clamp((float)r.amount, 40f, 400f) / Mathf.Max((float)r.maxAmount, 400f) * r.info.density * 1000f;
             }
             return kgs;

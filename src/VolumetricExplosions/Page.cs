@@ -96,6 +96,8 @@ namespace VolumetricExplosions
                 fluidQuality.Made = choice.Invoke(mod, new object[] { "simulated_air_quality", "How finely the air is worked out", 0, FluidQualities, "auto times the graphics card at this work when the game starts and takes the finest level it is fast enough for (the log says which); on a card too slow for any, fire and smoke are made of particles as before. A level named here is used whatever the card. lowest: 24 cells of 5 m each way, for a laptop's built-in graphics; low: 32 of 3.5 m, for a laptop's graphics card; medium: 48 of 2.5 m; high: 64 of 2 m, for a fast desktop graphics card. From the next flight." });
                 fluidQuality.Value = fluidQuality.Made.GetType().GetProperty("Value");
                 all.Add(fluidQuality);
+                // (since 0.14.4, a player's report of 2026-12-24)
+                Add(Toggle("air_flames", "Engine flames in the smoke", true, () => Settings.AirFlames, v => Settings.AirFlames = v, "The simulated air draws an engine's flame inside its smoke, for engines whose flame no other mod draws: none where Engine Flames or Waterfall draws it. Off: none at all; the flames still light the smoke."));
                 Head("How they look");
                 Add(Slider("quality", "Quality", 1f, 0.2f, 3f, 2, () => Settings.Quality, v => Settings.Quality = v, "How many particles, and how finely the smoke is stepped through: 0.2 light to 3 heavy."));
                 Add(Slider("max_particles", "Most particles at once", 30000f, 2000f, 120000f, 0, () => Settings.MaxParticles, v => Settings.MaxParticles = Mathf.RoundToInt(v), "The most particles alive in the scene at once.", true));

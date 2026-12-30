@@ -233,6 +233,7 @@ namespace SmokeLab
 
         static readonly string[] NofNames =
         {
+            "uDeepOut",
             "uFarDepth",
             "uFarOut",
             "uHasBehind",
@@ -245,6 +246,7 @@ namespace SmokeLab
         };
         static readonly float[] NofValues =
         {
+            1.0f,
             1.0f,
             0.0f,
             1.0f,
@@ -263,6 +265,7 @@ namespace SmokeLab
 
         static readonly string[] AloneNames =
         {
+            "uDeepOut",
             "uFarDepth",
             "uFarOut",
             "uHasBehind",
@@ -275,6 +278,7 @@ namespace SmokeLab
         };
         static readonly float[] AloneValues =
         {
+            1.0f,
             0.0f,
             0.0f,
             0.0f,

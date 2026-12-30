@@ -80,6 +80,19 @@ uniform vec2 uLightSize;               // its size, texels
 uniform int uTile, uMost, uSamples;    // the tiles' size (pixels), the most segments a pixel looks at, samples a segment
 uniform float uTauCut;                 // (p147b) the optical depth under which a segment's pixel is left alone (Tune.TubeTauCut; 1e-4 until then)
 uniform float uStats;
+// (0.14.4) The air between the camera and what it sees, over the smoke as the game has it over the hills behind (View.cs,
+// AirBetween; here where the trails are drawn alone, view.comp's own over them among the windows' smoke): it takes some of the light out, the more of its blue, and puts in the sky's own, so that black smoke nine
+// kilometres off is blue-grey, as the buildings beside it are, and not black (session 603).
+uniform vec4 uAirPar;                  // x its density at sea level over the Earth's (0: none drawn), y the height it thins to 1/e in, z the camera's height over the sea
+uniform vec3 uAirUp;                   // up, in this pass's frame
+uniform vec3 uAirBeta, uAirLight;      // what a metre of the Earth's air at sea level takes out, by colour; the light of so much air that nothing shows through
+// how much of what lies t metres along rd shows through the air between, by colour
+vec3 airLeft(vec3 rd, float t) {
+    float z0 = max(uAirPar.z, 0.0), z1 = max(z0 + t * dot(rd, uAirUp), 0.0), dz = z1 - z0;
+    float e0 = exp(-z0 / uAirPar.y), e1 = exp(-z1 / uAirPar.y);
+    float mean = abs(dz) > 0.02 * uAirPar.y ? uAirPar.y * (e0 - e1) / dz : 0.5 * (e0 + e1);
+    return exp(-uAirBeta * (uAirPar.x * t * mean));
+}
 uniform sampler2D uShadowTiles;        // (p152) per tile of uShadowTile pixels: (its first entry in uList, how many) of the
 uniform int uShadowTile;               // segments whose shadows on the ground fall under it (Tubes.Prepare)
 uniform float uShadow, uShadowAmb;     // (p152) 1 = the tubes' shadows on the host's scene; the part of its light not the sun's
@@ -442,11 +455,9 @@ void main() {
                 L += dOc * omc * (ph * Esun * exp(-tauS * fx) * relS + Ss * mix(1.0, relS, 0.6) + Su * relU);
             }
             else L += Tc * (opac / N) * omc * (ph * Esun * exp(-tauS) * relS + Ss * mix(1.0, relS, 0.6) + Su * relU);
-            if (uStats > 0.5) {
-                if (fW <= 0.0) fT0 = t;
-                float dt = t - fT0;
-                fW += dO; fM += dO * dt; fM2 += dO * dt * dt;
-            }
+            if (fW <= 0.0) fT0 = t;
+            float dt = t - fT0;
+            fW += dO; fM += dO * dt; fM2 += dO * dt * dt;
         }
         Tc *= spec ? pow(vec3(1.0 - opac), fx) : vec3(1.0 - opac);
         T = Tc.g;
@@ -471,11 +482,17 @@ void main() {
         Tc *= uShadowAmb + (1.0 - uShadowAmb) * exp(-tauSun);
         T = Tc.g;
     }
+    if (uStats < 0.5 && uAirPar.x > 0.0 && fW > 1e-5) {
+        vec3 left = airLeft(rd, fT0 + fM / fW);
+        L = L * left + (1.0 - T) * (1.0 - left) * uAirLight;
+    }
     imageStore(oImg, px, vec4(L, T));
     if (uStats > 0.5) {
         float fMean = fW > 1e-5 ? fM / fW : 0.0;
         float fSd = fW > 1e-5 ? sqrt(max(fM2 / fW - fMean * fMean, 0.0)) : 0.0;
         imageStore(oAux, px, vec4(fW > 1e-5 ? fT0 + fMean : 1e30, fSd, fW, 1.0));
     }
-    else imageStore(oAux, px, vec4(eyeOut, Tc.r, Tc.b, 0.0));    // (p151b: the red's and the blue's let-through, for composite.comp)
+    // (p151b: the red's and the blue's let-through, for composite.comp; 0.14.4: and where the trails' smoke lies, 1e30 where
+    // there is none, for hisdim.comp to hide it behind laid clouds)
+    else imageStore(oAux, px, vec4(eyeOut, Tc.r, Tc.b, fW > 1e-5 ? fT0 + fM / fW : 1e30));
 }

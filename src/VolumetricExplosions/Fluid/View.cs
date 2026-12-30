@@ -295,7 +295,7 @@ namespace SmokeLab
         public void Draw(RenderTexture hdr, RenderTexture aux, Camera cam, List<Window> wins, Texture depth, bool drawFlames, RenderTexture behind = null, List<Glow> glows = null,
                          List<Window> leave = null, bool smokyFlames = false, Texture shadeIn = null, int shadeMode = 0,
                          Texture behindAt = null, bool farOut = false, List<Window> farBoxes = null, int trailX = -1, bool noFar = false, bool leftHalf = false,
-                         List<int> leaveMask = null)
+                         List<int> leaveMask = null, bool deepOut = false)
         {
             int n = Mathf.Min(wins.Count, Max);
             Pick(n);
@@ -306,7 +306,7 @@ namespace SmokeLab
             // compiler keeps the program's values in registers only when all of them go. What would differ sets the release
             // programs aside (Kernel.Held): tested here as Draw sets each below.
             if (Tune.ViewNof > 0.5f && viewSlots == Max && releases[Max] != null && view == releases[Max] && !noNof
-                && behind != null && !noFar && behindAt != null && shadeIn != null && shadeMode == 1 && !farOut && trailX < 0
+                && behind != null && !noFar && behindAt != null && shadeIn != null && shadeMode == 1 && !farOut && deepOut && trailX < 0
                 && (glows == null || glows.Count == 0 || GlowMost <= 0) && (leave == null || leave.Count == 0)
                 && !AnyPlume(wins, n, drawFlames, smokyFlames))
             {
@@ -324,7 +324,7 @@ namespace SmokeLab
             // the launch's frames 16% the cheaper from 5 to 15 s with them for 4 to 7 windows (bake31). Tested as Draw sets
             // each below (uHasBehind, uShadeMode, uFarDepth, uFarOut, uHasTrail, uTrailX, uNumGl, uNumHo, uNumPl all 0).
             else if (Tune.ViewAlone > 0.5f && releases[viewSlots] != null && view == releases[viewSlots] && !noAlone[viewSlots]
-                && !(behind != null && !noFar) && (shadeIn == null && shadeMode != 2 || shadeMode == 0) && !farOut
+                && !(behind != null && !noFar) && (shadeIn == null && shadeMode != 2 || shadeMode == 0) && !farOut && deepOut
                 && !(trailX >= 0 && behind != null && behindAt != null) && trailX <= 0
                 && (glows == null || glows.Count == 0 || GlowMost <= 0) && (leave == null || leave.Count == 0)
                 && !AnyPlume(wins, n, drawFlames, smokyFlames))
@@ -405,10 +405,14 @@ namespace SmokeLab
             // (p128: where the far pass's smoke lies along each ray, for laying its picture in there; and in the far pass,
             // to write that in the place of the cost)
             view.Flat("uBehindAt", behindAt != null ? behindAt : Texture2D.blackTexture).F("uFarDepth", behindAt != null && far ? 1f : 0f).F("uFarOut", farOut ? 1f : 0f);
+            // ((0.14.4) and where along each ray the near pass's own smoke lies, in the place of the cost, for the clouds laid on
+            // before it to hide it by (hisdim.comp) and for the air between, which only then is drawn)
+            view.F("uDeepOut", deepOut && !farOut ? 1f : 0f);
             view.F("uHasTrail", trailX >= 0 && behind != null && behindAt != null ? 1f : 0f).I("uTrailX", Mathf.Max(trailX, 0));
             int resX = leftHalf ? hdr.width / 2 : hdr.width;
             frame++;
             var first = wins[0];
+            if (deepOut && !farOut) AirBetween.Set(view, cam.transform.position, first.DirToWin);
             var light = first.Light;
             // (p128d: in the near pass, the far pass's windows, for the clear-air fade: a window of this pass that one of
             // them holds on past every face it would fade at does not fade (Tune.ClearFade, p124), as the far window
@@ -495,7 +499,7 @@ namespace SmokeLab
                     foreach (var p in w.Light.Plumes)
                     {
                         if (np >= 8) break;
-                        if (!drawFlames && !p.Smoky) continue;
+                        if (!(drawFlames && !p.Elsewhere) && !(smokyFlames && p.Smoky)) continue;
                         Vector3 pos = p.Pos + shift, d = p.Dir.normalized;
                         pars.SetPixel(np, 7, new Color(pos.x, pos.y, pos.z, p.R0));
                         pars.SetPixel(np, 8, new Color(d.x, d.y, d.z, p.Length));
@@ -572,7 +576,50 @@ namespace SmokeLab
             { dumped = true; view.WatchDump(since.ToString("F1") + " s after the pass's first draw"); }      // (p179)
             if (leftHalf) view.RunFlat(hdr, aux, new Rect(0f, 0f, resX, hdr.height));
             else view.RunFlat(hdr, aux);
+#if DEV
+            if (DrawnTo != null && !farOut) { string to = DrawnTo; DrawnTo = null; WriteDrawn(to, hdr, aux, cam, wins, n, first, light); }
+#endif
         }
+#if DEV
+        /// <summary>(Development build: Lab.Drawn) Where the next near pass writes what it has just been drawn from: each window's volumes as
+        /// they are bound to it, the camera in its frame, and its picture.</summary>
+        internal static string DrawnTo, DrawnSaid = "";
+        void WriteDrawn(string to, RenderTexture hdr, RenderTexture aux, Camera cam, List<Window> wins, int n, Window first, SmokeLight light)
+        {
+            var ci = System.Globalization.CultureInfo.InvariantCulture;
+            System.Func<Vector3, string> V = v => v.x.ToString("R", ci) + " " + v.y.ToString("R", ci) + " " + v.z.ToString("R", ci);
+            var t = cam.transform; var said = new System.Text.StringBuilder();
+            said.Append("program ").Append(view == nofRelease ? "nof" : view == releases[viewSlots] ? "release" : aloneReleases[viewSlots] == view ? "alone" : "own").Append(' ').Append(viewSlots).Append('\n');
+            said.Append("res ").Append(hdr.width).Append(' ').Append(hdr.height).Append('\n').Append("pos ").Append(V(first.ToFrame(t.position))).Append('\n').Append("right ").Append(V(first.DirToWin(t.right))).Append('\n')
+                .Append("up ").Append(V(first.DirToWin(t.up))).Append('\n').Append("fwd ").Append(V(first.DirToWin(t.forward))).Append('\n').Append("tan ").Append(Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad).ToString("R", ci)).Append('\n')
+                .Append("sun ").Append(V(light.SunDir)).Append('\n').Append("sunE ").Append(V(light.SunE)).Append('\n').Append("geff ").Append(light.GEff.ToString("R", ci)).Append('\n').Append("fd ").Append(light.FDelta.ToString("R", ci)).Append('\n')
+                .Append("tamb ").Append(first.Sim.TAmb.ToString("R", ci)).Append('\n').Append("detail ").Append(Detail.ToString("R", ci)).Append('\n');
+            using (var f = new System.IO.BinaryWriter(System.IO.File.Create(to + ".bin")))
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    var w = wins[i]; Vector3 lo = w == first || w.SameFrame(first) ? w.Sim.Origin : first.ToFrame(w.CornerWorld);
+                    said.Append("win ").Append(i).Append(' ').Append(V(lo)).Append(' ').Append(V(w.Size)).Append(' ').Append((w.Sim.H / w.Sim.R).ToString("R", ci)).Append(' ').Append(w.Presence.ToString("R", ci)).Append(' ')
+                        .Append(w.Light.Fade.ToString("R", ci)).Append(' ').Append(w.Settling ? 1 : 0).Append('\n');
+                    int k = 0;
+                    foreach (var a in new[] { w.Light.O, w.Light.Lv, w.Light.PS, w.Light.PJ, w.Light.PN })
+                    {
+                        said.Append("vol ").Append("O Lv PS PJ PN".Split(' ')[k++]).Append(' ').Append(a.X).Append(' ').Append(a.Y).Append(' ').Append(a.Z).Append(' ').Append(a.Tiles).Append(' ').Append(a.Width).Append(' ').Append(a.Height).Append('\n');
+                        float[] px = FluidSim.ReadAtlas(a).ToArray(); var raw = new byte[4 * px.Length]; System.Buffer.BlockCopy(px, 0, raw, 0, raw.Length); f.Write(raw);
+                    }
+                }
+                foreach (var rt in new[] { hdr, aux })
+                {
+                    if (rt == null) continue;
+                    var tex = new Texture2D(rt.width, rt.height, TextureFormat.RGBAFloat, false, true); var old = RenderTexture.active;
+                    RenderTexture.active = rt; tex.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0, false); RenderTexture.active = old;
+                    said.Append("pic ").Append(rt == hdr ? "hdr" : "aux").Append(' ').Append(rt.width).Append(' ').Append(rt.height).Append('\n');
+                    f.Write(tex.GetRawTextureData()); Object.Destroy(tex);
+                }
+            }
+            System.IO.File.WriteAllText(to + ".txt", said.ToString()); DrawnSaid = to + ": " + n + " windows";
+        }
+#endif
 
         /// <summary>
         /// The smoke's shadow on the game's scene over the windows of both picture passes (sunshade.comp): the sun's optical
@@ -680,7 +727,7 @@ namespace SmokeLab
             if (!drawFlames && !smokyFlames) return false;
             for (int wi = 0; wi < n; wi++)
                 foreach (var p in wins[wi].Light.Plumes)
-                    if (drawFlames || p.Smoky) return true;
+                    if ((drawFlames && !p.Elsewhere) || (smokyFlames && p.Smoky)) return true;
             return false;
         }
 

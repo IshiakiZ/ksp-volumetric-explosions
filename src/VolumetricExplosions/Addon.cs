@@ -22,7 +22,7 @@ namespace VolumetricExplosions
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class Addon : MonoBehaviour
     {
-        public const string Version = "0.14.3";
+        public const string Version = "0.14.4";
 
         static GameObject[] ours;            // built once, reused for every flight
         static Transform shelf;              // an inactive parent that keeps the templates from playing
@@ -138,6 +138,7 @@ namespace VolumetricExplosions
         public static bool Knock = false;              // (since 0.9.0) blasts push craft, and break what they knock harder than it can take (see Site.Knocks): off as installed
         public static bool Raze = true;                // (since 0.12.0) a blast strong enough where a building of the space centre stands brings it down (see Razing)
         public static bool BehindHis = true;           // (since 0.12.0) smoke that lies behind Blackrack's volumetric clouds is dimmed by them (see Layers.HisClouds)
+        public static bool AirFlames = true;           // (since 0.14.4) the simulated air draws an engine's flame in its smoke where no other mod draws it (see SmokeLab.OtherFlames)
         public static bool Sharp = true;               // (since 0.12.0) with "half" on, smoke that stays where it is is still walked at the screen's full size while the frame rate holds (see Layers.Roomy)
         public static float SharpFps = 50f;            // (since 0.12.0) the frame rate under which it goes back to half size
         public static bool Haze = true;                // (since 0.12.0) far smoke is seen through the air between: paler and bluer the further off (see Layers, _VolAir)
@@ -419,6 +420,7 @@ namespace VolumetricExplosions
                 node.TryGetValue("blasts_push", ref Knock);
                 node.TryGetValue("blasts_raze", ref Raze);
                 node.TryGetValue("behind_his_clouds", ref BehindHis);
+                node.TryGetValue("air_flames", ref AirFlames);
                 node.TryGetValue("far_haze", ref Haze);
                 node.TryGetValue("sharp_when_fast", ref Sharp);
                 node.TryGetValue("sharp_fps", ref SharpFps);

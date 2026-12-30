@@ -14,7 +14,8 @@ uniform sampler2D uDepth;                // the host's depth buffer
 uniform ivec2 uDepthSize, uLowRes;       // its size; the smoke picture's size
 uniform vec4 uDepthPar;                  // x unused, y near plane, z far plane, w 1 = reversed
 uniform float uJoint;                    // 1 = the smoke's picture is smaller than the host's: pick neighbours by depth
-uniform float uSceneLinear;           // 1 = the host's picture is scene light still to be developed by the host (an HDR camera)
+uniform float uSceneLinear;           // 1 = the host's picture is linear scene light still to be developed by the host (an HDR
+                                      // camera of a game in linear colours: KSP is not one)
 uniform float uRgbT;                  // (p151b) 1: uAux's g and b are what the smoke lets through of red and of blue, alpha the
                                       // green's (the tubes drawn alone, trails.comp: soot takes out more blue than red)
 layout(rgba8, binding = 0) uniform writeonly image2D oLdr;
@@ -69,5 +70,7 @@ void main() {
     if (uGlare > 0.0) own += uGlare * max(textureLod(uG1, uv, 0.0).rgb, vec3(0.0));
     vec3 tr = clamp(vec3(trb.x, h.a, trb.y), vec3(0.0), vec3(1.0));
     if (uSceneLinear > 0.5) { imageStore(oLdr, px, vec4(s.rgb * tr + own, s.a)); return; }
-    imageStore(oLdr, px, vec4(toDisplay(film(unfilm(toLinear(s.rgb)) * tr + own)), s.a));
+    // (an HDR camera's picture may hold more than white: the camera response ends there, so what is over white goes on as it
+    // is, dimmed by the smoke, for whatever draws after this one; nothing for an ordinary picture)
+    imageStore(oLdr, px, vec4(toDisplay(film(unfilm(toLinear(s.rgb)) * tr + own)) + max(s.rgb - vec3(1.0), vec3(0.0)) * tr, s.a));
 }

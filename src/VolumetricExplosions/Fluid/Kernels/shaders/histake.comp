@@ -1,0 +1,18 @@
+// (0.14.4) Blackrack's cloud pictures copied for the air's smoke (hisdim.comp) while they are set. His renderer hands them to
+// every shader from a command buffer, as it lays his clouds on, and sets the first back to white before the air's smoke is
+// laid on. Asked for from the processor (Shader.GetGlobalTexture) they are not to be had (session 607: his clouds before the
+// smoke in every picture, and never once found), so a command buffer of ours on the same camera, after the see-through
+// things, runs this program: these two are his own names, left unset on its material, and so read as he has set them.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D scattererReconstructedCloud;     // his clouds' light, and in a how much shows through them
+uniform sampler2D historyDistance;                 // how far off along each ray they lie (hundreds of metres, under 0 none)
+uniform ivec2 uRes;
+layout(rgba16f, binding = 0) uniform writeonly image2D oOut;
+layout(r16f, binding = 1) uniform writeonly image2D oDist;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(uRes);
+    imageStore(oOut, px, textureLod(scattererReconstructedCloud, uv, 0.0));
+    imageStore(oDist, px, vec4(textureLod(historyDistance, uv, 0.0).r, 0.0, 0.0, 0.0));
+}

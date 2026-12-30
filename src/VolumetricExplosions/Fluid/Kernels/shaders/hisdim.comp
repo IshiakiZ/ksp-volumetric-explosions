@@ -1,0 +1,81 @@
+// (0.14.4) Smoke behind raymarched clouds laid on the host's picture before it, hidden by them in the smoke's own picture,
+// before the glare and the composite read it: what the clouds hide neither shows nor glows. Two makers of such clouds
+// share pictures of them as they lay them on: their light, with in a how much shows through them, and how far off along
+// each ray they lie. A: Blackrack's volumetric clouds (EVE "Redux"; scattererReconstructedCloud and historyDistance, in
+// hundreds of metres, under 0 none). B: Natural Weather's (its Clouds.Laid; _WeatherCloudsPic and _WeatherCloudsDist,
+// in kilometres). SmokeCamera takes them as they are laid on (Flight.cs, OnRenderObject): both are taken back from the
+// shaders before the air's smoke is laid on, in OnRenderImage.
+// The near pass beside them (view.comp, uDeepOut) writes where along each ray its smoke lies (a; its flames' glows
+// counted in by their light), how far it spreads about there (g) and what the scene behind is left by the smoke's shadow
+// and the sea's foam (b). Each is hidden by as much as the clouds in front of it hide: the smoke's light and opacity by
+// where the smoke lies, the shadow on the scene by where the scene lies; a cloud spread over a sixth of its distance, sixty
+// metres at the least, and the smoke's own spread with it, as the old engine's sheet has it for its smoke
+// (tools/shaderpack/layers.glsl): thin smoke by the pad and a trail over the deck in one line of sight, two fifths of it
+// near, keep two fifths, where by the mean alone the near smoke was hidden with the far. Two makers' clouds each in turn.
+// What is dimmed keeps the picture under it by as much less, clouds and all: right where the clouds hide all or nothing;
+// between, the cloud before the smoke is taken to be as bright as what shows through it (his light is in his own units,
+// before his own tone curve, so it cannot be told here). Until 0.14.4
+// only that smoke was hidden: the air's was drawn over the clouds whole, however far behind them (a player's report of
+// 2026-12-24: "Smoke hidden by Blackrack's clouds" did nothing).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uHdr;               // the smoke's picture: its light, and in a what the scene behind is left
+uniform sampler2D uAux;               // the near pass's second picture with uDeepOut (above): r the scene's depth on the camera's axis
+uniform sampler2D uCloudA, uDistA;    // Blackrack's clouds' pictures
+uniform sampler2D uCloudB, uDistB;    // Natural Weather's
+uniform vec4 uA, uB;                  // each: x 1 to read it, y 1 the other way up, z its distance picture's unit in metres
+uniform ivec2 uRes;                   // the smoke's picture's size
+uniform vec2 uTanHalf;                // the tangents of half the camera's view across and up
+uniform float uAlone;                 // 1: the missile trails' picture drawn alone (trails.comp): uAux's g and b are what they let
+                                      // through of red and blue, with their shadow on the scene in it, and a where they lie
+layout(rgba32f, binding = 0) uniform writeonly image2D oOut;
+layout(rgba32f, binding = 1) uniform writeonly image2D oAuxOut;    // uAux again, its let-throughs hidden with the rest (uAlone)
+// how much of what lies at distance at, spread sd about it, a cloud covering cover at cloudAt leaves
+float kept(float at, float sd, float cover, float cloudAt) {
+    if (cover <= 0.002 || cloudAt <= 0.0 || at > 1e29) return 1.0;
+    float cloudSpread = max(cloudAt / 6.0, 60.0), wide = sqrt(sd * sd + cloudSpread * cloudSpread);
+    return 1.0 - cover / (1.0 + exp(-clamp(1.702 * (at - cloudAt) / wide, -30.0, 30.0)));
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec4 h = texelFetch(uHdr, px, 0);
+    vec4 ax = texelFetch(uAux, px, 0);
+    vec2 uv = (vec2(px) + 0.5) / vec2(uRes);
+    float coverA = 0.0, atA = 0.0, coverB = 0.0, atB = 0.0;
+    if (uA.x > 0.5) {
+        vec2 uc = vec2(uv.x, uA.y > 0.5 ? 1.0 - uv.y : uv.y);
+        coverA = clamp(1.0 - textureLod(uCloudA, uc, 0.0).a, 0.0, 1.0);
+        atA = textureLod(uDistA, uc, 0.0).r * uA.z;
+    }
+    if (uB.x > 0.5) {
+        vec2 uc = vec2(uv.x, uB.y > 0.5 ? 1.0 - uv.y : uv.y);
+        // (its picture holds the clouds' shade as well: on the land and the sea seen from above them, and in the air before the ground under
+        // them. g of the distance picture says how much, over or under nought: that is no cloud, and hides nothing)
+        vec4 dB = textureLod(uDistB, uc, 0.0);
+        coverB = clamp(1.0 - textureLod(uCloudB, uc, 0.0).a / max(1.0 - abs(dB.g), 0.05), 0.0, 1.0);
+        atB = dB.r * uB.z;
+    }
+    bool clouded = (coverA > 0.002 && atA > 0.0) || (coverB > 0.002 && atB > 0.0);
+    if (clouded && uAlone > 0.5) {
+        // the trails: by where they lie; where only their shadow falls, by where the scene lies
+        float at = ax.a < 1e29 ? ax.a : ax.r * length(vec3((uv * 2.0 - 1.0) * uTanHalf, 1.0));
+        float keep = kept(at, 0.0, coverA, atA) * kept(at, 0.0, coverB, atB);
+        h = vec4(h.rgb * keep, 1.0 - keep * (1.0 - h.a));
+        ax.gb = 1.0 - keep * (1.0 - ax.gb);
+    }
+    else if (clouded) {
+        // the smoke: its light, and what it lets through (the scene's share of h.a taken out), by where it lies
+        float sceneLeft = clamp(ax.b, 0.0, 1.0);
+        float through = sceneLeft > 1e-6 ? clamp(h.a / sceneLeft, 0.0, 1.0) : 1.0;
+        float keep = kept(ax.a, ax.g, coverA, atA) * kept(ax.a, ax.g, coverB, atB);
+        h.rgb *= keep;
+        through = 1.0 - keep * (1.0 - through);
+        // the smoke's shadow on the scene, and the sea's foam, by where the scene lies along the ray
+        float sceneAt = ax.r * length(vec3((uv * 2.0 - 1.0) * uTanHalf, 1.0));
+        float keepS = kept(sceneAt, 0.0, coverA, atA) * kept(sceneAt, 0.0, coverB, atB);
+        sceneLeft = 1.0 - keepS * (1.0 - sceneLeft);
+        h.a = through * sceneLeft;
+    }
+    imageStore(oOut, px, h);
+    imageStore(oAuxOut, px, ax);
+}

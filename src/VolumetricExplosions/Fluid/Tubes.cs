@@ -512,6 +512,17 @@ namespace SmokeLab
         public int NodeCount { get { int n = 0; foreach (var t in trails) n += t.Nodes.Count; return n; } }
         public int Segments, Lit, Entries;
         public int Fed;                                     // missiles' frames taken, all told
+#if DEV
+        /// <summary>(Development build: each trail's life, and how old and how high its oldest smoke is.)</summary>
+        public string Ages()
+        {
+            double now = Planetarium.GetUniversalTime(); string s = "";
+            foreach (var t in trails)
+                if (t.Nodes.Count > 0) s += (t.Climb ? "climb" : "trail") + " life " + t.Life.ToString("F0") + " s, " + t.Nodes.Count + " nodes, the oldest " + (now - t.Nodes[0].Born).ToString("F1") + " s old and "
+                    + (t.Alt + t.Nodes[0].Off.y).ToString("F0") + " m up, the newest " + (t.Alt + t.Nodes[t.Nodes.Count - 1].Off.y).ToString("F0") + " m; ";
+            return s;
+        }
+#endif
 
         /// <summary>
         /// A missile's or rocket's motor this frame (Lab.Tube): its nozzle (the game's world), its velocity over the ground, the white
@@ -545,7 +556,7 @@ namespace SmokeLab
             if (!Lay(id, body, at, going, eq, Mathf.Max(Tune.ClimbTubeR0, 0.3f), 0f)) return false;
             Trail tr;
             if (!byId.TryGetValue(id, out tr)) return true;
-            tr.Climb = true; tr.K = Mathf.Max(Tune.ClimbTubeK, 0f); tr.Life = Mathf.Max(Tune.ClimbTubeLife, 5f);
+            tr.Climb = true; tr.K = Mathf.Max(Tune.ClimbTubeK, 0f); tr.Life = ClimbLife();
             // (the head, which goes with the nozzle, takes this frame's; the nodes laid with it this frame theirs too: the head's
             // smoke a metre over what it was laid with is seconds a metre)
             var ns = tr.Nodes;
@@ -1252,6 +1263,19 @@ namespace SmokeLab
             return true;
         }
 
+        /// <summary>
+        /// ((0.14.4)) How long a climb's tube lasts, s, by how long the player has smoke hang (Rocket Smoke's "How long it hangs",
+        /// SmokeFlight.HostHangs): Tune.ClimbTubeLife at the usual and in proportion over it. Under it by the power that brings it,
+        /// at the slider's least (0.3), to the 36 s the trail windows are kept there and kept the trail before there were tubes:
+        /// 300 x 0.3^1.76. Until then a climb's tube heeded no slider, as a player found: set to its least, the trail from the
+        /// launch still hung there at 80 km.
+        /// </summary>
+        static float ClimbLife()
+        {
+            float h = SmokeFlight.HostHangs;
+            return Mathf.Max(Tune.ClimbTubeLife * (h < 1f ? Mathf.Pow(h, 1.76f) : h), 5f);
+        }
+
         /// <summary>Once a frame (SmokeFlight.Tick): the oldest nodes dropped, straight stretches of old trail laid with fewer nodes.</summary>
         public void Step()
         {
@@ -1265,6 +1289,7 @@ namespace SmokeLab
                 var tr = trails[t];
                 var ns = tr.Nodes;
                 int drop = 0;
+                if (tr.Climb) tr.Life = ClimbLife();                                                       // (moved while it hangs, it heeds the slider at once)
                 // (p153: a leak's mist kept five of its evaporating times, by when it has faded to a 150th)
                 double keep = tr.Evap > 0f ? Math.Min(Tune.TubeLife, 5.0 * tr.Evap) : tr.Life > 0f ? tr.Life : Tune.TubeLife;
                 while (drop < ns.Count && now - ns[drop].Born > keep) drop++;
@@ -1454,7 +1479,7 @@ namespace SmokeLab
             float spread = Tune.TubeSpread, life = Tune.TubeLife;
             float cU = new Vector2(wind.x, wind.z).magnitude, cBeat = Mathf.Max(Tune.ColumnBeatFade, 0.05f);    // (p151: the columns' wind across, puffing's fade)
             bool colMove = Tune.ColumnMove > 0.5f;                                                          // (p151b)
-            bool shadows = shadowsNow = Tune.TubeShadow > 0.5f;                                            // (p152)
+            bool shadows = shadowsNow = Tune.TubeShadow > 0.5f && VolumetricExplosions.Settings.Shadows;    // (p152; and the mod's own switch, (0.14.4))
             bool capOn = Tune.ColumnCap > 1e-3f, carry = Tune.TubeCarry > 0.5f;                             // (p151c)
             // (p143b) the farthest the beads and the face's lumps together may widen a tube (trails.comp's reach)
             float wm = Lumpy ? Tune.TubeWiden * Tune.TubeWiden : 1f;
@@ -2243,6 +2268,7 @@ namespace SmokeLab
                 // (p152) the shadows' bins and how much of a host surface's light is not the sun's (Settings.ShadowAmb)
                 .Flat("uShadowTiles", shadowsNow && shadowTileTex != null ? (Texture)shadowTileTex : tileTex).I("uShadowTile", ShadowTile)
                 .F("uShadow", shadowsNow && shadowTileTex != null ? 1f : 0f).F("uShadowAmb", Window.ShadowFloor(SmokeFlight.S != null ? Mathf.Clamp01(SmokeFlight.S.ShadowAmb) : 0.35f, shadowSin));
+            if (!stats) AirBetween.Set(draw, t.position, d => d);          // ((0.14.4) drawn alone, the air between; else the windows' picture has it)
             // (p143b) the lumps: their map, strengths, tiles, layers, the face (none: a smooth tube, as p143's)
             bool lumpy = Lumpy;
             float tanH = Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad);
@@ -2259,19 +2285,22 @@ namespace SmokeLab
         }
 
         // ---------------------------------------------------------------- drawn with no window awake
-        Kernel composite, glare, glareUp;
+        Kernel composite, glare, glareUp, hisDim;
         readonly RenderTexture[] glareLevels = new RenderTexture[5];
 
-        /// <summary>The trails' picture laid over the game's, where no window is awake to lend its own (SmokeLight.Compose).</summary>
-        public void Composite(Texture scene, RenderTexture hdr, RenderTexture target, float ev100, bool sceneLinear, float glareStrength, RenderTexture aux, Texture depth, Vector4 depthPar)
+        /// <summary>The trails' picture laid over the game's, where no window is awake to lend its own (SmokeLight.Compose);
+        /// (0.14.4) hidden by the clouds laid on before it where it lies behind them.</summary>
+        public void Composite(Texture scene, RenderTexture hdr, RenderTexture target, float ev100, bool sceneLinear, float glareStrength, RenderTexture aux, Texture depth, Vector4 depthPar,
+                              LaidClouds cloudsA, LaidClouds cloudsB, Vector2 tanHalf)
         {
             if (composite == null)
             {
                 composite = SmokeFlight.Kernels.Get("composite"); glare = SmokeFlight.Kernels.Get("glare_mode0"); glareUp = SmokeFlight.Kernels.Get("glare_mode1");
-                mine.Add(composite); mine.Add(glare); mine.Add(glareUp);
+                hisDim = SmokeFlight.Kernels.Get("hisdim");
+                mine.Add(composite); mine.Add(glare); mine.Add(glareUp); mine.Add(hisDim);
             }
             SmokeLight.Compose(composite, glare, glareUp, glareLevels, scene, hdr, target, ev100, sceneLinear, glareStrength, aux, depth, depthPar,
-                               Tune.SootSpectral > 0f);        // (p151b)
+                               Tune.SootSpectral > 0f, cloudsA, cloudsB, hisDim, tanHalf);        // (p151b)
         }
 
         public void Release()
@@ -2281,7 +2310,7 @@ namespace SmokeLab
             foreach (var tex in new[] { segTex, nodeTex, tileTex, listTex, shadowTileTex }) if (tex != null) UnityEngine.Object.Destroy(tex);
             segTex = nodeTex = tileTex = listTex = shadowTileTex = null;
             if (SmokeFlight.Kernels != null) SmokeFlight.Kernels.Give(mine);
-            prep = draw = composite = glare = glareUp = null;
+            prep = draw = composite = glare = glareUp = hisDim = null;
         }
     }
 }

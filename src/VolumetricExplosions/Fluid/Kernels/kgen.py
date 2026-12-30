@@ -167,13 +167,15 @@ RELEASE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "release.json
 # glows, no boxes left): its release program, view_nof_release, has these packed in as well. Session 348: only all of them
 # together with the count of windows take the program over the edge (15.3 ms where the count alone gave 19.9).
 NEAR_OVER_FAR = {"uHasBehind": 1, "uShadeMode": 1, "uFarDepth": 1, "uFarOut": 0, "uHasTrail": 0, "uTrailX": 0,
-                 "uNumPl": 0, "uNumGl": 0, "uNumHo": 0}
+                 "uNumPl": 0, "uNumGl": 0, "uNumHo": 0, "uDeepOut": 1}
 # (p185e) The near pass drawn alone, as it is from 2 to 15 s of a launch (View.Draw: no far pass behind it, its shadow
 # worked out over its own windows, no missile trail, no flames, no glows, no boxes left): its release programs,
 # view_nwin1_alone_release to view_nwin6_alone_release and view_alone_release, have these packed in as well, each with its
 # own count. Session 351 (bake31, 4 to 7 windows): the launch's frames 16% the cheaper from 5 to 15 s.
 NEAR_ALONE = {"uHasBehind": 0, "uShadeMode": 0, "uFarDepth": 0, "uFarOut": 0, "uHasTrail": 0, "uTrailX": 0,
-              "uNumPl": 0, "uNumGl": 0, "uNumHo": 0}
+              "uNumPl": 0, "uNumGl": 0, "uNumHo": 0, "uDeepOut": 1}
+# ((0.14.4) uDeepOut 1 in both: they write where the near pass's smoke lies in the place of what its pixels cost, as the
+#  engine draws it but where a test asks for the cost (Tune.CostMap), which the general programs count)
 
 
 def bake_uniforms(src, values):
@@ -494,7 +496,7 @@ LIGHT_KERNELS = [
     ("pllight.comp", {}, LIGHT), ("difgather.comp", {}, LIGHT), ("difjacobi.comp", {}, {}), ("difjacobi.comp", {"RESID": 1}, {}), ("difcoarse.comp", {"MODE": 0}, {}), ("difcoarse.comp", {"MODE": 1}, {}),
     ("difrestrict.comp", {}, {}), ("difprolong.comp", {}, {}), ("difcarry.comp", {"MODE": 0}, {}), ("difcarry.comp", {"MODE": 1}, {}),
     ("difsurf.comp", {"MODE": 0}, {}), ("difsurf.comp", {"MODE": 1}, {}), ("difsurf.comp", {"MODE": 2}, {}),
-    ("difsurf.comp", {"MODE": 3}, {}), ("render.comp", {"MSMODE": 2, "LSZ": 1}, LIGHT), ("develop.comp", {"LSZ": 1}, {}), ("underlay.comp", {"LSZ": 1}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 0}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 0}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 2}, {}), ("composite.comp", {"LSZ": 1}, {}), ("glare.comp", {"LSZ": 1, "MODE": 0}, {}), ("glare.comp", {"LSZ": 1, "MODE": 1}, {}), ("shift4.comp", {}, {}), ("view.comp", {"LSZ": 1}, {}), ("sunshade.comp", {"LSZ": 1}, {}),
+    ("difsurf.comp", {"MODE": 3}, {}), ("render.comp", {"MSMODE": 2, "LSZ": 1}, LIGHT), ("develop.comp", {"LSZ": 1}, {}), ("underlay.comp", {"LSZ": 1}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 0}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 0}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 2}, {}), ("composite.comp", {"LSZ": 1}, {}), ("hisdim.comp", {"LSZ": 1}, {}), ("histake.comp", {"LSZ": 1}, {}), ("glare.comp", {"LSZ": 1, "MODE": 0}, {}), ("glare.comp", {"LSZ": 1, "MODE": 1}, {}), ("shift4.comp", {}, {}), ("view.comp", {"LSZ": 1}, {}), ("sunshade.comp", {"LSZ": 1}, {}),
     ("trailprep.comp", {"LSZ": 1}, {}), ("trails.comp", {"LSZ": 1}, {}),       # (p143: the missile trails, Tubes.cs)
     # (p177: the picture pass again for two to five windows, view_nwin2 to view_nwin5: a pass draws with the smallest that holds its windows, View.cs)
     ("view.comp", {"LSZ": 1, "NWIN": 2}, {}), ("view.comp", {"LSZ": 1, "NWIN": 3}, {}), ("view.comp", {"LSZ": 1, "NWIN": 4}, {}), ("view.comp", {"LSZ": 1, "NWIN": 5}, {}),

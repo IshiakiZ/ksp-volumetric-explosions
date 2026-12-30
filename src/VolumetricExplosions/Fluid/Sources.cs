@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using PropellantKind = VolumetricExplosions.PropellantKind;
+using PropellantNames = VolumetricExplosions.PropellantNames;
 
 namespace SmokeLab
 {
@@ -77,14 +79,21 @@ namespace SmokeLab
             bool solid = false, lf = false, ox = false, air = false, hydrogen = false, methane = false, mono = false;
             foreach (var p in e.propellants)
             {
-                string n = p.name;
-                if (n == "SolidFuel" || n == "PBAN" || n == "HTPB" || n == "NGNC" || n == "PSPC") solid = true;
-                else if (n == "LiquidFuel" || n == "Kerosene" || n == "RP-1") lf = true;
-                else if (n == "Oxidizer" || n == "LqdOxygen" || n == "LOX") ox = true;
-                else if (n == "IntakeAir" || n == "IntakeAtm") air = true;
-                else if (n == "LqdHydrogen" || n == "LH2") hydrogen = true;
-                else if (n == "LqdMethane" || n == "Methane") methane = true;
-                else if (n == "MonoPropellant" || n == "Hydrazine") mono = true;
+                // (each name read as Keystone reads them, since 2026-12-23: until then only these names exactly, and a Merlin burning
+                // "Subcooled RP-1" with "CooledLOX" let out nothing into the air)
+                switch (PropellantNames.What(p.name))
+                {
+                    case PropellantKind.Solid: solid = true; break;
+                    case PropellantKind.LiquidFuel: case PropellantKind.Kerosene: case PropellantKind.Alcohol: lf = true; break;
+                    case PropellantKind.Oxygen: case PropellantKind.Oxidiser: ox = true; break;
+                    case PropellantKind.Air: air = true; break;
+                    case PropellantKind.Hydrogen: hydrogen = true; break;
+                    case PropellantKind.Methane: methane = true; break;
+                    case PropellantKind.Mono: case PropellantKind.Hydrazine: mono = true; break;
+                    case PropellantKind.Kerolox: lf = true; ox = true; break;
+                    case PropellantKind.Hydrolox: hydrogen = true; ox = true; break;
+                    case PropellantKind.Methalox: methane = true; ox = true; break;
+                }
             }
             if (air) return null;
             if (solid) return Solid;
@@ -100,6 +109,93 @@ namespace SmokeLab
         }
     }
 
+    /// <summary>
+    /// (Volumetric Explosions 0.14.4, a player's report of 2026-12-24) The engines whose flame Waterfall draws: those on a part with
+    /// its ModuleWaterfallFX. The simulated air draws no flame of its own for them, and their light on the smoke stays. Engine
+    /// Flames says the flames it draws (Lab.Flamed, which keeps the air's out of the picture), and hides Waterfall's for them;
+    /// without it, Waterfall's plume and the air's own core were both drawn, the air's grainy where the picture is drawn small.
+    /// Every loaded craft's engines are looked over once a second; a nozzle a host says by its mouth (Lab.Flowing) is the engine
+    /// whose thrust transform is nearest that: a mouth lies along its own engine's axis from it, and side by side engines' axes
+    /// go the same way.
+    /// </summary>
+    public static class OtherFlames
+    {
+        struct Mouth { public Transform At; public bool Theirs; }
+        static readonly List<Mouth> mouths = new List<Mouth>();
+        static float lookedAt = -10f;
+        static int theirs, told = -1;
+        /// <summary>How many engines' parts Waterfall drew for at the last look.</summary>
+        public static int Theirs { get { Look(); return theirs; } }
+
+        static bool Drawn(Part p)
+        {
+            if (Tune.FakeOtherFlames > 0.5f) return true;            // (tests: every engine's flame taken for Waterfall's)
+            for (int i = 0; i < p.Modules.Count; i++)
+            {
+                var m = p.Modules[i];
+                if (m != null && m.moduleName == "ModuleWaterfallFX") return true;
+            }
+            return false;
+        }
+
+        static void Look()
+        {
+            float now = Time.time;
+            if (now - lookedAt < 1f && now >= lookedAt) return;
+            lookedAt = now;
+            mouths.Clear(); theirs = 0;
+            var all = FlightGlobals.VesselsLoaded;
+            if (all == null) return;
+            for (int vi = 0; vi < all.Count; vi++)
+            {
+                var v = all[vi];
+                if (v == null || v.packed || v.parts == null) continue;
+                for (int pi = 0; pi < v.parts.Count; pi++)
+                {
+                    var p = v.parts[pi];
+                    if (p == null || p.Modules == null) continue;
+                    bool drawn = false, any = false;
+                    for (int mi = 0; mi < p.Modules.Count; mi++)
+                    {
+                        var e = p.Modules[mi] as ModuleEngines;
+                        if (e == null || e.thrustTransforms == null) continue;
+                        if (!any) { any = true; drawn = Drawn(p); if (drawn) theirs++; }
+                        for (int t = 0; t < e.thrustTransforms.Count; t++)
+                            if (e.thrustTransforms[t] != null) mouths.Add(new Mouth { At = e.thrustTransforms[t], Theirs = drawn });
+                    }
+                }
+            }
+            if (theirs != told)
+            {
+                if (theirs > 0 || told > 0) Debug.Log("[SmokeLab] engines whose flame Waterfall draws, the air drawing none of its own for them: " + theirs + " of the loaded craft's");
+                told = theirs;
+            }
+        }
+
+        /// <summary>Whether Waterfall draws the flame of this engine's part.</summary>
+        public static bool On(Part p)
+        {
+            Look();
+            return theirs > 0 && p != null && p.Modules != null && Drawn(p);
+        }
+
+        /// <summary>Whether Waterfall draws the flame of the engine whose nozzle's mouth is here (the nearest thrust transform's).</summary>
+        public static bool At(Vector3 mouth)
+        {
+            Look();
+            if (theirs == 0) return false;
+            float best = float.MaxValue; bool drawn = false;
+            for (int i = 0; i < mouths.Count; i++)
+            {
+                var t = mouths[i].At;
+                if (t == null) continue;
+                float d = (t.position - mouth).sqrMagnitude;
+                if (d < best) { best = d; drawn = mouths[i].Theirs; }
+            }
+            return drawn;
+        }
+    }
+
     /// <summary>One nozzle (or several close together, merged), in world space, this frame.</summary>
     public struct Jet
     {
@@ -111,6 +207,7 @@ namespace SmokeLab
         public bool Active;                                // belongs to the vessel being flown
         public int Id;                                     // (p142) the id its owner says it by (a BD Armory missile's), so that whether a window laid it can be asked (Window.Laid); 0 none
         public bool Tail;                                  // (p142b, Tune.ArmoryTail) its nozzle has left the window: only its hand-over is laid, no flame and no landing, the host drawing the rest
+        public bool Elsewhere;                             // (0.14.4) another mod draws its flame (Waterfall: OtherFlames): the air draws none of its own for it; its light on the smoke stays
 
         public float ExitRadius { get { return Mathf.Sqrt(Mdot / (Mathf.PI * Kind.RhoExit * Mathf.Max(Ve, 500f))); } }
     }
@@ -538,7 +635,7 @@ namespace SmokeLab
                         var mult = e.thrustTransformMultipliers;
                         float share = mult != null && t < mult.Count ? mult[t] : 1f / n;
                         if (share <= 0f) continue;
-                        jets.Add(new Jet { Pos = tr.position, Dir = tr.forward, Mdot = mdot * share, Ve = ve, Kind = kind, Vel = vel, Active = v == active });
+                        jets.Add(new Jet { Pos = tr.position, Dir = tr.forward, Mdot = mdot * share, Ve = ve, Kind = kind, Vel = vel, Active = v == active, Elsewhere = OtherFlames.On(e.part) });
                     }
                 }
             }

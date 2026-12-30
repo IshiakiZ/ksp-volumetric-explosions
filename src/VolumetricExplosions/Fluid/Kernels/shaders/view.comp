@@ -43,6 +43,27 @@ uniform float uHasBehind;
 // it to its second picture in the place of what its pixels cost (uFarOut 1).
 uniform sampler2D uBehindAt;
 uniform float uFarDepth, uFarOut;
+// (0.14.4) uDeepOut 1: the near pass writes where along each ray its smoke lies (the mean of its depths by what each gave of
+// the opacity, as the far pass's (uFarOut), and of its flames' glows by their share of the light, 1e30 where none) into
+// its second picture's a and how far it spreads about that mean (one spread, metres) into g, and in b what the scene behind
+// is left of the sun by the smoke's shadow and of the sea by its foam (1 none), in the place of what its pixels cost: for
+// hisdim.comp to hide the smoke, its light and its shadow behind laid clouds (Blackrack's, Natural Weather's) by them, and
+// for the haze of the air before it (below). Always but where a test wants the cost (Tune.CostMap): the release programs of
+// the near pass (kgen.py, NEAR_OVER_FAR and NEAR_ALONE) have it packed in as 1, the counts of the cost gone from them.
+uniform float uDeepOut;
+// (0.14.4) The air between the camera and what it sees, over the smoke as the game has it over the hills behind (View.cs,
+// AirBetween): it takes some of the light out, the more of its blue, and puts in the sky's own, so that black smoke nine
+// kilometres off is blue-grey, as the buildings beside it are, and not black (session 603).
+uniform vec4 uAirPar;                  // x its density at sea level over the Earth's (0: none drawn), y the height it thins to 1/e in, z the camera's height over the sea
+uniform vec3 uAirUp;                   // up, in this pass's frame
+uniform vec3 uAirBeta, uAirLight;      // what a metre of the Earth's air at sea level takes out, by colour; the light of so much air that nothing shows through
+// how much of what lies t metres along rd shows through the air between, by colour
+vec3 airLeft(vec3 rd, float t) {
+    float z0 = max(uAirPar.z, 0.0), z1 = max(z0 + t * dot(rd, uAirUp), 0.0), dz = z1 - z0;
+    float e0 = exp(-z0 / uAirPar.y), e1 = exp(-z1 / uAirPar.y);
+    float mean = abs(dz) > 0.02 * uAirPar.y ? uAirPar.y * (e0 - e1) / dz : 0.5 * (e0 + e1);
+    return exp(-uAirBeta * (uAirPar.x * t * mean));
+}
 // (p143) The missile trails' picture (trails.comp, Tubes.cs) and where along each ray its smoke lies, laid in along the
 // march as the far pass's is (uHasTrail 1): in uBehind and uBehindAt from column uTrailX on, the far pass's in the
 // columns before it where there is one. There, and not in textures of their own: this pass reads 63 textures, and the
@@ -721,6 +742,14 @@ float farPart(float a, float b, float t) {
     if (t >= b) return 1.0;
     return (t - a) / max(b - a, 1e-3);
 }
+// ((0.14.4, uDeepOut) Light that takes out none, a flame's glow, or the foam on the sea: where it lies counted in with where the
+// smoke lies, by its share of all the light so far, so that a flame behind Blackrack's clouds is hidden by them as smoke is.
+// Light added (summed over red, green and blue), of all there is now, at distance at.)
+void deepLight(float added, float all, float at, inout float fW, inout float fM, inout float fM2) {
+    if (added <= 0.0 || all <= 0.0 || at > 1e29) return;
+    float w = min(added / all, 1.0);
+    fW += w; fM += w * at; fM2 += w * at * at;       // (fT0 stays 0 with uDeepOut: see the march)
+}
 // Lay the far pass's picture into this pass's, up to the part oTo of it: the light that part sends the eye, and what
 // it lets through. Its light is taken to lie where its opacity does (a stretch that gives a share of the opacity
 // gives that share of the light). far.rgb is what the far smoke sends the eye through its own nearer parts: a part's
@@ -1018,9 +1047,17 @@ void main() {
     for (int i = 0; i < 6000 && max(Tr, TrP) > uStopT; i++) {
         nIt += 1.0;
 #if GLOWIX
-        if (gT0 <= t) { L += TrP * glowHit(gI0, ro, rd, tStop).rgb; gT0 = gT1; gI0 = gI1; gT1 = 1e30; }
+        if (gT0 <= t) {
+            vec3 gl = TrP * glowHit(gI0, ro, rd, tStop).rgb; L += gl;
+            if (uDeepOut > 0.5) deepLight(gl.r + gl.g + gl.b, L.r + L.g + L.b, t, fW, fM, fM2);
+            gT0 = gT1; gI0 = gI1; gT1 = 1e30;
+        }
 #else
-        if (gT0 <= t) { L += TrP * gL0; gT0 = gT1; gL0 = gL1; gT1 = 1e30; }
+        if (gT0 <= t) {
+            vec3 gl = TrP * gL0; L += gl;
+            if (uDeepOut > 0.5) deepLight(gl.r + gl.g + gl.b, L.r + L.g + L.b, t, fW, fM, fM2);
+            gT0 = gT1; gL0 = gL1; gT1 = 1e30;
+        }
 #endif
 #if LEAN
         if (farIn && t > farA && farDone < 1.0) farLay(texelFetch(uBehind, px, 0), farPart(farA, farB, t), farDone, L, Tr, TrS, TrP);
@@ -1367,7 +1404,11 @@ void main() {
                     vec2 kt = plumeAt(pi, ro + rd * (t + (float(sub) - 0.5) * 0.5 * ds));
                     if (kt.x > 1e-5) {
                         float ep = exp(-kt.x * 0.5 * ds);
-                        L += TrP * blackbody(kt.y) * (1.0 - ep);
+                        vec3 fl = TrP * blackbody(kt.y) * (1.0 - ep);
+                        L += fl;
+                        // ((0.14.4) beside laid clouds, where the flame lies by its light: its core lets nearly all through,
+                        // too little to count by what it hides, and it would shine through a cloud in front of it)
+                        if (uDeepOut > 0.5) deepLight(fl.r + fl.g + fl.b, L.r + L.g + L.b, t, fW, fM, fM2);
                         Tr *= ep; TrP *= ep; TrS *= ep;
                     }
                 }
@@ -1535,19 +1576,25 @@ void main() {
             if (hotHere) hotRun = 6.0; else hotRun = max(hotRun - 1.0, 0.0);
             if (Tr + TrP != lit0) nFull += noneA || sB < 0 ? 1.0 : 2.0;        // a sample that held smoke, and was shaded in full
         }
-        if (uFarOut > 0.5 && TrP < fP) {
+        if ((uFarOut > 0.5 || uDeepOut > 0.5) && TrP < fP) {
             float dO = fP - TrP;
-            if (fW <= 0.0) fT0 = t;
+            // (from where the smoke begins, for the far pass's spread to keep its last metres; from the camera with uDeepOut,
+            // whose spread is only ever set beside a cloud's, sixty metres at the least: a number less held through the march)
+            if (fW <= 0.0) fT0 = uDeepOut > 0.5 ? 0.0 : t;
             float dt = t - fT0;
             fW += dO; fM += dO * dt; fM2 += dO * dt * dt; fP = TrP;
         }
         t += ds;
     }
 #if GLOWIX
-    for (int q = 0; q < 2; q++) if (gT0 < 1e29) { L += TrP * glowHit(gI0, ro, rd, tStop).rgb; gT0 = gT1; gI0 = gI1; gT1 = 1e30; }
+    for (int q = 0; q < 2; q++) if (gT0 < 1e29) {
+        vec3 gl = TrP * glowHit(gI0, ro, rd, tStop).rgb; L += gl;
+        if (uDeepOut > 0.5) deepLight(gl.r + gl.g + gl.b, L.r + L.g + L.b, max(gT0, t), fW, fM, fM2);
+        gT0 = gT1; gI0 = gI1; gT1 = 1e30;
+    }
 #else
-    if (gT0 < 1e29) L += TrP * gL0;
-    if (gT1 < 1e29) L += TrP * gL1;
+    if (gT0 < 1e29) { vec3 gl = TrP * gL0; L += gl; if (uDeepOut > 0.5) deepLight(gl.r + gl.g + gl.b, L.r + L.g + L.b, max(gT0, t), fW, fM, fM2); }
+    if (gT1 < 1e29) { vec3 gl = TrP * gL1; L += gl; if (uDeepOut > 0.5) deepLight(gl.r + gl.g + gl.b, L.r + L.g + L.b, max(gT1, t), fW, fM, fM2); }
 #endif
     // (p128: what is left of the far pass's picture lies beyond all this pass drew; with uFarDepth 0, all of it, as before)
     // (p143: and what is left of the trails' with it, the nearer of the two first)
@@ -1564,6 +1611,17 @@ void main() {
     if (farIn) farLay(farC, 1.0, farDone, L, Tr, TrS, TrP);
     if (trIn) farLay(trC, 1.0, trDone, L, Tr, TrS, TrP);
 #endif
+    // ((0.14.4, uDeepOut) and where what was just laid in lies, for the smoke behind Blackrack's clouds: beyond all this pass
+    // drew, at the far pass's own mean depth where it has one, else the trails', else where the march stopped. Until 2026-12-24
+    // a trail was looked at only where there was no far picture at all, and beside one lay at no distance: a rocket's thin
+    // line of smoke shone through Blackrack's deck, session 608)
+    if (uDeepOut > 0.5 && TrP < fP) {
+        float fr = farIn ? texelFetch(uBehindAt, px, 0).r : 1e30;
+        float tl = fr < 1e29 ? max(fr, t) : trIn && trM < 1e29 ? max(trM, t) : t;
+        float dO = fP - TrP;
+        fW += dO; fM += dO * tl; fM2 += dO * tl * tl; fP = TrP;
+    }
+    float lB = L.r + L.g + L.b;                // ((0.14.4, uDeepOut) the light so far: what the foam adds below lies at the scene)
     float through = TrP * sceneShade, front = TrP;
     if (uHasBehind > 0.5 && !farIn) {
         vec4 far = texelFetch(uBehind, px, 0);
@@ -1603,6 +1661,27 @@ void main() {
             }
         }
     }
+    // ((0.14.4, uDeepOut) Where all of it lies, and the air between: the smoke's light and its flames' paled by it, the sky's
+    // put in where the smoke hides what is behind; the smoke's shadow on the scene, seen through it, as much the weaker.)
+    float sceneLeft = 1.0, deepAt = 1e30, deepSd = 0.0;
+    if (uDeepOut > 0.5) {
+        deepLight(L.r + L.g + L.b - lB, L.r + L.g + L.b, min(tStop, 1e6), fW, fM, fM2);
+        if (TrP > 1e-6) sceneLeft = clamp(through / TrP, 0.0, 1.0);
+        if (fW > 1e-5) {
+            deepAt = fM / fW;
+            deepSd = sqrt(max(fM2 / fW - deepAt * deepAt, 0.0));
+        }
+        if (uAirPar.x > 0.0) {
+            if (fW > 1e-5) {
+                vec3 left = airLeft(rd, deepAt);
+                L = L * left + (1.0 - TrP) * (1.0 - left) * uAirLight;
+            }
+            if (sceneLeft < 1.0 && (farIn || uHasBehind < 0.5)) {        // (not where the far pass's picture is laid in whole, uFarDepth 0: it is in it)
+                sceneLeft = 1.0 - (1.0 - sceneLeft) * airLeft(rd, min(tStop, 1e6)).g;
+                through = TrP * sceneLeft;
+            }
+        }
+    }
     // (tests, session 420) What the ray lets through, for ksp/build/tr_check.py to set against share_march.py's replica of
     // this march over the fields: no light, so that a window drawn in another's place shows only by its smoke
     if (uTrOnly > 0.0) { L = vec3(Tr * uTrOnly, Tr * uTrOnly, Tr * uTrOnly); through = 0.0; }
@@ -1612,5 +1691,6 @@ void main() {
         float fSd = fW > 1e-5 ? sqrt(max(fM2 / fW - fMean * fMean, 0.0)) : 0.0;
         imageStore(oAux, px, vec4(fW > 1e-5 ? fT0 + fMean : 1e30, fSd, fW, 1.0));
     }
+    else if (uDeepOut > 0.5) imageStore(oAux, px, vec4(eyeOut, deepSd, sceneLeft, deepAt));
     else imageStore(oAux, px, vec4(eyeOut, nIt, nSh, nFull));
 }

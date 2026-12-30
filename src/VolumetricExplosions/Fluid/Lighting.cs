@@ -10,6 +10,20 @@ namespace SmokeLab
         public Vector3 Pos, Dir = Vector3.down;
         public float R0 = 1f, Length = 30f, T0 = 2300f, T1 = 1500f, Kappa = 1.5f, Spread = 0.06f, Shock, Contrast, Speed = 300f;
         public bool Smoky;                                  // its engine's exhaust is smoke: drawn even while the host draws its own flames (Tune.SmokyCores)
+        public bool Elsewhere;                              // (0.14.4) another mod draws its engine's flame (Jet.Elsewhere): drawn only as a smoky core
+    }
+
+    /// <summary>
+    /// (0.14.4) Raymarched clouds laid on the host's picture before the air's smoke, as their maker shares them: their light
+    /// with how much shows through them (Pic, in a), how far off along each ray they lie (Dist, r, in Unit metres), and whether
+    /// they are read the other way up (hisdim.comp).
+    /// </summary>
+    public struct LaidClouds
+    {
+        public Texture Pic, Dist;
+        public float Unit;
+        public bool Flip;
+        public bool On { get { return Pic != null && Dist != null; } }
     }
 
     /// <summary>
@@ -89,7 +103,7 @@ namespace SmokeLab
         /// <summary>The share of its coarser window's change (Beyond) this window's fluence takes before its own sweeps; 0 = none.</summary>
         public float CarryShare;
         readonly Kernel boundsK;
-        readonly Kernel optical, lightvol, setup, shift, pllight, gather, jacobi, surf0, surf1, surf2, surf3, render, develop, composite, shift4, lvsum0, lvsum1, lvjoin, glare, glareUp;
+        readonly Kernel optical, lightvol, setup, shift, pllight, gather, jacobi, surf0, surf1, surf2, surf3, render, develop, composite, shift4, lvsum0, lvsum1, lvjoin, glare, glareUp, hisDim;
         readonly Texture2D bb;
         static Texture2D nothingBehind;                    // 1 x 1: no light, everything let through
         const float BbMin = 300f, BbMax = 4000f;
@@ -145,7 +159,7 @@ namespace SmokeLab
             pllight = Take("pllight"); gather = Take("difgather"); jacobi = Take("difjacobi");
             surf0 = Take("difsurf_mode0"); surf1 = Take("difsurf_mode1"); surf2 = Take("difsurf_mode2"); surf3 = Take("difsurf_mode3");
             render = Take("render_msmode2"); develop = Take("develop"); composite = Take("composite"); shift4 = Take("shift4");
-            lvsum0 = Take("lvsum_stage0"); lvsum1 = Take("lvsum_stage1"); lvjoin = Take("lvjoin"); glare = Take("glare_mode0"); glareUp = Take("glare_mode1");
+            lvsum0 = Take("lvsum_stage0"); lvsum1 = Take("lvsum_stage1"); lvjoin = Take("lvjoin"); glare = Take("glare_mode0"); glareUp = Take("glare_mode1"); hisDim = Take("hisdim");
             carry0 = Take("difcarry_mode0"); carry1 = Take("difcarry_mode1");
             bb = new Texture2D(BbN, 3, TextureFormat.RGBAFloat, false, true);       // (p102e: three rows, BbRows)
             bb.filterMode = FilterMode.Bilinear; bb.wrapMode = TextureWrapMode.Clamp;
@@ -652,19 +666,158 @@ namespace SmokeLab
         /// picture smaller than the host's is laid on by depth, pixel by pixel.
         /// </summary>
         public void Composite(Texture scene, RenderTexture hdr, RenderTexture target, float ev100 = 14.6f, bool sceneLinear = false, float glareStrength = 0f,
-                              RenderTexture aux = null, Texture depth = null, Vector4 depthPar = default(Vector4))
+                              RenderTexture aux = null, Texture depth = null, Vector4 depthPar = default(Vector4),
+                              LaidClouds cloudsA = default(LaidClouds), LaidClouds cloudsB = default(LaidClouds), Vector2 tanHalf = default(Vector2))
         {
-            Compose(composite, glare, glareUp, glareLevels, scene, hdr, target, ev100, sceneLinear, glareStrength, aux, depth, depthPar);
+            Compose(composite, glare, glareUp, glareLevels, scene, hdr, target, ev100, sceneLinear, glareStrength, aux, depth, depthPar, false,
+                    cloudsA, cloudsB, hisDim, tanHalf);
         }
 
         /// <summary>Composite's work, with the kernels and the glare's levels given: (p143) also the missile trails', drawn
         /// while no window is awake to lend its own (Tubes.Composite).</summary>
-        public static void Compose(Kernel composite, Kernel glare, Kernel glareUp, RenderTexture[] glareLevels, Texture scene, RenderTexture hdr, RenderTexture target,
-                                   float ev100, bool sceneLinear, float glareStrength, RenderTexture aux, Texture depth, Vector4 depthPar, bool rgbT = false)
+        /// <summary>(tests, Tune.HisProbe) Set to have the next frame drawn beside laid clouds tell the log what their dimming did.</summary>
+        public static bool HisProbeAsk;
+        static Texture2D ReadBack(RenderTexture rt)
         {
-            RenderTexture glareSum = null;
+            // (by way of a picture of floats: read straight from one of half floats of one channel, the numbers come back as
+            // the halves' own bits, and Blackrack's deck three kilometres off read as "31 m", session 608)
+            RenderTexture full = RenderTexture.GetTemporary(rt.width, rt.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+            Graphics.Blit(rt, full);
+            var t = new Texture2D(rt.width, rt.height, TextureFormat.RGBAFloat, false, true);
+            RenderTexture.active = full;
+            t.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0, false);
+            t.Apply(false);
+            RenderTexture.active = null;
+            RenderTexture.ReleaseTemporary(full);
+            return t;
+        }
+        // (tests) What hisdim.comp did, row band by row band as read back (tenths, the first as ReadPixels gives it): of the
+        // pixels where the smoke lies (aux a under 1e29), how many, where they lie (median, m), their light after against
+        // before, and what the scene is left before and after; and what the clouds' pictures hold, read on the processor
+        static void ProbeHis(RenderTexture before, RenderTexture after, RenderTexture aux, LaidClouds a)
+        {
+            var was = RenderTexture.active;
+            Texture2D b = null, f = null, x = null;
+            try
+            {
+                b = ReadBack(before); f = ReadBack(after); x = ReadBack(aux);
+                int w = before.width, h = before.height;
+                Color[] cb = b.GetPixels(), cf = f.GetPixels(), cx = x.GetPixels();
+                int wx = x.width, hx = x.height;
+                var sb = new System.Text.StringBuilder("[SmokeLab] test: clouds' dimming probe (" + w + " x " + h + ", aux " + wx + " x " + hx + "), by tenths of rows as read back:");
+                for (int band = 0; band < 10; band++)
+                {
+                    int n = 0, all = 0; double lb = 0, lf = 0, ab = 0, af = 0; var at = new List<float>();
+                    for (int y = band * h / 10; y < (band + 1) * h / 10; y += 4)
+                        for (int xx = 0; xx < w; xx += 4)
+                        {
+                            all++;
+                            int ix = Mathf.Min(xx * wx / w, wx - 1), iy = Mathf.Min(y * hx / h, hx - 1);
+                            Color q = cx[iy * wx + ix];
+                            Color p0 = cb[y * w + xx], p1 = cf[y * w + xx];
+                            ab += p0.a; af += p1.a;
+                            if (q.a >= 1e29f) continue;
+                            n++; at.Add(q.a);
+                            lb += p0.r + p0.g + p0.b; lf += p1.r + p1.g + p1.b;
+                        }
+                    at.Sort();
+                    sb.Append(" | " + band + ": " + n + " of " + all + " smoky, at " + (n > 0 ? at[n / 2].ToString("F0") : "-") + " m, light " +
+                              (lb > 0 ? (lf / lb).ToString("F2") : "-") + ", left " + (ab / all).ToString("F2") + " -> " + (af / all).ToString("F2"));
+                }
+                var pc = a.Pic as Texture2D; var pd = a.Dist as Texture2D;
+                if (pc != null && pd != null)
+                    sb.Append(" | clouds' pictures at v 0.25 and 0.75: a " + pc.GetPixelBilinear(0.5f, 0.25f).a.ToString("F2") + ", " + pc.GetPixelBilinear(0.5f, 0.75f).a.ToString("F2") +
+                              "; distance " + pd.GetPixelBilinear(0.5f, 0.25f).r.ToString("F2") + ", " + pd.GetPixelBilinear(0.5f, 0.75f).r.ToString("F2") + " x " + a.Unit);
+                else if (a.Pic is RenderTexture && a.Dist is RenderTexture)
+                {
+                    // (his own, as copied: by tenths of rows, how much of the picture they cover, and how far off they lie there)
+                    Texture2D c = ReadBack((RenderTexture)a.Pic), d = ReadBack((RenderTexture)a.Dist);
+                    int cw = c.width, ch = c.height;
+                    Color[] cc = c.GetPixels(), dd = d.GetPixels();
+                    sb.Append(" | clouds' pictures " + cw + " x " + ch + ", by tenths: cover");
+                    for (int band = 0; band < 10; band++)
+                    {
+                        double cover = 0, far = 0; int n = 0;
+                        for (int y = band * ch / 10; y < (band + 1) * ch / 10; y += 8)
+                            for (int xx = 0; xx < cw; xx += 8) { double q = Mathf.Clamp01(1f - cc[y * cw + xx].a); n++; cover += q; far += q * dd[y * cw + xx].r * a.Unit; }
+                        sb.Append(" " + (cover / n).ToString("F2") + (cover > 0.002 * n ? " at " + (far / cover).ToString("F0") + " m" : "") + ";");
+                    }
+                    if (Tune.HisProbe > 1.5f) ProbePicture(cb, cf, w, h, cc, dd, cw, ch, a.Unit);
+                    UnityEngine.Object.Destroy(c); UnityEngine.Object.Destroy(d);
+                }
+                else sb.Append(" | clouds' pictures: " + (a.Pic != null ? a.Pic.GetType().Name + " " + a.Pic.width + " x " + a.Pic.height : "none"));
+                Debug.Log(sb.ToString());
+            }
+            catch (Exception e) { Debug.Log("[SmokeLab] test: clouds' dimming probe failed: " + e.Message); }
+            finally
+            {
+                RenderTexture.active = was;
+                if (b != null) UnityEngine.Object.Destroy(b);
+                if (f != null) UnityEngine.Object.Destroy(f);
+                if (x != null) UnityEngine.Object.Destroy(x);
+            }
+        }
+
+        // (tests, Tune.HisProbe 2) four small pictures in one, all in the textures' own order of rows, first row last: the clouds'
+        // cover, how far off they lie (white at 20 km), the smoke's opacity before the dimming and after it
+        static void ProbePicture(Color[] before, Color[] after, int w, int h, Color[] cloud, Color[] dist, int cw, int ch, float unit)
+        {
+            string at = System.IO.Path.Combine(KSPUtil.ApplicationRootPath, "GameData/SmokeLab/PluginData");
+            if (!System.IO.Directory.Exists(at)) at = System.IO.Path.Combine(KSPUtil.ApplicationRootPath, "GameData/VolumetricExplosions/PluginData");
+            if (!System.IO.Directory.Exists(at)) return;
+            const int W = 480, H = 270;
+            var o = new byte[W * 2 * H * 2 * 3];
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++)
+                {
+                    int s = (y * h / H) * w + x * w / W, c = (y * ch / H) * cw + x * cw / W;
+                    float[] v = { 1f - cloud[c].a, dist[c].r * unit / 20000f, 1f - before[s].a, 1f - after[s].a };
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int row = (k / 2) * H + (H - 1 - y), col = (k % 2) * W + x, i = (row * W * 2 + col) * 3;
+                        o[i] = o[i + 1] = o[i + 2] = (byte)(255f * Mathf.Clamp01(v[k]));
+                    }
+                }
+            using (var f = System.IO.File.Create(System.IO.Path.Combine(at, "his_" + UnityEngine.Time.frameCount + ".ppm")))
+            {
+                var head = System.Text.Encoding.ASCII.GetBytes("P6\n" + W * 2 + " " + H * 2 + "\n255\n");
+                f.Write(head, 0, head.Length); f.Write(o, 0, o.Length);
+            }
+        }
+
+        public static void Compose(Kernel composite, Kernel glare, Kernel glareUp, RenderTexture[] glareLevels, Texture scene, RenderTexture hdr, RenderTexture target,
+                                   float ev100, bool sceneLinear, float glareStrength, RenderTexture aux, Texture depth, Vector4 depthPar, bool rgbT = false,
+                                   LaidClouds cloudsA = default(LaidClouds), LaidClouds cloudsB = default(LaidClouds), Kernel hisDim = null,
+                                   Vector2 tanHalf = default(Vector2))
+        {
+            RenderTexture glareSum = null, hidden = null, hiddenAux = null;
             bool joint = aux != null && depth != null && (hdr.width != target.width || hdr.height != target.height);
             rgbT = rgbT && aux != null;                 // (p151b: the tubes drawn alone hand the red's and the blue's let-through in aux's g and b)
+            // ((0.14.4) Clouds laid on before the smoke (Blackrack's, A; Natural Weather's, B), with aux holding where the smoke
+            // lies (the near pass's uDeepOut, and the missile trails drawn alone): what lies behind them hidden by them in the
+            // smoke's own picture, before the glare and the composite read it, so that a flame behind them does not glow
+            // through them either (hisdim.comp))
+            if (hisDim != null && (cloudsA.On || cloudsB.On) && aux != null)
+            {
+                hidden = RenderTexture.GetTemporary(hdr.width, hdr.height, 0, hdr.format, RenderTextureReadWrite.Linear);
+                hidden.filterMode = hdr.filterMode; hidden.wrapMode = hdr.wrapMode;
+                hisDim.Flat("uHdr", hdr).Flat("uAux", aux)
+                      .Flat("uCloudA", cloudsA.On ? cloudsA.Pic : Texture2D.whiteTexture).Flat("uDistA", cloudsA.On ? cloudsA.Dist : Texture2D.blackTexture)
+                      .Flat("uCloudB", cloudsB.On ? cloudsB.Pic : Texture2D.whiteTexture).Flat("uDistB", cloudsB.On ? cloudsB.Dist : Texture2D.blackTexture)
+                      .V("uA", new Vector4(cloudsA.On ? 1f : 0f, cloudsA.Flip ? 1f : 0f, cloudsA.Unit, 0f))
+                      .V("uB", new Vector4(cloudsB.On ? 1f : 0f, cloudsB.Flip ? 1f : 0f, cloudsB.Unit, 0f))
+                      .I3("uRes", hdr.width, hdr.height, 0).V("uTanHalf", new Vector4(tanHalf.x, tanHalf.y, 0f, 0f)).F("uAlone", rgbT ? 1f : 0f);
+                if (rgbT)
+                {
+                    hiddenAux = RenderTexture.GetTemporary(aux.width, aux.height, 0, aux.format, RenderTextureReadWrite.Linear);
+                    hiddenAux.filterMode = aux.filterMode; hiddenAux.wrapMode = aux.wrapMode;
+                    hisDim.RunFlat(hidden, hiddenAux);
+                }
+                else hisDim.RunFlat(hidden);
+                if (HisProbeAsk) { HisProbeAsk = false; ProbeHis(hdr, hidden, aux, cloudsA.On ? cloudsA : cloudsB); }
+                hdr = hidden;
+                if (rgbT) aux = hiddenAux;
+            }
             composite.F("uRgbT", rgbT ? 1f : 0f);
             composite.Flat("uAux", joint || rgbT ? (Texture)aux : Texture2D.whiteTexture).Flat("uDepth", joint ? depth : Texture2D.whiteTexture)
                      .I3("uDepthSize", joint ? depth.width : 1, joint ? depth.height : 1, 0).I3("uLowRes", hdr.width, hdr.height, 0)
@@ -707,6 +860,8 @@ namespace SmokeLab
                 for (int i = 0; i < 5; i++) { RenderTexture.ReleaseTemporary(glareLevels[i]); glareLevels[i] = null; }
                 RenderTexture.ReleaseTemporary(glareSum);
             }
+            if (hidden != null) RenderTexture.ReleaseTemporary(hidden);
+            if (hiddenAux != null) RenderTexture.ReleaseTemporary(hiddenAux);
         }
 
         /// <summary>

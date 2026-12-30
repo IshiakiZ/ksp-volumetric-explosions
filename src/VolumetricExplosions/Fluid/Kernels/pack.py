@@ -1,7 +1,7 @@
 """Pack the simulated air's kernels (the programs in shaders/ beside this file) as Direct3D 11 shaders in a Unity 2019.4
 asset bundle, src/VolumetricExplosions/Shaders/kernels-windows.bundle, which the build copies into the mod's PluginData.
 
-    python -I src/VolumetricExplosions/Fluid/Kernels/pack.py "<a copy of the game to read a shader's pattern from>"
+    python -I src/VolumetricExplosions/Fluid/Kernels/pack.py "<a copy of the game to read a shader's pattern from>" [--jobs N]
 
 Each kernel is written once, as a compute program over volumes (shaders/*.comp, with what they share in shaders/*.glsl),
 and kgen.py turns it into a pixel program that draws the 2-D atlas of an output volume, reading its input volumes as
@@ -21,7 +21,7 @@ more than doubled that, which is why the far pass's guard of the clear-air fade 
 Whoever changes a kernel packs the bundle and commits it with the source, as with every shader here. Only Direct3D 11
 so far: where the game draws with anything else the mod makes its fire and smoke as it did before (see ../Lab.cs).
 """
-import os, sys, json, time, hashlib, tempfile
+import os, sys, json, time, hashlib, tempfile, concurrent.futures
 sys.dont_write_bytecode = True      # (no __pycache__ beside the sources)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,7 +54,48 @@ def key_of(name, defs):
     return "sl_" + name.replace(".comp", "") + "".join(f"_{k.lower()}{v}" for k, v in defs.items() if k not in ("SGS", "LSZ"))
 
 
-def main(ksp):
+# (2026-12-24) How many programs are compiled at once, each in a process of its own: the compiler works on one processor, and
+# one after another the picture pass's sixteen took 31 to 37 minutes. "--jobs N" sets it; 1: as until then.
+JOBS = max(1, min(10, (os.cpu_count() or 4) // 3))
+
+
+def kept_at(compiler, src):
+    """Where a compiled program is kept: by the hash of its source."""
+    return os.path.join(BUILD, hashlib.sha256((compiler.version + src).encode()).hexdigest()[:24] + ".dxbc")
+
+
+def compile_ahead(job):
+    """Compile one kernel, if it is not kept already, for main to find: (its name, the seconds it took, what was wrong)."""
+    name, defs = job
+    t0 = time.perf_counter()
+    compiler = W.Compiler()
+    src, _ = kgen.generate(name, defs, "hlsl_frag")
+    kept = kept_at(compiler, src)
+    if os.path.exists(kept):
+        return key_of(name, defs), 0.0, ""
+    ps, said = compiler(src.encode(), key_of(name, defs) + ".hlsl", "frag", "ps_4_0", FLAGS)
+    if not ps:
+        return key_of(name, defs), time.perf_counter() - t0, said or "no program"
+    with open(kept + ".%d" % os.getpid(), "wb") as f:
+        f.write(ps)
+    os.replace(kept + ".%d" % os.getpid(), kept)
+    return key_of(name, defs), time.perf_counter() - t0, ""
+
+
+def ahead(jobs):
+    """Every kernel that has to be compiled again, several at once, the longest first."""
+    order = sorted(((n, d) for n, d, _ in KERNELS), key=lambda k: (k[0] != "view.comp", -int(k[1].get("NWIN", 7))))
+    with concurrent.futures.ProcessPoolExecutor(jobs) as pool:
+        for done in concurrent.futures.as_completed([pool.submit(compile_ahead, k) for k in order]):
+            key, took, wrong = done.result()
+            if wrong:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise SystemExit(f"{key}: does not compile:\n{wrong}")
+            if took:
+                print("  compiled %-32s (%.0f s)" % (key[3:], took), flush=True)
+
+
+def main(ksp, jobs=JOBS):
     os.makedirs(BUILD, exist_ok=True)
     open(STUB, "w").write("// no vertex inputs\n")
     compiler = W.Compiler()
@@ -62,6 +103,8 @@ def main(ksp):
     # (p180: the values the release programs have packed in, for the engine to hold what it sets on them against)
     n_rel, wrote = kgen.write_release_cs(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ReleaseValues.cs"))
     print("ReleaseValues.cs: %d values packed into the release programs%s" % (n_rel, " (written again)" if wrote else ""), flush=True)
+    if jobs > 1:
+        ahead(jobs)
     programs, manifest, which_ones = {}, {}, []
     vs_src = "float4 vert(uint id : SV_VertexID) : SV_Position { return float4(float((id << 1) & 2) * 2.0 - 1.0, float(id & 2) * 2.0 - 1.0, 0.0, 1.0); }\n"
     vs, said = compiler(vs_src.encode(), "fullscreen.hlsl", "vert", "vs_4_0")
@@ -82,7 +125,7 @@ def main(ksp):
                 key[3:], len(info["baked"][0]), ", ".join(info["baked"][0]), ", ".join(info["baked"][1]) or "none", ", ".join(info["baked"][2]) or "none"), flush=True)
         open(os.path.join(BUILD, key + ".hlsl"), "w", newline="\n").write(src)
         t0 = time.perf_counter()
-        kept = os.path.join(BUILD, hashlib.sha256((compiler.version + src).encode()).hexdigest()[:24] + ".dxbc")
+        kept = kept_at(compiler, src)
         if os.path.exists(kept):
             ps = open(kept, "rb").read()
         else:
@@ -153,6 +196,10 @@ def main(ksp):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
+    args = sys.argv[1:]
+    jobs = JOBS
+    if "--jobs" in args:
+        i = args.index("--jobs"); jobs = int(args[i + 1]); del args[i:i + 2]
+    if len(args) != 1 or args[0].startswith("-"):
         raise SystemExit(__doc__)
-    main(sys.argv[1])
+    main(args[0], jobs)
