@@ -40,7 +40,7 @@ Next to real ones:
 
 *Left: my mods. Right: photos by NASA (Space Shuttle launches in 2007 and 2000, Antares in 2014) and the U.S. Navy (USS Jackson, 2016).*
 
-On video: [a crash at sea next to the Navy's blast](src/VolumetricExplosions/img/sea-beside-uss-jackson.mp4) · [a rocket falling back on its pad next to Antares](src/VolumetricExplosions/img/fall-back-beside-antares.mp4)
+Moving: [a crash at sea next to the Navy's blast](src/VolumetricExplosions/img/sea-beside-uss-jackson.webp) · [a rocket falling back on its pad next to Antares](src/VolumetricExplosions/img/fall-back-beside-antares.webp)
 
 ## You need
 
