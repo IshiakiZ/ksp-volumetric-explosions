@@ -32,6 +32,16 @@ New in the 0.15.0 pre-release:
 | --- | --- | --- |
 | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-night.avif"><img alt="At night" src="src/VolumetricExplosions/img/volumetric-explosions-night.webp"></picture> | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-sea.avif"><img alt="At sea" src="src/VolumetricExplosions/img/volumetric-explosions-sea.webp"></picture> | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-mun.avif"><img alt="On the Mun" src="src/VolumetricExplosions/img/volumetric-explosions-mun.webp"></picture> |
 
+| On the launch pad | On the pad at night | Falling back at night |
+| --- | --- | --- |
+| <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-pad.avif"><img alt="On the launch pad" src="src/VolumetricExplosions/img/volumetric-explosions-pad.webp"></picture> | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-night-pad.avif"><img alt="On the pad at night" src="src/VolumetricExplosions/img/volumetric-explosions-night-pad.webp"></picture> | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-night-fall.avif"><img alt="Falling back at night" src="src/VolumetricExplosions/img/volumetric-explosions-night-fall.webp"></picture> |
+
+With BD Armory:
+
+| A cruise missile | A nuke, four times as fast | A bomb at sea |
+| --- | --- | --- |
+| <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-missile.avif"><img alt="A cruise missile" src="src/VolumetricExplosions/img/volumetric-explosions-missile.webp"></picture> | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-nuke.avif"><img alt="A nuke, four times as fast" src="src/VolumetricExplosions/img/volumetric-explosions-nuke.webp"></picture> | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-bomb-sea.avif"><img alt="A bomb at sea" src="src/VolumetricExplosions/img/volumetric-explosions-bomb-sea.webp"></picture> |
+
 *Filmed with the 0.15.0 pre-release. All eight of my mods are on, with Scatterer, EVE and TUFX.*
 
 Next to real ones:
