@@ -35,6 +35,7 @@ namespace VolumetricArmory
             public float Start = float.NaN;     // BD Armory's own time it started, as last read: a change is a new start
             public float Began;                 // when this start was first seen
             public bool Active, Dark, Done, Counted, Refused, Promised;
+            public bool Aired;                  // (0.15.1) a rocket's smoke has been a window's: once out of it, no window is made for it further on
             public int SeenAt, BurstFrame;
             public Part Part;
             public Hidden Smoke = Hidden.None, Flame = Hidden.None;
@@ -51,6 +52,7 @@ namespace VolumetricArmory
             public int Id;
             public Hidden Smoke = Hidden.None, Flame = Hidden.None;
             public bool Built, Burning, Counted, Refused;
+            public bool Aired;                  // (0.15.1) as a rocket's
             // (p139) its cruise flown on a turbojet (BD Armory's homing "Cruise": the RBS-15s, the AGM-86B), not a rocket motor
             public bool Jet;
             public readonly List<Transform> Nozzles = new List<Transform>(), Boosters = new List<Transform>();
@@ -337,7 +339,7 @@ namespace VolumetricArmory
             LetGo(ref f.Id);
             f.Id = NextId();
             f.SmokeAt = f.FlameAt = -100f;
-            f.Done = f.Counted = f.Refused = f.Promised = false;
+            f.Done = f.Counted = f.Refused = f.Promised = f.Aired = false;
             Seen[f.Kind]++;
             // (what it is on: a fire, a leak and a missile's flames hang from their part)
             f.Part = f.Kind == Fire || f.Kind == Leak || f.Kind == Flame ? f.Go.GetComponentInParent<Part>() : null;
@@ -579,7 +581,8 @@ namespace VolumetricArmory
             Vector3d going = Bda.RocketGoing != null ? (Vector3d)Bda.RocketGoing(f.It) : (Vector3d)(-t.forward * 300f);
             // (p142, SmokeLab.Tune.ArmoryAir: said to the simulated air too, as a missile's motor is; its thrust guessed from its calibre, a
             // 70 mm rocket's motor burning some 5.5 kg a second (13 kN); where that air lays its smoke, none is given to the old engine)
-            bool air = Feed.Air(f.Id, rim, -t.forward, going, 13f * (caliber / 70f) * (caliber / 70f), now - f.Start < 0.25f);
+            bool air = Feed.Air(f.Id, rim, -t.forward, going, 13f * (caliber / 70f) * (caliber / 70f), now - f.Start < 0.25f && !f.Aired);
+            f.Aired |= air;
             // (p143, SmokeLab.Tune.ArmoryTubes: where no window lays it, its trail is the explosions mod's own, laid as a chain of
             // tubes from its nozzle on, and the old engine is given its flame alone)
             bool tube = !air && Feed.Tube(f.Id, rim, -t.forward, going, 13f * (caliber / 70f) * (caliber / 70f), r);
@@ -736,7 +739,7 @@ namespace VolumetricArmory
                     continue;
                 }
                 if (!m.Built) Build(m, p);
-                if (!m.Burning) { m.Burning = true; m.Lit = now; Seen[Missile]++; m.Counted = m.Refused = false; }
+                if (!m.Burning) { m.Burning = true; m.Lit = now; Seen[Missile]++; m.Counted = m.Refused = m.Aired = false; }
                 m.BurnedAt = now;
                 // (p139, Tune.JetCruise: a cruise missile cruises on a small turbojet, after the boosters that threw it off have burnt
                 // out: its exhaust is clear, no smoke and by day no flame to be seen, where BD Armory draws a smoke trail for all of its
@@ -759,7 +762,8 @@ namespace VolumetricArmory
                 // (p142, SmokeLab.Tune.ArmoryAir: said to the simulated air too; where that air lays its smoke (a window holds its
                 // motor: on the ground under it as it leaves its rail, for its launch cloud), the old engine is given its flame alone,
                 // and BD Armory's own smoke stays hidden all the same)
-                bool air = Feed.Air(m.Id, rim, -t.forward, v.srf_velocity, kN * Mathf.Clamp01(throttle), now - m.Lit < 0.25f);
+                bool air = Feed.Air(m.Id, rim, -t.forward, v.srf_velocity, kN * Mathf.Clamp01(throttle), now - m.Lit < 0.25f && !m.Aired);
+                m.Aired |= air;
                 // (p143, SmokeLab.Tune.ArmoryTubes: where no window lays it, as it flies on, its trail is the explosions mod's own,
                 // laid as a chain of tubes from its nozzle on; the old engine is given its flame alone there too)
                 bool tube = !air && Feed.Tube(m.Id, rim, -t.forward, v.srf_velocity, kN * Mathf.Clamp01(throttle), r);

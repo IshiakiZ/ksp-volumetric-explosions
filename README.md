@@ -4,7 +4,7 @@ Explosions with fire and smoke simulated on your graphics card.
 
 <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions.avif"><img alt="A rocket falling back on its launch pad" src="src/VolumetricExplosions/img/volumetric-explosions.webp"></picture>
 
-**Download:** [0.15.0 (pre-release)](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/latest) · [SpaceDock](https://spacedock.info/mod/4669)
+**Download:** [0.15.1 (pre-release)](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/latest) · [SpaceDock](https://spacedock.info/mod/4669)
 
 | Without my mods | With my mods |
 | --- | --- |
@@ -21,7 +21,7 @@ Explosions with fire and smoke simulated on your graphics card.
 * BD Armory's shells, bombs, missiles and nukes
 * The bang takes longer to reach you from far away
 
-New in the 0.15.0 pre-release:
+New in the 0.15 pre-releases:
 
 * About 1.5 times faster on high
 * Without air, a ball of gas and dust that flies apart

@@ -2327,8 +2327,10 @@ namespace SmokeLab
         public static float TubeWidth = 6f;
         // (p143) Samples a pixel takes through each segment its ray passes (at even shares of its opacity: trails.comp).
         public static float TubeSamples = 6f;
-        // (p143) The most segments a pixel looks at, nearest first (each tile's list is cut there too).
-        public static float TubeMost = 48f;
+        // (p143) The most segments a pixel looks at, nearest first (each tile's list is cut there too: a fine one's, a coarse one's, a shadow's). 48 until 0.15.1: some
+        // sixty of BD Armory's 70 mm rockets let go down the same line ask for 300 of a fine tile and more of a coarse one, and their smoke stood in blocks a tile
+        // wide with gaps between them (2026-12-30). Anything else asks for less than 100, and costs what it did.
+        public static float TubeMost = 1024f;
         // (0.14.4) TubesWhole 1: with the windows' smoke drawn by dots, the missiles' trails and the streams out of torn tanks are drawn by themselves with a line through every pixel and laid into it after (tubelay.comp); 0: with
         // that smoke's lines, one for each two by two pixels a frame. TubeFires: how much of the light of engines' flames and of blasts' fires near them falls on them (0: none, as until then: grey beside the flame).
         public static float TubesWhole = 1f, TubeFires = 1f;

@@ -1,42 +1,21 @@
 Volumetric Explosions @VERSION@
 for Kerbal Space Program 1.12.x
 
-The game's explosions as a simulation of fire, smoke and dust, drawn as a true volume.
-On Windows with Direct3D 11 the fire and smoke are worked out as moving air on the
-graphics card. It needs no other mod. With BD Armory installed, BD Armory's explosions, fire and smoke are
-drawn the same way (Alt-B, or Option-B on a Mac, flips between these and BD Armory's own).
+Explosions with fire and smoke simulated on your graphics card.
 
 INSTALL
-  Copy the folder VolumetricExplosions from this download into your KSP's
-  GameData folder, and start the game. To remove the mod, delete that folder.
-
-WHERE IT WORKS
-  This version was made and tried on Windows 11, on the game's own Direct3D 11, on one
-  graphics card (an NVIDIA RTX 4080 SUPER at 1280 x 720): launches, crashes, BD Armory's
-  effects, a nuclear explosion. It has not been tried on a laptop or on any other card.
-
-  Fire and smoke worked out as moving air (simulated_air) runs on Windows with the game's
-  Direct3D 11. On OpenGL (a Mac, Linux, or a Windows game started with -force-glcore) and
-  on any card that cannot run it, the mod makes its fire and smoke as particles, as 0.12.0
-  did; that path is untried since 0.12.0 on OpenGL and Linux has never been run. How
-  finely the air is worked out is simulated_air_quality: auto, as it comes, times the
-  graphics card at the main menu and takes the finest level it can run, or none on a card
-  too slow for any; two launches in a row slowed by the smoke, and the next flight starts
-  a level lower. KSP.log says which as each flight starts.
-
-  The mod has a small library of its own that does the particles' heaviest sums; in this
-  download it is the one for Windows. On a Mac and on Linux the mod does those sums with
-  its own code, slower, and its newest changes to the shaders are not packed for OpenGL.
-  Version 0.9.0 is the last one made and tried on a Mac.
+  Copy the VolumetricExplosions folder into your KSP's GameData folder. It needs no other mods.
+  To remove it, delete that folder.
 
 SETTINGS
-  GameData/VolumetricExplosions/PluginData/settings.cfg
-  (Until 0.3.1 it was beside the library, where every change to it made the game's next
-  start a slow one. A file found there is moved, with what you had set in it.)
+  With Keystone: press Alt-K (Option-K on a Mac) and open Volumetric Explosions.
+  Without it: GameData/VolumetricExplosions/PluginData/settings.cfg
+  With BD Armory: Alt-B switches between these explosions and BD Armory's own.
 
-FEEDBACK
-  With Keystone 0.12.0 or later installed, its window has a Send feedback button at the
-  foot of its list (and Feedback on this mod's page there): it sends a bug, an idea or a
-  question straight to the author. Or open an issue at the address below.
+The simulated smoke needs Windows with DirectX 11. Mac, Linux and OpenGL get particles instead,
+which haven't been tried lately.
+Tested on one PC: Windows 11, RTX 4080 Super.
 
-Everything else: https://github.com/IshiakiZ/ksp-volumetric-explosions
+Feedback: press Feedback on the mod's page in Keystone, or open an issue on the page below.
+
+More: https://github.com/IshiakiZ/ksp-volumetric-explosions
