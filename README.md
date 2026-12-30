@@ -2,7 +2,7 @@
 
 Explosions with fire and smoke simulated on your graphics card.
 
-![A rocket falling back on its launch pad](src/VolumetricExplosions/img/volumetric-explosions.webp)
+<picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions.avif"><img alt="A rocket falling back on its launch pad" src="src/VolumetricExplosions/img/volumetric-explosions.webp"></picture>
 
 **Download:** [0.14.4](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/latest) · [0.15.0 pre-release](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/tag/v0.15.0-pre.1) · [SpaceDock](https://spacedock.info/mod/4669)
 
@@ -30,7 +30,7 @@ New in the 0.15.0 pre-release:
 
 | At night | At sea | On the Mun |
 | --- | --- | --- |
-| ![At night](src/VolumetricExplosions/img/volumetric-explosions-night.webp) | ![At sea](src/VolumetricExplosions/img/volumetric-explosions-sea.webp) | ![On the Mun](src/VolumetricExplosions/img/volumetric-explosions-mun.webp) |
+| <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-night.avif"><img alt="At night" src="src/VolumetricExplosions/img/volumetric-explosions-night.webp"></picture> | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-sea.avif"><img alt="At sea" src="src/VolumetricExplosions/img/volumetric-explosions-sea.webp"></picture> | <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions-mun.avif"><img alt="On the Mun" src="src/VolumetricExplosions/img/volumetric-explosions-mun.webp"></picture> |
 
 *Filmed with the 0.15.0 pre-release. All eight of my mods are on, with Scatterer, EVE and TUFX.*
 
