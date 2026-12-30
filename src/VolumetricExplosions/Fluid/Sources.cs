@@ -117,6 +117,8 @@ namespace SmokeLab
     /// Every loaded craft's engines are looked over once a second; a nozzle a host says by its mouth (Lab.Flowing) is the engine
     /// whose thrust transform is nearest that: a mouth lies along its own engine's axis from it, and side by side engines' axes
     /// go the same way.
+    /// (2026-12-27: and those SmokeScreen draws, which Real Plume's flames are made with: a part with one of its effects that is not
+    /// smoke, by the name of the effect's model.)
     /// </summary>
     public static class OtherFlames
     {
@@ -135,7 +137,29 @@ namespace SmokeLab
                 var m = p.Modules[i];
                 if (m != null && m.moduleName == "ModuleWaterfallFX") return true;
             }
+            // (SmokeScreen's effects stand on the part itself, as the game's own effects do)
+            effects.Clear();
+            p.GetComponents(effects);
+            for (int i = 0; i < effects.Count; i++) if (effects[i] != null && Flame(effects[i])) { effects.Clear(); return true; }
+            effects.Clear();
             return false;
+        }
+
+        static readonly List<EffectBehaviour> effects = new List<EffectBehaviour>();
+        /// <summary>Each kind of effect met, and where it names its model if it is one of SmokeScreen's (null for the others).</summary>
+        static readonly Dictionary<System.Type, System.Reflection.FieldInfo> models = new Dictionary<System.Type, System.Reflection.FieldInfo>();
+
+        /// <summary>Whether an effect is a flame SmokeScreen draws: one of its emitters whose model is not called smoke.</summary>
+        static bool Flame(EffectBehaviour fx)
+        {
+            var type = fx.GetType();
+            System.Reflection.FieldInfo model;
+            if (!models.TryGetValue(type, out model))
+                models[type] = model = type.Name == "ModelMultiShurikenPersistFX" || type.Name == "ModelMultiParticlePersistFX"
+                    ? type.GetField("modelName", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic) : null;
+            if (model == null) return false;
+            var name = model.GetValue(fx) as string;
+            return !string.IsNullOrEmpty(name) && name.IndexOf("smoke", System.StringComparison.OrdinalIgnoreCase) < 0;
         }
 
         static void Look()
@@ -167,7 +191,7 @@ namespace SmokeLab
             }
             if (theirs != told)
             {
-                if (theirs > 0 || told > 0) Debug.Log("[SmokeLab] engines whose flame Waterfall draws, the air drawing none of its own for them: " + theirs + " of the loaded craft's");
+                if (theirs > 0 || told > 0) Debug.Log("[SmokeLab] engines whose flame Waterfall or SmokeScreen draws, the air drawing none of its own for them: " + theirs + " of the loaded craft's");
                 told = theirs;
             }
         }
@@ -234,6 +258,7 @@ namespace SmokeLab
         public bool Fine;                                  // its ground fire has been given finer windows (Flight.Refine)
         public bool Dusted;                                // the dust its burst shook loose has been laid (Flight.FeedBrands)
         public float[] DustDone;                           // (p106) the share of each ring's dust laid so far (Flight.DustRings)
+        public float Loose;                                // ((0.14.4)) g of fine dust its wind lifts off a square metre of the ground it went off on
         public Vector3d Drift;                             // the wreck's velocity over the ground when it blew up (the game's axes)
         // (p136, Tune.EarthJets) the jets of earth an explosive throws up out of its crater: each one's way (east, up and
         // north at the blast, Axes) and length, m; and the share of its Dirt they carry, reckoned once (Window.JetShare)
@@ -262,13 +287,30 @@ namespace SmokeLab
             n = Vector3d.Cross(up, e);
         }
 
-        public float FireballDiameter { get { return FireballOf(Mass); } }                  // metres, at its largest (research/02)
+        // ((0.14.4), Tune.BlastThin, since 2026-12-27) How many times as much room its gas takes as at sea level on Kerbin: the
+        // same gas in air at a sixteenth of the pressure, Duna's, fills sixteen times the space, so that every length of a blast goes
+        // as the cube root of its energy over the pressure round it (Sachs' rule). Until then every one was laid as at sea level:
+        // over Duna a crash with four tonnes of propellant on board was a flame 15 m wide, out in half a second.
+        public float Room = 1f;
+        // (and in air without oxygen, on its own oxidiser alone: three fifths of the propellant finds its other half and burns,
+        // 4.9 m3 of gas to the kilogram of all of it, but the air's oxygen, which makes most of a fireball, is not there)
+        public bool OwnAir;
+        float Wider { get { return Room == 1f && !OwnAir ? 1f : Mathf.Pow(Room * (OwnAir ? 4.9f / 3.1f : 1f), 1f / 3f); } }
+        /// <summary>What the air at a place does to a blast there: its pressure, Pa, and whether it holds any oxygen.</summary>
+        public void In(float pascals, bool oxygen)
+        {
+            Room = Tune.BlastThin > 0.5f ? Mathf.Clamp(101325f / Mathf.Max(pascals, 1f), 0.15f, 40f) : 1f;
+            if (Room > 0.93f && Room < 1.07f) Room = 1f;                                    // (the ground's on Kerbin: as it was)
+            OwnAir = Tune.BlastThin > 0.5f && !oxygen && Bang <= 0.5f;
+        }
+        public float FireballDiameter { get { return FireballOf(Mass) * (Room == 1f && !OwnAir ? 1f : Mathf.Pow(Room * (OwnAir ? 0.23f : 1f), 1f / 3f)); } }   // metres, at its largest (research/02)
         /// <summary>The width of the fireball of so many kilograms burning, metres, at its largest (research/02; p169d: Lab.Vapour's too).</summary>
         public static float FireballOf(float kg) { return 3.86f * Mathf.Pow(Mathf.Max(kg, 0f), 0.32f); }
         public float BurnTime { get { return 0.30f * Mathf.Pow(Mass, 0.32f); } }              // seconds its fireball burns (research/02)
-        public float Radius { get { return 0.418f * Mathf.Pow(Mass, 1f / 3f); } }           // of the first hot gas: 9 m for 10 tonnes
-        public float BurstTime { get { return 0.0116f * Mathf.Pow(Mass, 1f / 3f); } }       // 0.25 s for 10 tonnes
-        public float GasVolume { get { return 3.1f * Mass; } }                               // m3 of 2,500 K gas from the oxygen on board
+        // (the three together: as much wider and longer as its gas takes more room, so that it comes out as fast as at sea level)
+        public float Radius { get { return 0.418f * Mathf.Pow(Mass, 1f / 3f) * Wider; } }   // of the first hot gas: 9 m for 10 tonnes
+        public float BurstTime { get { return 0.0116f * Mathf.Pow(Mass, 1f / 3f) * Wider; } } // 0.25 s for 10 tonnes
+        public float GasVolume { get { return (OwnAir ? 4.9f : 3.1f) * Mass * Room; } }      // m3 of 2,500 K gas from the oxygen on board
         // What is left burning on the ground: a tenth of the fuel (0.29 of a kerosene and oxygen load) spilt 5 mm deep,
         // burning as a pool does, 0.05 kg/m2/s, which takes 80 s whatever its size.
         public float PoolRadius { get { return 0.048f * Mathf.Sqrt(Mass); } }                // 13.5 m for 79 t
@@ -396,6 +438,9 @@ namespace SmokeLab
         public Window Owner;
         public float Tnt;                                  // (p173) kg of TNT its blast is as, and how deep under the sea it went off, m (Lab.Sea)
         public float Depth;
+        public float Shock = 1f;                          // (session 615) how much of that is a shock's: an explosive's all, burning fuel's a twentieth (it pushes the water, it does not strike it)
+        public bool Bare;                                 // (session 624) a piece that only strikes the water, nothing of it burning or going off: a small splash by its blow (Tune.SeaStrike)
+        public float Hold;                                // (session 615) s it waits for more of the same wreck to go up there, whose water is then thrown with its own (Flight.Joined)
         public SprayParts Parts;                           // (p173, Tune.SeaParts) its water as parcels of drops that fly (SprayParts.cs): no shape set in the air
         // (p225, Tune.EarthParts) an explosive's crater on land, its earth thrown as parcels (SprayParts in its earth's way): its
         // place the ground under the blast, Tnt the explosive's kg of TNT, Depth nought; no water, foam, rain or gas of its own

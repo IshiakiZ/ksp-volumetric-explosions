@@ -79,7 +79,7 @@ namespace VolumetricExplosions
 
         /// <summary>Whether smoke said here will be drawn at all: the mod is running, and can draw smoke as a volume. (As flat sprites a rocket's smoke would be no better than the game's own.)</summary>
         /// <summary>What this way in understands, for mods built against an older one to ask (not there before 0.6.0). 2: it knows for itself how thick and bright each kind of engine's flame is, and Exhaust.fire is against that kind's own usual (before, against kerosene's). 3 (0.7.0): it knows ExhaustKind.Plasma, a craft's re-entry glow. 4 (0.8.0): it takes the weather's dampness (Damp). 5 (0.8.0): it knows two more fires, a jet's afterburner (tint 9) and a kerosene engine's green igniter (tint 10); and a thermal given warm above nought is dust lifted by a whirlwind (a dust devil: faster, narrower, the ground's colour). 6 (2026-11-04, for Volumetric Armory): it says what it took of each exhaust the frame before (Took), so that a mod can leave the game's own picture of what was refused; it knows ExhaustKind.Screen, a smoke screen; and Trails.Burst lays a burst of puffs at once (a hit's smoke) into a patch that is there already, and Trails.BurstLaid says after whether it was laid. And since 6 the places for ships' flames go to the nearest (a farther one keeps its smoke, its flame refused: see Took). 7 (2026-11-09, for Volumetric Armory): Sources.Nuke, a nuclear explosion. 8 (0.13.0): the simulated air (Fluid/Lab.cs): Simulated, Flowing (a nozzle said to the air), PadWater, Steam and Hangs. 9 (after 0.14.2): it asks a mod that breaks parts into pieces of its own (Breaking). 10 (after 0.14.2): it tells a mod that holes parts of each round that strikes one (Holed).</summary>
-        public static int Level => 10;
+        public static int Level => 11;
 
         /// <summary>
         /// (Since Level 9.) A mod that breaks parts into pieces of its own (Fragmentation) answers here: asked in the moment before
@@ -239,7 +239,7 @@ namespace VolumetricExplosions
             return say.ToString();
         }
 #endif
-        struct Vent { public int id, lamp; public Vector3 last, laid, going, along; public float due, fire, seen, fed, kept, wide, flame, young, foot; public bool begun; public int shot, puffed; public double r3a, r3b, r3c; }      // (foot: in a ship's patch, how wide the fire is whose flame this is, burning on the ground at "last", see Blaze and Floors; nought for any other)
+        struct Vent { public int id, lamp; public Vector3 last, laid, going, along, aim; public float due, fire, seen, fed, kept, wide, flame, young, foot; public bool begun; public int shot, puffed; public double r3a, r3b, r3c; }      // (foot: in a ship's patch, how wide the fire is whose flame this is, burning on the ground at "last", see Blaze and Floors; nought for any other)
         // A grid shows the smoke as it was when the grid was begun, and is in use from a frame or two after that until the
         // next is ready: on average this long after. A rocket doing three hundred metres a second goes twenty metres in
         // that time, and its smoke used to begin that far behind it, and further. So an engine's smoke is laid ahead of
@@ -590,6 +590,7 @@ namespace VolumetricExplosions
             float qFlame = Settings.TestJetSteady == 1f ? q : Mathf.Clamp(Settings.Quality * Mathf.Min(1f, 2f * Air.Room()), 0.15f, 1.5f);
             Vector3 allGoing = Vector3.zero, allAlong = Vector3.zero, youngRims = Vector3.zero;
             int flames = 0, youngCount = 0;
+            bool whirled = false;
             for (int f = 0; f < fedCount; f++)
             {
                 Exhaust e = fed[f];
@@ -636,6 +637,12 @@ namespace VolumetricExplosions
                 {
                     // A patch that goes along with the ship holds its engines' flames and nothing else: the nozzle stands
                     // still in it, and the air goes by (see the mover).
+                    // (what has left a nozzle that is whirled about goes round with it: see Whirled)
+                    if (e.fire > 0.01f && e.kind != ExhaustKind.Burning && e.kind != ExhaustKind.Plasma)
+                    {
+                        if (!whirled && vent.begun && vent.aim.sqrMagnitude > 0.5f) { Whirled(vent.last, rim, vent.aim, along, dt); whirled = true; }
+                        vent.aim = along;
+                    }
                     vent.last = rim; vent.begun = true; vent.seen = time; vent.fed = time;
                     fedAt = time;
                     if (e.running > 0.02f) burnedAt = time;
@@ -1575,6 +1582,29 @@ namespace VolumetricExplosions
         /// Where the air is thin there is less to hold the jet together: it opens out and is spent in half the
         /// length, and in a vacuum it fans out from the nozzle's lip, a clear bright lobe that nothing slows or stirs.
         /// </summary>
+        /// <summary>
+        /// (Session 615, 2026-12-28) An engine torn off in a crash, still burning, that tumbles twice in a second. The gas of a flame is drawn
+        /// going an eighth as fast as it goes (see Flame), so that one sees it go: behind such a nozzle it was wound up into a ring of
+        /// separate bits of fire, forty metres across. The real one is through its flame's whole length in a hundredth of a second, and the
+        /// flame stands straight behind the nozzle however that turns. So what has left it is taken round with it, all but the tenth it would
+        /// truly lag. A ship that only steers turns too slowly for this, and its flame swings after it as it did.
+        /// from, to: where the nozzle's mouth was a frame ago and is now; was, now: which way it pointed and points.
+        /// </summary>
+        void Whirled(Vector3 from, Vector3 to, Vector3 was, Vector3 now, float dt)
+        {
+            float angle = Vector3.Angle(was, now), much = SmokeLab.Tune.FlameTurns * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(45f, 140f, angle / Mathf.Max(dt, 1e-3f)));
+            if (much <= 0f || angle > 170f) return;
+            Quaternion turn = Quaternion.Slerp(Quaternion.identity, Quaternion.FromToRotation(was, now), much);
+            Vector3 mouth = Vector3.Lerp(from, to, much);
+            for (int i = 0; i < count; i++)
+            {
+                ref P o = ref p[i];
+                if ((o.flags & Exhausted) == 0 || (o.flags & (JetGas | Ballistic)) == 0) continue;
+                Vector3 at = mouth + turn * new Vector3(o.x - from.x, o.y - from.y, o.z - from.z), push = turn * new Vector3(o.kx, o.ky, o.kz);
+                o.x = at.x; o.y = at.y; o.z = at.z; o.kx = push.x; o.ky = push.y; o.kz = push.z;
+            }
+        }
+
         /// <summary>How fast the gas at a jet's rim goes outward, against how fast it goes on, in air this thin (see Flame): in thick air hardly at all, with none to hold it in up to some forty-five degrees.</summary>
         static float Fans(in Plume look, float thin) =>
             Mathf.Lerp(0.6f * Mathf.Lerp(0.035f, 0.36f, thin), Mathf.Lerp(0.5f, 1f, Mathf.Clamp01(look.outer)) + 0.6f * Mathf.Max(look.outer - 1f, 0f), thin * thin);

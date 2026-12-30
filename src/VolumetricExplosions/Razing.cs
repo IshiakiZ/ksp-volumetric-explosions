@@ -168,6 +168,8 @@ namespace VolumetricExplosions
         /// tower, a pole, a dish. Lab.Blast reckons the dust from them.</summary>
         public static float Area;
         public static bool Steel;
+        /// <summary>((0.14.4)) Whether it is the launch pad's own mound: concrete that sinks where it lies, not steelwork that falls over.</summary>
+        public static bool Mound;
         // (and the launch pad's own mound, which is not a hall that crushes its floors either: 88 m long and 6 high, it
         // was given 4.8 t in two clouds, ksp/build/run_s124)
         static readonly string[] steelwork = { "tank", "tower", "pole", "dish", "antenna", "crane", "launchpad" };
@@ -218,6 +220,8 @@ namespace VolumetricExplosions
                 Steel = false;
                 string called = ((b.name ?? "") + "/" + (b.id ?? "")).ToLowerInvariant();
                 foreach (string s in steelwork) if (called.Contains(s)) Steel = true;
+                string named = (b.name ?? "").ToLowerInvariant();
+                Mound = named.Contains("launchpad") && !named.Contains("pole");
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
                 for (int n = 0; n < clouds; n++)
                 {

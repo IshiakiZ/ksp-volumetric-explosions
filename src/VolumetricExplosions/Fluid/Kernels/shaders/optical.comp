@@ -86,6 +86,22 @@ uniform sampler3D uSprayD;
 uniform vec4 uSprayOpt;                // x 1: there are some, y 1 / an air cell's room, m-3, z the most extinction they add, 1/m,
                                        // w (p225) over 0.5: an explosive's earth (sprayparts.comp), all but w - 1 of its light scattered, and
                                        // drawn as the air's dust is (its colour: the third channel out); 0: a blast at sea's drops
+// (p264, Tune.FireBend) over 0: the cells next to a fire's that hold no soot of their own are told of it by a trace of soot as hot, which nothing
+// shows: the picture moves a fire's outline about (view.comp fireBend$W), and must know a cell beforehand that there is one. Without it the outline
+// moved only as far as the cells' own faces, and those stood out as before.
+uniform float uFireTold;
+#include "skin.glsl"
+uniform sampler3D uStir;               // how fast the air's own small eddies turn, r, m/s, a wind cell each (sgs.comp)
+bool fireAt(ivec3 n) {
+    if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uM))) return false;
+    vec4 An = texelFetch(uA, n, 0);
+    if (An.x < 60.0) return false;
+    float soot = texelFetch(uB, n, 0).x;
+    if (soot * uRhoAmb * uMEC.x * uAbs.x < 1e-4) return false;
+    float wn, ln;
+    float on = ownGas(n, An, wn, ln);
+    return An.x * on > 450.0;
+}
 layout(rgba16f, binding = 0) uniform writeonly image3D oO;
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
@@ -134,5 +150,17 @@ void main() {
         // a solid face, and cutting it left dark bites in a launch cloud's foot)
         keep = max(keep, smoothstep(0.1, 0.4, st * uHfO));
     }
-    imageStore(oO, c, vec4(st, ab, dx, ab * ex * 1e-3) * keep);
+    // (p265) what glows is as hot as its skin
+    if (uSkin.x > 0.0 && ex > 250.0 && ab > 0.0) ex = max((uTAmb + ex) * skinOf(uTAmb + ex, texture(uStir, (vec3(c) + 0.5) / vec3(uM)).r, ab) - uTAmb, 0.0);
+    vec4 O = vec4(st, ab, dx, ab * ex * 1e-3) * keep;
+    if (uFireTold > 0.0 && O.g < 2e-6) {
+        bool by = fireAt(c + ivec3(1, 0, 0));
+        if (!by) by = fireAt(c - ivec3(1, 0, 0));
+        if (!by) by = fireAt(c + ivec3(0, 1, 0));
+        if (!by) by = fireAt(c - ivec3(0, 1, 0));
+        if (!by) by = fireAt(c + ivec3(0, 0, 1));
+        if (!by) by = fireAt(c - ivec3(0, 0, 1));
+        if (by) O = vec4(max(O.r, 2e-6), 2e-6, O.b, 4e-6);
+    }
+    imageStore(oO, c, O);
 }

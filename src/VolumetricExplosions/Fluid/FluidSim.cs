@@ -16,6 +16,8 @@ namespace SmokeLab
         public float Made;                                 // m3/s of gas a made source was told to make (FluidSim.MakeJet)
         public float Fan;                                  // (p166, a cone only) how far across its gas leaves at its sideways rim for 1 along (emit.glsl uEmFan; 0 = none)
         public float Grad;                                 // (p169e, a cone only) its push growing along it, m/s a metre from Speed at its root (emit.glsl uEmFan.y; 0 = none)
+        public float Rag;                                  // ((0.14.4), a landed jet's disc and a blast's ball) how far its rim goes out in tongues or lobes, of its radius (emit.glsl uEmFan.z; 0 = round)
+        public float Seed;                                 // (a ball's lobes, which way they go: 0 to 64)
         public Vector3 Carry;                              // (a sphere only, p126) the speed it holds its gas at besides its own outward one: a blast's wreck's
     }
 
@@ -28,6 +30,9 @@ namespace SmokeLab
         public readonly int Nx, Ny, Nz, R, Mx, My, Mz;
         public readonly float H;
         public float RhoAmb = 1.2f, TAmb = 293f, Grav = 9.81f, QvAmb = 10.3f, Time;
+        /// <summary>((0.14.4)) How many times thinner the air is than the ground's on Kerbin (1 there and in thicker air). What is said of a load of dust by the
+        /// cubic metre (how much of it is fine enough to be seen, how much hangs) is that many times more to the kilogram of such air.</summary>
+        public float Thin { get { return Tune.LooseGround > 0.5f ? Mathf.Pow(Mathf.Clamp(1.2f / Mathf.Max(RhoAmb, 1e-3f), 1f, 40f), 0.7f) : 1f; } }
         public bool Ground = true;                         // false for a window in the air (all six sides open)
         public Vector3 Origin;                             // the window's low corner, in its host's metres (moves in whole cells)
         public float FloorY;                               // the lowest the low corner may go: where the window stands on the ground
@@ -101,6 +106,8 @@ namespace SmokeLab
         /// cell's neighbours (sgs_smooth.comp) and held under so many m/s (0 = no limit). Tune.SgsBlur, Tune.SgsCap.</summary>
         public static int SgsBlur;
         public static float SgsCap;
+        /// <summary>((0.14.4), Tune.SgsStay; grid.glsl sgsVel) Whether the made-up eddies' noise stands over the ground, not in the window.</summary>
+        public static bool SgsStay;
         Atlas sgsSmA, sgsSmB;
         public static bool Mac = true;
         /// <summary>(p157, Tune.SmokeRound) The smoke's half-float stores rounded by chance (round.glsl); the seed differs every step.</summary>
@@ -133,6 +140,82 @@ namespace SmokeLab
         /// held inside the last cell centres (advect_scalar.comp uMacEdge).</summary>
         public static bool MacEdge;
         Atlas holdDA, holdDB, holdPA, holdPB, holdPC, holdPD;
+
+        // ---- (session 613, Tune.Busy) Which blocks of eight smoke cells a side the smoke's own passes must work on ----
+        readonly Kernel busyK, busyWideK;                  // (null with a bundle packed before them)
+        Kernel busyCheckK;
+        Atlas busy0, busy1, busyReach, busyMostA, busyMostB;
+        Atlas[] holdOuts;
+        int busyX, busyY, busyZ;
+        bool busyMade;                                     // (busy1 is this window's as of its last step, in the place it stood in then)
+        /// <summary>How damp the air is, of what it can hold (0 to 1).</summary>
+        public float Humid = 0.65f;
+        /// <summary>(Tune.BusyCheck, a test) The steps looked at, and the most that a block left alone would have come to hold in one: soot, white, dust (g/kg), heat (K), fuel or burnt gas, damp (g/kg).</summary>
+        public static int BusyChecked;
+        public static readonly float[] BusyMissed = new float[6];
+        static long busyBlocks, busyOf, busyCarry, busyBurn, busyMadeIn;
+        public static string BusySays()
+        {
+            if (BusyChecked == 0) return "";
+            string s = " blocks looked at in " + BusyChecked + " steps: " + (100.0 * busyBlocks / Math.Max(busyOf, 1)).ToString("F0") + " % worked on whole; of the cells " + (12.5 * busyCarry / Math.Max(busyOf, 1)).ToString("F1") + " % carried and " + (12.5 * busyBurn / Math.Max(busyOf, 1)).ToString("F1") + " % burned and mixed (something made in " + (100.0 * busyMadeIn / Math.Max(busyOf, 1)).ToString("F1") + " % of the blocks); the most in the others: soot " + BusyMissed[0].ToString("G3") + ", white " + BusyMissed[1].ToString("G3")
+                + ", dust " + BusyMissed[2].ToString("G3") + " g/kg, heat " + BusyMissed[3].ToString("G3") + " K, fuel or burnt gas " + BusyMissed[4].ToString("G3") + ", damp " + BusyMissed[5].ToString("G3") + " g/kg";
+            BusyChecked = 0; busyBlocks = busyOf = busyCarry = busyBurn = busyMadeIn = 0; for (int i = 0; i < 6; i++) BusyMissed[i] = 0f;
+            return s;
+        }
+
+        /// <summary>Every cell is worked on, whatever is in it: for the graphics card's test step (SmokeFlight.CardTiming), whose window is empty.</summary>
+        public bool Whole;
+
+        /// <summary>
+        /// The map for the step about to be made, from what the window holds before it: each block with anything in it or about to be made in it, those round it, and
+        /// those further off that the air may reach. False if every cell is to be worked on: a blast at sea, whose spray is laid anywhere.
+        /// </summary>
+        bool FindBusy(float dt, int emitters, bool sprayOn, Atlas eddies)
+        {
+            busyMade = false;
+            if (Whole || busyK == null || Tune.Busy < 0.5f && Tune.BusyCheck < 0.5f || !Cons || sprayOn || SprayAt.w > 0f) return false;
+            if (busy0 == null)
+            {
+                busyX = (Mx + 7) / 8; busyY = (My + 7) / 8; busyZ = (Mz + 7) / 8;
+                busy0 = new Atlas(busyX, busyY, busyZ, RenderTextureFormat.ARGBFloat, FilterMode.Point);
+                busyReach = new Atlas(busyX, busyY, busyZ, RenderTextureFormat.RGHalf, FilterMode.Point);
+                busy1 = new Atlas(busyX, busyY, busyZ, RenderTextureFormat.RGHalf, FilterMode.Point);
+            }
+            var o = Outer; bool known = o != null && o.busyMade;
+            float so = o != null ? o.H / o.R : 1f;
+            Vector3 lies = o != null ? o.Origin - new Vector3(o.shX, o.shY, o.shZ) * o.H : Vector3.zero;
+            float s1 = Mathf.Max(Tune.BusySmoke, 1e-7f);
+            Emit(Common(busyK, dt, true), emitters).I3("uM", Mx, My, Mz).I3("uBN", busyX, busyY, busyZ).Tex("uA", a[0]).Tex("uB", b[0]).Tex("uVel", vel[0]).Tex("uSolid", solid)
+                .V("uLeastA", new Vector4(Tune.BusyHeat, 1e-6f, 1e-6f, Tune.BusyDamp)).V("uLeastB", new Vector4(s1, 3f * s1, 3f * s1, 10f * s1))
+                .F("uLiftSees", Humid > 0.88f ? 0.3f : 0f).V("uRaise", Raise).Tex("uEddy", eddies).V("uEddyMost", new Vector4(SgsGain, SgsCap))
+                .I("uOut", o != null ? 1 : 0).F("uOutBusyOn", known ? 1f : 0f).Tex("uOutBusy", known ? o.busy1 : busy1)
+                .I3("uOutBN", known ? o.busyX : 1, known ? o.busyY : 1, known ? o.busyZ : 1).V("uOutBAt", (Origin - lies) / (8f * so)).F("uOutBScale", H / R / so)
+                .Run(busy0, busyReach);
+            // (the margins are reckoned for smoke cells half as wide as the wind's: R 2, as every window has)
+            busyWideK.I3("uBN", busyX, busyY, busyZ).Tex("uBusy0", busy0).Tex("uReach", busyReach).F("uTight", Tune.BusyTight > 0.5f && R == 2 ? 1f : 0f).F("uMixes", Mix > 0f ? 1f : 0f).Run(busy1);
+            busyMade = true;
+            return Tune.BusyCheck < 0.5f && react.Blocks && consK.Blocks;
+        }
+
+        void CheckBusy()
+        {
+            if (busyCheckK == null) busyCheckK = Take(kernelsFrom, "busywide_mode1");
+            if (busyMostA == null) { busyMostA = new Atlas(busyX, busyY, busyZ, RenderTextureFormat.ARGBFloat, FilterMode.Point); busyMostB = new Atlas(busyX, busyY, busyZ, RenderTextureFormat.ARGBFloat, FilterMode.Point); }
+            busyCheckK.I3("uBN", busyX, busyY, busyZ).I3("uM", Mx, My, Mz).Tex("uBusy0", busy1).Tex("uA", a[0]).Tex("uB", b[0]).Run(busyMostA, busyMostB);
+            BusyChecked++;
+            busyOf += busyX * busyY * busyZ;
+            var pm = ReadAtlas(busy1);
+            for (int i = 0; i < pm.Length; i += 4)
+            {
+                int carry = (int)(pm[i] + 0.5f) & 255, burn = (int)(pm[i + 1] + 0.5f);
+                if (burn > 255) busyMadeIn++;
+                for (int b = 0; b < 8; b++) { busyCarry += (carry >> b) & 1; busyBurn += (burn >> b) & 1; }
+            }
+            var pa = ReadAtlas(busyMostA);
+            for (int i = 0; i < pa.Length; i += 4) { if (pa[i] < 0f) { busyBlocks++; continue; } BusyMissed[3] = Mathf.Max(BusyMissed[3], pa[i]); BusyMissed[4] = Mathf.Max(BusyMissed[4], pa[i + 1], pa[i + 2]); BusyMissed[5] = Mathf.Max(BusyMissed[5], pa[i + 3]); }
+            var pb = ReadAtlas(busyMostB);
+            for (int i = 0; i < pb.Length; i += 4) { BusyMissed[0] = Mathf.Max(BusyMissed[0], pb[i]); BusyMissed[1] = Mathf.Max(BusyMissed[1], pb[i + 1], pb[i + 2]); BusyMissed[2] = Mathf.Max(BusyMissed[2], pb[i + 3]); }
+        }
         Atlas holdMA, holdTA;          // (p223, Tune.HoldCap: holdsum.comp's oHMA, oHTA)
         readonly bool windHalf;
         static int roundSeed;
@@ -189,6 +272,7 @@ namespace SmokeLab
         public bool Ghost = true;                          // smoke comes in through a face from the outer window at any speed (advect_scalar.comp)
         public float FuelW = 0f;                           // the weight of unburnt fuel vapour: 1 - 29 / its grams to the mole (coarsen.comp; Tune.FuelWeight)
         public float Oxy = 1f;                             // the share of the air a fire can burn with: 0 where the air holds no oxygen (react.comp)
+        public Vector4 Raise = Vector4.zero;               // ((0.14.4)) the dust the wind lifts off the ground this window stands on (react.comp, uRaise; Window.Loosened)
         public float DustFall = 4000f, DustHang = 2f;      // dust over what hangs (g/kg) falls out, the heavier the load the faster (react.comp; Tune.DustFall)
         public float DropFall = 0f, DropHang = 4f;         // (p169e) a blast at sea's spray over what hangs falls back as rain, as dust does (react.comp; Tune.SeaDropFall): 0 = never
         // (p169e, eighth round, Tune.SeaSpray) a blast at sea's coarse spray where its drops are (react.comp sprayIn; Window.LaySpout): SprayAt.w 0 = none
@@ -342,7 +426,7 @@ namespace SmokeLab
         {
             k.I("uTakenN", n);
             // ((p222) and the seams held, n of them)
-            k.I("uSeamCount", sn);
+            k.I("uSeamCount", sn).I("uSeamWhole", Tune.SeamWhole > 0.5f ? 1 : 0);
             for (int i = 0; i < seams.Length; i++)
             {
                 var nm = SeamNamesOf(i);
@@ -376,6 +460,19 @@ namespace SmokeLab
         }
         // synthetic sub-grid turbulence
         public float SgsGain = 0f, SgsCs = 0.3f, SgsLmax, SgsRate = 1.5f;
+        /// <summary>((0.14.4), Tune.FireSkin; skin.glsl) How hot a fire's face is against its gas, and how fast the air is stirred below its cells (r, m/s).</summary>
+        public Atlas Stirred { get { return sgs; } }
+        /// <summary>(m/s) The least stirring while a burst blows its ball up: what the strain says of it is a step late, and a fire's first two frames were its darkest (Window.SetSources).</summary>
+        public float StirYoung;
+        public Vector4 Skin
+        {
+            get
+            {
+                if (Tune.FireSkin <= 0f) return Vector4.zero;
+                const float Deep = 0.3f;                         // how deep the skin is, m
+                return new Vector4(5.67e4f / (RhoAmb * TAmb * 1350f * Tune.FireSkin * Mathf.Pow(Mathf.Min(Deep / H, 1f), 1f / 3f)), Mathf.Max(Tune.FireStir, StirYoung), 4f * H / R, Tune.FireSkinCools > 0.5f ? 1f : 0f);
+            }
+        }
         public int SgsOct = 2;
         public readonly List<Emitter> Emitters = new List<Emitter>();
 
@@ -498,6 +595,13 @@ namespace SmokeLab
         Kernel advTc;
         /// <summary>Weight of the first layer at a time on that clock: 0 when it has just started afresh, 1 at mid-life.</summary>
         public static float DetailWeight(float clock) { float ph = Mathf.Repeat(clock / TcPeriod, 1f); return 1f - Mathf.Abs(2f * ph - 1f); }
+        /// <summary>(p271, Tune.LumpsYoung) Seconds between a layer's fresh starts in this window now: a young blast's go by its age. A ball that blows itself up
+        /// draws the air at its side out several times its width in a second: with a layer 1.2 s old its lumps were thin shells round the ball, an onion's skins.
+        /// How fast it does so goes as one over its age, so layers that live for a fixed share of that are all drawn out as little.</summary>
+        public float TcSpan = TcPeriod;
+        /// <summary>How far this window's layers have got ahead of the clock all the others go by, in periods; what a finer window inside it asks for, and when it did; made for a blast.</summary>
+        float tcAhead; public float TcAsked = TcPeriod, TcAskedAt = -1f; public bool BlastNest;
+        public float LumpsWeight(float clock) { return DetailWeight(clock + tcAhead * TcPeriod); }
         public readonly Texture2D Params;                  // array parameters of the kernels, one row each (kgen.PARAM_ROWS)
         const int FanRow = 19;                             // (p166) kgen.PARAM_ROWS' "uEmFan" (so the texture is 32 rows high, not 16)
 
@@ -508,6 +612,7 @@ namespace SmokeLab
         // not, two volumes of the wind's grid that nothing read: 4.2 MB for a window 64 wind cells a side, on every card.
         Atlas velMom, velRho;
         readonly Atlas[] lentFine;                         // a[1], b[1], aHat, bHat, aScratch, bScratch: every window's of this size (Atlas.Borrow)
+        Atlas[] lentWay;                                   // (session 614, Tune.KeepWay) the paths the smoke came by, from the carrying's first stage to its second
         // (p216b, Tune.LendWind) and the wind's: the first stage's carried wind and its mass, the cells' means for the mixing,
         // the vortices and their force, the eddies' smoothed viscosity. A step writes each before it reads it, and nothing
         // reads one after the step.
@@ -521,6 +626,10 @@ namespace SmokeLab
         readonly List<Atlas> rhs = new List<Atlas>(), beta = new List<Atlas>();
         readonly Kernel vortK0, vortK1;
         readonly Kernel advV0, advV1, windMass, advS0, advS1, advS1h, holdsumK, react, consK, coarsen, forces, div, smooth, resid, restrictBeta, prolong, project, sgsK, sgsSmoothK, budgetK, mixK, shiftK, overlay1, overlay2, restrict0, restrict1, adopt1, adopt2;
+        // (session 614, Tune.PackedP) The pressure's solver over volumes with four cells of a row to a texel (mg4.glsl): the same sums in about a quarter of the lookups. Its volumes
+        // hold nothing between one step and the next and are every window's of the size together: a level's pressure and the one a sweep writes, what is asked of it, its densities.
+        readonly Kernel pack4, smooth4, smoothAdd4, prolong4, resid4, restrictBeta4, unpack4, div4;
+        List<Atlas[]> pk, rhs4, beta4;
         readonly Color[] row = new Color[8];
 
         Kernels kernelsFrom;
@@ -587,16 +696,24 @@ namespace SmokeLab
             }
             foreach (var q in ln)
             {
-                p.Add(new[] { new Atlas(q[0], q[1], q[2], RenderTextureFormat.RFloat), new Atlas(q[0], q[1], q[2], RenderTextureFormat.RFloat) });
-                rhs.Add(new Atlas(q[0], q[1], q[2], RenderTextureFormat.RFloat, FilterMode.Point));
-                beta.Add(new Atlas(q[0], q[1], q[2], RenderTextureFormat.RHalf, FilterMode.Point));
+                // (the finest level's pressure and densities are the step's own; the rest is the solver's: PlainLevels, PackedLevels)
+                bool first = p.Count == 0;
+                p.Add(first ? new[] { new Atlas(q[0], q[1], q[2], RenderTextureFormat.RFloat), new Atlas(q[0], q[1], q[2], RenderTextureFormat.RFloat) } : null);
+                rhs.Add(null);
+                beta.Add(first ? new Atlas(q[0], q[1], q[2], RenderTextureFormat.RHalf, FilterMode.Point) : null);
             }
             advV0 = Take(k, "advect_vel_stage0"); advV1 = Take(k, "advect_vel_stage1"); windMass = Take(k, "wind_mass");
             advS0 = Take(k, "advect_scalar_stage0"); advS1 = Take(k, "advect_scalar_stage1");
             advS1h = Take(k, "advect_scalar_stage1_hold1"); holdsumK = Take(k, "holdsum");
             react = Take(k, "react"); consK = Take(k, "cons"); coarsen = Take(k, "coarsen"); forces = Take(k, "forces"); div = Take(k, "divergence");
             smooth = Take(k, "mg_smooth"); resid = Take(k, "mg_residual_mode1"); restrictBeta = Take(k, "mg_restrict_beta");
-            prolong = Take(k, "mg_prolong"); project = Take(k, "project"); sgsK = Take(k, "sgs"); sgsSmoothK = Take(k, "sgs_smooth"); budgetK = Take(k, "budget"); mixK = Take(k, "mix"); shiftK = Take(k, "shift");
+            prolong = Take(k, "mg_prolong"); project = Take(k, "project");
+            if (k.Has("mg4_smooth"))
+            {
+                pack4 = Take(k, "mg4_pack"); smooth4 = Take(k, "mg4_smooth"); smoothAdd4 = Take(k, "mg4_smooth_add1"); prolong4 = Take(k, "mg4_prolong_add1");
+                resid4 = Take(k, "mg4_residual"); restrictBeta4 = Take(k, "mg4_restrict_beta"); unpack4 = Take(k, "mg4_unpack"); div4 = Take(k, "divergence_pack1");
+            }
+            sgsK = Take(k, "sgs"); sgsSmoothK = Take(k, "sgs_smooth"); budgetK = Take(k, "budget"); mixK = Take(k, "mix"); shiftK = Take(k, "shift");
             advTc = Take(k, "advect_tc");
             for (int i = 0; i < 2; i++) { tc0[i] = new Atlas(nx, ny, nz, RenderTextureFormat.ARGBHalf); tc1[i] = new Atlas(nx, ny, nz, RenderTextureFormat.ARGBHalf); }
             overlay1 = Take(k, "overlay_pair0"); overlay2 = Take(k, "overlay_pair1");
@@ -604,7 +721,8 @@ namespace SmokeLab
             adopt1 = Take(k, "adopt_pair0"); adopt2 = Take(k, "adopt_pair1");
             across0 = Take(k, "across_kind0"); across1 = Take(k, "across_kind1");
             if (k.Has("boxcopy_pair0")) { boxcopy0 = Take(k, "boxcopy_pair0"); boxcopy1 = Take(k, "boxcopy_pair1"); }      // (Tune.BoxTakes)
-            brandsK = Take(k, "brands");
+            brandsK = Take(k, "brands"); pieceCopyK = Take(k, "piececopy");
+            if (k.Has("busy") && k.Has("busywide_mode0")) { busyK = Take(k, "busy"); busyWideK = Take(k, "busywide_mode0"); }      // (Tune.Busy)
             vortK0 = Take(k, "vort_mode0"); vortK1 = Take(k, "vort_mode1");
             Params = new Texture2D(16, 32, TextureFormat.RGBAFloat, false, true);     // (32 rows since p166: FanRow is 19)
             Params.filterMode = FilterMode.Point;
@@ -763,6 +881,9 @@ namespace SmokeLab
         public static long JetPoints;                          // lattice points looked at, likewise
         public static double JetWorst;                         // the worst sum from the integral against the full one (Tune.JetCheck)
         public static long JetTicks;                           // the processor's time in MakeJet since the game began (Stopwatch ticks)
+        /// <summary>(session 614) Whether what the sources are set for is a step taken this frame (Flight). Where it is not, nothing reads what they make, and the
+        /// sums over their cells are left: at 60 frames a second they were worked out for two frames in three only to be thrown away.</summary>
+        public bool SumsNow = true;
 
         // the jet's own box: round the segment from its start to its end, as far out across each axis as its widest
         // radius reaches
@@ -804,29 +925,52 @@ namespace SmokeLab
             return a <= b;
         }
 
+        // Where a row of the solid cells begins in solidMask, -1 where nothing in it can be solid; and whether one cell of that row is.
+        int Solids(int y, int z) { return solidMask == null || y < 0 || z < 0 || y > solidTop || z >= Nz ? -1 : Nx * (y + Ny * z); }
+        bool Solid(int row, int x) { return x >= 0 && x < Nx && solidMask[row + x] != 0; }
+        int solidTop;                                      // the highest row of cells with a solid one in it
+
         // The full sum over the jet's own points, row by row (Tune.JetFast 1).
         double JetRows(Emitter e, Vector3 d, Vector3 lo, Vector3 hi, float rm, float lt, float s, Vector3 off, int axis)
         {
-            Vector3 half = axis < 0 ? Vector3.zero : new Vector3(axis == 0 ? 0.5f * H : 0f, axis == 1 ? 0.5f * H : 0f, axis == 2 ? 0.5f * H : 0f);
             int x0 = Mathf.FloorToInt(lo.x / s) - 1, x1 = Mathf.CeilToInt(hi.x / s) + 1;
             int y0 = Mathf.FloorToInt(lo.y / s) - 1, y1 = Mathf.CeilToInt(hi.y / s) + 1;
             int z0 = Mathf.FloorToInt(lo.z / s) - 1, z1 = Mathf.CeilToInt(hi.z / s) + 1;
             if ((long)(x1 - x0) * (y1 - y0) * (z1 - z0) > 2000000L) return 0.0;      // (a jet this big in a grounded window: not made, as before)
-            double sum = 0.0;
+            // ((session 614) JetWeight and Blocked worked out along each row in plain numbers: the same points, the same weights, a quarter of the time.)
+            bool disc = e.Length < 0f;
+            double dx = d.x, dy = d.y, dz = d.z, ex = e.Pos.x, ey = e.Pos.y, ez = e.Pos.z, R0 = e.Radius, wider = disc ? 0.0 : e.Spread, sd = s;
+            double side = disc ? 0.75 : 0.6, end = disc ? 0.6 : 0.85, sum = 0.0;
+            int per = axis < 0 ? R : 1;
             for (int z = z0; z <= z1; z++)
                 for (int y = y0; y <= y1; y++)
                 {
-                    double a, b;
-                    if (!RowSpan(e.Pos, d, 0.0, lt, rm, (y + off.y) * (double)s, (z + off.z) * (double)s, out a, out b)) continue;
+                    // (the wind's cells the row's points lie in, and for a face the ones on its two sides: solid, or under a grounded window's floor)
+                    int cy = y >= 0 ? y / per : -1, cz = z >= 0 ? z / per : -1, cy0 = axis == 1 ? cy - 1 : cy, cz0 = axis == 2 ? cz - 1 : cz;
+                    if (Ground && cy0 < 0) continue;
+                    double Y = (y + off.y) * sd, Z = (z + off.z) * sd, a, b;
+                    if (!RowSpan(e.Pos, d, 0.0, lt, rm, Y, Z, out a, out b)) continue;
                     int xa = (int)Math.Max(x0, Math.Min(x1 + 1, Math.Ceiling(a / s - off.x) - 1)), xb = (int)Math.Min(x1, Math.Max(x0 - 1, Math.Floor(b / s - off.x) + 1));
                     if (xb < xa) continue;
                     JetPoints += xb - xa + 1;
+                    int here = Solids(cy, cz), there = axis == 1 || axis == 2 ? Solids(cy0, cz0) : here;
+                    double ry = Y - ey, rz = Z - ez, c0 = dy * ry + dz * rz, q = ry * ry + rz * rz;
                     for (int x = xa; x <= xb; x++)
                     {
-                        var P = new Vector3((x + off.x) * s, (y + off.y) * s, (z + off.z) * s);
-                        float w = JetWeight(e, d, P);
-                        if (w <= 0f) continue;
-                        if (axis < 0 ? Blocked(P) : Blocked(P - half) || Blocked(P + half)) continue;
+                        double rx = (x + off.x) * sd - ex, t = dx * rx + c0;
+                        if (t < 0.0 || t > lt) continue;
+                        double wide = R0 + wider * t, r2 = rx * rx + q - t * t;
+                        if (r2 >= wide * wide) continue;
+                        double w = 1.0, u = (r2 > 0.0 ? Math.Sqrt(r2) / wide : 0.0) - side;
+                        if (u > 0.0) { u /= 1.0 - side; w = 1.0 - u * u * (3.0 - 2.0 * u); }
+                        u = t / lt - end;
+                        if (u > 0.0) { u /= 1.0 - end; w *= 1.0 - u * u * (3.0 - 2.0 * u); }
+                        if (w <= 0.0) continue;
+                        if (here >= 0 || there >= 0)
+                        {
+                            int cx = x >= 0 ? x / per : -1;
+                            if (here >= 0 && (Solid(here, cx) || axis == 0 && Solid(here, cx - 1)) || there >= 0 && there != here && Solid(there, cx)) continue;
+                        }
                         sum += w;
                     }
                 }
@@ -880,7 +1024,7 @@ namespace SmokeLab
             Vector3 lo, hi; float rm, lt;
             JetBox(e, d, out lo, out hi, out rm, out lt);
             // (open air: nothing solid in the window, and none of the jet within a cell of a grounded window's floor)
-            bool open = solidMask == null && (!Ground || lo.y >= H);
+            bool open = (solidMask == null || lo.y >= (solidTop + 2) * H) && (!Ground || lo.y >= H);
             if (open && e.Length > 0f && e.Spread >= 0f && e.Spread * e.Length < 4f * e.Radius && e.Radius >= Tune.JetFastCells * s)
             {
                 double fast = JetFastSum(e, d, s, off);
@@ -906,6 +1050,7 @@ namespace SmokeLab
         public bool MakeJet(Emitter e, float q)
         {
             if (e.Length == 0f || q <= 0f) return false;
+            if (!SumsNow) { e.Volume = 0f; e.Rate = -1e-6f; e.Made = q; return true; }
             long began = System.Diagnostics.Stopwatch.GetTimestamp();
             Vector3 d = e.Dir.sqrMagnitude > 1e-12f ? e.Dir.normalized : Vector3.down;
             float hf = H / R;
@@ -926,6 +1071,16 @@ namespace SmokeLab
                 fz = JetSum(e, d, lo, hi, H, new Vector3(0.5f, 0.5f, 0f), 2);
             }
             JetTicks += System.Diagnostics.Stopwatch.GetTimestamp() - began;
+#if DEV
+            if (Tune.JetCheck > 1.5f)
+            {
+                // (the sums as they were worked out until session 614, a point at a time through JetWeight and Blocked, beside these)
+                float rm1 = e.Length > 0f ? e.Radius + Mathf.Max(e.Spread, 0f) * e.Length : e.Radius;
+                Vector3 b1 = e.Pos + d * Mathf.Abs(e.Length), pad1 = new Vector3(rm1, rm1, rm1), lo1 = Vector3.Min(e.Pos, b1) - pad1, hi1 = Vector3.Max(e.Pos, b1) + pad1;
+                double[] was = { JetSum(e, d, lo1, hi1, hf, new Vector3(0.5f, 0.5f, 0.5f)), JetSum(e, d, lo1, hi1, H, new Vector3(0f, 0.5f, 0.5f), 0), JetSum(e, d, lo1, hi1, H, new Vector3(0.5f, 0f, 0.5f), 1), JetSum(e, d, lo1, hi1, H, new Vector3(0.5f, 0.5f, 0f), 2) }, isn = { fine, fx, fy, fz };
+                for (int i = 0; i < 4; i++) if (was[i] > 0.5) { double err = isn[i] / was[i] - 1.0; JetChecked++; if (Math.Abs(err) > Math.Abs(JetWorst)) JetWorst = err; }
+            }
+#endif
             // (a jet's gas moves along its axis; a disc's outward across it)
             double face = e.Length > 0f ? d.x * d.x * fx + d.y * d.y * fy + d.z * d.z * fz
                                         : 0.5 * ((1f - d.x * d.x) * fx + (1f - d.y * d.y) * fy + (1f - d.z * d.z) * fz);
@@ -956,7 +1111,7 @@ namespace SmokeLab
                 put(3, n, new Color(e.T, e.Fuel, e.Prod, e.Vapor));
                 put(4, n, new Color(e.Soot, e.White, e.Water, e.Dust));
                 put(5, n, new Color(e.VNoise, e.SNoise, e.NFreq, e.NRate));
-                put(FanRow, n, new Color(e.Length > 0f ? Mathf.Max(e.Fan, 0f) : 0f, e.Length > 0f ? e.Grad : 0f, 0f, 0f));
+                put(FanRow, n, new Color(e.Length > 0f ? Mathf.Max(e.Fan, 0f) : 0f, e.Length > 0f ? e.Grad : 0f, e.Length <= 0f ? e.Rag : 0f, e.Seed));
                 n++;
             }
             Params.Apply(false);
@@ -1013,6 +1168,62 @@ namespace SmokeLab
             for (int i = 0; i < omegas.Length; i++) Smooth(l, 1, omegas[i], withCoarser && i == 0, fromNothing && i == 0);
         }
 
+        /// <summary>The coarser levels' volumes for the solver with a cell to a texel, made when it is first asked for.</summary>
+        void PlainLevels()
+        {
+            if (rhs[0] != null) return;
+            for (int l = 0; l < ln.Count; l++)
+            {
+                var q = ln[l];
+                if (p[l] == null) p[l] = new[] { new Atlas(q[0], q[1], q[2], RenderTextureFormat.RFloat), new Atlas(q[0], q[1], q[2], RenderTextureFormat.RFloat) };
+                rhs[l] = new Atlas(q[0], q[1], q[2], RenderTextureFormat.RFloat, FilterMode.Point);
+                if (beta[l] == null) beta[l] = new Atlas(q[0], q[1], q[2], RenderTextureFormat.RHalf, FilterMode.Point);
+            }
+        }
+
+        void PackedLevels()
+        {
+            if (pk != null) return;
+            pk = new List<Atlas[]>(); rhs4 = new List<Atlas[]>(); beta4 = new List<Atlas[]>();
+            foreach (var q in ln)
+            {
+                int w = (q[0] + 3) / 4;
+                string of = " of " + q[0];                       // (rows of 6 cells and of 8 both make two texels)
+                pk.Add(Atlas.Borrow("pressure" + of, 2, w, q[1], q[2], RenderTextureFormat.ARGBHalf, FilterMode.Point));
+                rhs4.Add(Atlas.Borrow("asked" + of, 1, w, q[1], q[2], RenderTextureFormat.ARGBHalf, FilterMode.Point));
+                beta4.Add(Atlas.Borrow("densities" + of, 1, w, q[1], q[2], RenderTextureFormat.ARGBHalf, FilterMode.Point));
+            }
+        }
+
+        Kernel Level4(Kernel k, int l)
+        {
+            return k.Tex("uP", pk[l][0]).Tex("uBeta", beta4[l][0]).I3("uLN", ln[l][0], ln[l][1], ln[l][2]).I("uGroundP", Ground ? 1 : 0).I("uTopP", TopLid ? 1 : 0);
+        }
+
+        void Into4(Kernel k, int l) { k.Run(pk[l][1]); Swap(pk[l]); }
+
+        void Smooth4(int l, float[] omegas, bool withCoarser, bool fromNothing)
+        {
+            for (int i = 0; i < omegas.Length; i++)
+            {
+                bool add = withCoarser && i == 0;
+                // (on the finest grid the correction goes in in a pass of its own: a sweep would work it out seven times for each texel)
+                if (add && l == 0) { Into4(Level4(prolong4, l).F("uZero", 0f).Tex("uPc", pk[l + 1][0]), l); add = false; }
+                var k = Level4(add ? smoothAdd4 : smooth4, l).Tex("uRhs", rhs4[l][0]).F("uOmega", omegas[i]).F("uZero", fromNothing && i == 0 ? 1f : 0f);
+                if (add) k.Tex("uPc", pk[l + 1][0]);
+                Into4(k, l);
+            }
+        }
+
+        void VCycle4(int l, bool fromNothing = false)
+        {
+            if (l == ln.Count - 1) { Smooth4(l, ChebCoarse, false, fromNothing); return; }
+            Smooth4(l, ChebPre, false, fromNothing);
+            Level4(resid4, l).Tex("uRhs", rhs4[l][0]).F("uZero", 0f).Run(rhs4[l + 1][0]);
+            VCycle4(l + 1, true);
+            Smooth4(l, ChebPost, true, false);
+        }
+
         void VCycle(int l, bool fromNothing = false)
         {
             if (l == ln.Count - 1) { if (Cheb) Smooth(l, ChebCoarse, false, fromNothing); else Smooth(l, 24); return; }
@@ -1048,7 +1259,9 @@ namespace SmokeLab
             roundSeed = (roundSeed + 1) & 0xFFFFF;
             int runs0 = Kernel.Runs;
             bool sprayOn = SprayOn && SprayD0 != null && SprayD1 != null;          // (p173, Tune.SeaParts)
+            Proc.Mark("step begun");
             int count = WriteEmitters();
+            Proc.Mark("emitters written");
             int seen = 0;
             foreach (var e in Emitters)
             {
@@ -1107,11 +1320,19 @@ namespace SmokeLab
                     sgsCarry = to;
                 }
             }
+            bool busy = FindBusy(dt, count, sprayOn, sgsCarry);
+            {
+                Atlas map = busy ? busy1 : solid;
+                foreach (var k in new[] { consK, advS0, HoldBack && Cons && Mac ? advS1h : advS1, holdsumK, react }) k.Tex("uBusyMap", map).F("uBusyOn", busy ? 1f : 0f);
+                react.F("uBare", Tune.ReactBare);
+            }
+            if (Part != null && busyMade) Part("the blocks found", busy1.Tex);
             if (Cons)
             {
                 consK.Tex("uA", a[0]).Tex("uB", b[0]).Tex("uS", s).I3("uM", Mx, My, Mz).F("uTAmb", TAmb).I("uR", R).F("uDtPrev", dtPrev)
-                     .I("uRoundSeed", roundSeed).F("uRoundOn", RoundSmoke ? 1f : 0f).F("uRoundShare", RoundShare ? 1f : 0f).F("uMadeRoom", MadeRoom ? 1f : 0f)
-                     .Run(aScratch, bScratch);
+                     .I("uRoundSeed", roundSeed).F("uRoundOn", RoundSmoke ? 1f : 0f).F("uRoundShare", RoundShare ? 1f : 0f).F("uMadeRoom", MadeRoom ? 1f : 0f).I3("uBusyAt", shX * R, shY * R, shZ * R);
+                // (a window about to move: this pass's cells are still where they were, the map's blocks where they will be)
+                if (busy && shX == 0 && shY == 0 && shZ == 0) consK.RunBlocks(busy1, 8, aScratch, bScratch); else consK.Run(aScratch, bScratch);
                 fromA = aScratch; fromB = bScratch;
                 if (Part != null) Part("smoke per volume", bScratch.Tex);
             }
@@ -1119,26 +1340,36 @@ namespace SmokeLab
             // the carrying reads when the smoke is carried per volume: cons.comp has put it in aScratch, bScratch)
             bool hold = HoldBack && Cons && Mac;
             Kernel advS1u = hold ? advS1h : advS1;
+            float tile = 6f * SgsLmax;                          // (the noise's own, for the longest of the eddies; the shorter ones' fit into it whole)
+            Vector3 eddiesFrom = SgsStay && tile > 0f ? new Vector3(Mathf.Repeat(Origin.x - shX * H, tile), Mathf.Repeat(Origin.y - shY * H, tile), Mathf.Repeat(Origin.z - shZ * H, tile)) : Vector3.zero;
             foreach (var k in new[] { advS0, advS1u })
-                WithOuter(Common(k, dt, true), true, true).Tex("uVel", vel[0]).Tex("uA", fromA).Tex("uB", fromB).Tex("uSgs", sgsCarry).Tex("uCurl", curl).I3("uM", Mx, My, Mz)
+                WithOuter(Common(k, dt, true), true, true).V("uSgsFrom", eddiesFrom).Tex("uVel", vel[0]).Tex("uA", fromA).Tex("uB", fromB).Tex("uSgs", sgsCarry).Tex("uCurl", curl).I3("uM", Mx, My, Mz)
                     .F("uJoinFade", JoinFade).V("uJoinLo", Outer != null ? new Vector3(1f, Ground ? 0f : 1f, 1f) : Vector3.zero).V("uJoinHi", Outer != null ? Vector3.one : Vector3.zero)
                     .I("uFineN", UnityEngine.Time.frameCount - fineFrame <= 2 ? fineN : 0).V("uFineLo0", fineLo[0]).V("uFineHi0", fineHi[0]).V("uFineLo1", fineLo[1]).V("uFineHi1", fineHi[1])
                     .F("uSgsCap", SgsCap).F("uSgsGain", SgsGain).F("uSgsLmax", SgsLmax).F("uSgsPhase", Time * SgsRate).I("uSgsOct", SgsOct).F("uCons", Cons ? 1f : 0f).F("uGhost", Ghost ? 1f : 0f).F("uLean", Lean ? 1f : 0f).F("uLeanHeat", LeanHeat).F("uLeanVap", LeanVap).F("uLeanNear", LeanNear ? 1f : 0f).I("uPieces", Pieces).F("uMac", Mac ? 1f : 0f).F("uMacEdge", MacEdge ? 1f : 0f);
-            advS0.Run(aHat, bHat);
+            // (a test's paths in pieces are traced twice, as they were)
+            if (lentWay == null) lentWay = Atlas.Borrow("smoke's way", 1, Mx, My, Mz, RenderTextureFormat.ARGBHalf, FilterMode.Point);
+            if (busy) advS0.RunBlocks(busy1, 8, aHat, bHat, lentWay[0], false); else advS0.Run(aHat, bHat, lentWay[0]);
+            advS1u.Tex("uWay", lentWay[0]).F("uWayOn", Tune.KeepWay > 0.5f && Tune.TracePieces < 1.5f ? 1f : 0f);
             if (Part != null) Part("smoke carried there", bHat.Tex);
             if (hold)
             {
                 // (the outermost window reads no outer window, and WithOuter binds its own a[0], b[0] there: not volumes this pass may write)
                 if (Outer == null) advS1h.Tex("uOutA", aScratch).Tex("uOutB", bScratch);
-                advS1h.Tex("uAhat", aHat).Tex("uBhat", bHat).F("uHoldSigned", HoldSigned ? 1f : 0f).Run(a[1], b[1], a[0], b[0]);
+                advS1h.Tex("uAhat", aHat).Tex("uBhat", bHat).F("uHoldSigned", HoldSigned ? 1f : 0f);
+                if (busy) advS1h.RunBlocks(busy1, 8, a[1], b[1], a[0], b[0]); else advS1h.Run(a[1], b[1], a[0], b[0]);
             }
-            else advS1.Tex("uAhat", aHat).Tex("uBhat", bHat).Run(a[1], b[1]);
+            else { advS1.Tex("uAhat", aHat).Tex("uBhat", bHat); if (busy) advS1.RunBlocks(busy1, 8, a[1], b[1]); else advS1.Run(a[1], b[1]); }
             if (Part != null) Part("and back", b[1].Tex);
             {
                 // (by counting periods, not by catching the clock in a period's first moments: after a long frame the
                 // step is cut short of the clock's jump, the moment was missed, and the layer lived two periods and was
                 // stretched twice as far)
-                int turn0 = Mathf.FloorToInt(Clock / TcPeriod), turn1 = Mathf.FloorToInt(Clock / TcPeriod + 0.5f);
+                float span = Clock - TcAskedAt < 0.25f ? Mathf.Min(TcSpan, TcAsked) : TcSpan, at = Clock / TcPeriod;
+                // (ahead of the others: by where this step ends, so that no old layer is shown again after its weight has gone through nothing)
+                if (span < 0.999f * TcPeriod) { tcAhead = Mathf.Repeat(tcAhead + dt * (1f / span - 1f / TcPeriod), 1f); at += dt / TcPeriod; }
+                at += tcAhead;
+                int turn0 = Mathf.FloorToInt(at), turn1 = Mathf.FloorToInt(at + 0.5f);
                 var fresh = new Vector4(turn0 != lastTurn0 ? 1f : 0f, turn1 != lastTurn1 ? 1f : 0f, 0f, 0f);
                 lastTurn0 = turn0; lastTurn1 = turn1;
                 WithOuter(Common(advTc, dt, true), true).Tex("uVel", vel[0]).Tex("uTc0", tc0[0]).Tex("uTc1", tc1[0]).V("uFresh", fresh)
@@ -1172,7 +1403,9 @@ namespace SmokeLab
                 WithTaken(holdsumK, heldN, seamsHeld).I3("uN", Nx, Ny, Nz).Tex("uDA", a[1]).Tex("uDB", b[1]).Tex("uA", a[0]).Tex("uB", b[0]).I3("uM", Mx, My, Mz).I3("uHN", hx, hy, hz).F("uTAmb", TAmb)
                         .Tex("uSolid", solid).F("uHoldOpen", HoldOpen ? 1f : 0f)
                         .F("uHoldCap", Tune.HoldCap).F("uHoldTo", HoldSigned && HoldTo ? 1f : 0f)      // (p223)
-                        .Run(holdDA, holdDB, holdPA, holdPB, holdPC, holdPD, holdMA, holdTA);
+                        ;
+                if (busy) { if (holdOuts == null) holdOuts = new[] { holdDA, holdDB, holdPA, holdPB, holdPC, holdPD, holdMA, holdTA }; holdsumK.RunBlocks(busy1, 2, holdOuts); }
+                else holdsumK.Run(holdDA, holdDB, holdPA, holdPB, holdPC, holdPD, holdMA, holdTA);
                 if (Budget)
                 {
                     // (the books: the white smoke's channel, y, of each block's sums, per volume as Weigh's)
@@ -1207,9 +1440,9 @@ namespace SmokeLab
                 .Tex("ioA", a[0]).Tex("ioB", b[0]).Tex("uSolid", solid).I3("uM", Mx, My, Mz)
                 .F("uIgnT", IgnT).F("uBurnRate", MixTime > 0f ? Mathf.Min(BurnRate, 1f / (MixTime * Mathf.Sqrt(2f * (H / R) / 9.81f))) : BurnRate).F("uStoich", Stoich).F("uHeat", Heat).F("uSootYield", SootYield).F("uFlameCap", Tune.FlameCap)      // (p224)
                 .F("uHeatNoiseCap", Tune.HeatNoiseCap)                                 // (p227)
-                .F("uCool", Cool).F("uCoolMin", CoolMin).F("uCoolNet", CoolNet).F("uEvap", Evap).F("uDustFall", DustFall).F("uDustHang", DustHang).F("uDropFall", DropFall).F("uDropHang", DropHang).V("uSprayAt", SprayAt).V("uSprayUp", SprayUp).V("uSprayAxis", SprayAxis).V("uSprayLobe", SprayLobe).V("uSprayLoad", SprayLoad).V("uSprayFloor", SprayFloor).F("uSpraySeed", SpraySeed).V("uSprayJet", SprayJet).V("uSpall", Spall).V("uSprayGrey", SprayGrey).V("uSprayBillow", SprayBillow).V("uSpraySpread", SpraySpread).F("uOxy", Oxy).F("uSootOx", SootOx).F("uQvAmb", QvAmb).F("uPres", Pres)
+                .F("uCool", Cool).F("uCoolMin", CoolMin).F("uCoolNet", CoolNet).F("uEvap", Evap).F("uDustFall", DustFall).F("uDustHang", DustHang).V("uRaise", Raise).F("uDropFall", DropFall).F("uDropHang", DropHang).V("uSprayAt", SprayAt).V("uSprayUp", SprayUp).V("uSprayAxis", SprayAxis).V("uSprayLobe", SprayLobe).V("uSprayLoad", SprayLoad).V("uSprayFloor", SprayFloor).F("uSpraySeed", SpraySeed).V("uSprayJet", SprayJet).V("uSpall", Spall).V("uSprayGrey", SprayGrey).V("uSprayBillow", SprayBillow).V("uSpraySpread", SpraySpread).F("uOxy", Oxy).F("uSootOx", SootOx).F("uQvAmb", QvAmb).F("uPres", Pres)
                 .F("uWaterYield", WaterYield).F("uMoist", Moist).F("uSeg", Seg).F("uSegMax", SegMax).F("uSegFuel", SegFuel).F("uSegAir", SegAir).F("uOwnNear", OwnNear).F("uOwnTrue", OwnTrue)
-                .F("uOwnBurnt", OwnBurnt).F("uBallR", BallR)
+                .F("uOwnBurnt", OwnBurnt).F("uBallR", BallR).V("uSkin", Skin).Tex("uStir", sgs)      // (p265)
                 .F("uStrat", Strat).F("uLapse", Lapse).F("uInvHs", InvHs).F("uQvDecay", QvDecay).F("uZRef", ZRef).I("uSeed", seed++).Tex("uVel", vel[0])
                 .F("uRad", Rad).F("uSolidFill", SolidFill ? 1f : 0f).F("uPoolLie", PoolLie ? 1f : 0f).F("uSootOxOwn", SootOxOwn).F("uClump", Clump).F("uKgas", Kgas).V("uKir", Kir)
                 .Tex("uDyn", dyn[0]).I3("uPrevShift", movedX, movedY, movedZ)
@@ -1218,9 +1451,10 @@ namespace SmokeLab
                 .Tex("uHPC", hold ? holdPC : a[0]).Tex("uHPD", hold ? holdPD : a[0]).F("uHoldTo", hold && HoldSigned && HoldTo ? 1f : 0f)      // (p205)
                 .Tex("uHMA", hold ? holdMA : a[0]).Tex("uHTA", hold ? holdTA : a[0]).F("uHoldCap", hold ? Tune.HoldCap : 0f)      // (p223: 1 to 3)
                 // (p173, Tune.SeaParts: the mist a blast at sea's flying drops shed, SprayParts.cs)
-                .Tex("uSprayD", sprayOn ? SprayD0 : vel[0]).V("uSprayMist", new Vector4(sprayOn ? 1f : 0f, 1000f / (RhoAmb * H * H * H), sprayOn && SprayEarth ? 1f : 0f, 0f))
-                .Run(aScratch, bScratch, s);
+                .Tex("uSprayD", sprayOn ? SprayD0 : vel[0]).V("uSprayMist", new Vector4(sprayOn ? 1f : 0f, 1000f / (RhoAmb * H * H * H), sprayOn && SprayEarth ? 1f : 0f, sprayOn && !SprayEarth ? Mathf.Max(Tune.SeaPartsWet, 0f) / (H * H * H) : 0f));
+            if (busy) react.RunBlocks(busy1, 8, aScratch, bScratch, s, true); else react.Run(aScratch, bScratch, s);
             a[0].SwapWith(aScratch); b[0].SwapWith(bScratch);
+            if (busyMade && Tune.BusyCheck > 0.5f) CheckBusy();
             if (Budget)
             {
                 var m2 = Weigh(a[0], b[0], dt, true); BReact += m2[0] - BNow; BReactU += m2[2] - BNowU; BNow = m2[0]; BNowU = m2[2]; owedPrev = m2[1]; weighed = true;
@@ -1240,7 +1474,16 @@ namespace SmokeLab
                     .F("uMix", Mix * LenMix / PrMix).F("uMixB", MixSmoke)
                     .Run(lossA, lossB, gainA, gainB);
             if (Part != null) Part("means and mixing", mixed ? gainB.Tex : meanB.Tex);
-            for (int l = 1; l < ln.Count; l++)
+            bool four = smooth4 != null && Cheb && Tune.PackedP > 0.5f;
+            if (four)
+            {
+                PackedLevels();
+                pack4.Tex("uBeta", beta[0]).I3("uLN", ln[0][0], ln[0][1], ln[0][2]).Run(beta4[0][0]);
+                for (int l = 1; l < ln.Count; l++)
+                    restrictBeta4.Tex("uBeta", beta4[l - 1][0]).I3("uLN", ln[l][0], ln[l][1], ln[l][2]).F("uHarm", 1f).Run(beta4[l][0]);
+            }
+            else PlainLevels();
+            for (int l = 1; l < ln.Count && !four; l++)
                 restrictBeta.Tex("uBeta", beta[l - 1]).I3("uLN", ln[l][0], ln[l][1], ln[l][2]).F("uHarm", Cheb ? 1f : 0f).Run(beta[l]);
 
             bool conf = Confine > 0f;
@@ -1268,9 +1511,17 @@ namespace SmokeLab
                 .Tex("uSprayD0", sprayOn ? SprayD0 : vel[0]).Tex("uSprayD1", sprayOn ? SprayD1 : vel[0])
                 .V("uSprayPush", new Vector4(sprayOn && Tune.SeaPartsCouple > 0.5f ? 1f : 0f, 1f / (RhoAmb * H * H * H), 0f, 0f)).Run(vel[1]);
             Swap(vel);
-            Common(div, dt).Tex("uVel", vel[0]).Tex("uDyn", dyn[0]).I("uTopP", TopLid ? 1 : 0).Run(rhs[0]);
+            if (four)
+                Common(div4, dt).Tex("uVel", vel[0]).Tex("uDyn", dyn[0]).I("uTopP", TopLid ? 1 : 0).I("uGroundP", Ground ? 1 : 0).Tex("uP0", p[0][0]).Tex("uBeta", beta4[0][0]).I3("uLN", ln[0][0], ln[0][1], ln[0][2])
+                    .F("uScale", dt / H).Run(rhs4[0][0]);
+            else Common(div, dt).Tex("uVel", vel[0]).Tex("uDyn", dyn[0]).I("uTopP", TopLid ? 1 : 0).Run(rhs[0]);
             if (Part != null) Part("forces", vel[0].Tex);
-            for (int i = 0; i < vcycles; i++) VCycle(0);
+            for (int i = 0; i < vcycles; i++) { if (four) VCycle4(0, i == 0); else VCycle(0); }
+            if (four)
+            {
+                unpack4.Tex("uP", pk[0][0]).Tex("uP0", p[0][0]).Tex("uBeta", beta[0]).F("uScale", dt / H).I3("uLN", ln[0][0], ln[0][1], ln[0][2]).Run(p[0][1]);
+                Swap(p[0]);
+            }
             if (Part != null) Part("pressure", vel[0].Tex);
             Common(project, dt).Tex("uVel", vel[0]).Tex("uP", p[0][0]).Tex("uBeta", beta[0]).Run(vel[1]);
             Swap(vel);
@@ -1484,7 +1735,7 @@ namespace SmokeLab
             Swap(vel);
         }
 
-        readonly Kernel brandsK;
+        readonly Kernel brandsK, pieceCopyK;
         /// <summary>
         /// Lay into the smoke what burning fragments gave off in the step just taken (brands.comp): for each, where it
         /// was at the start of the step and the radius of what it leaves (window metres), where it is now and the heat
@@ -1503,8 +1754,17 @@ namespace SmokeLab
             }
             Params.Apply(false);
             brandsK.Flat("kParams", Params).Tex("uSrc0", a[0]).Tex("uSrc1", b[0]).I3("uDN", Mx, My, Mz).F("uHf", H / R)
-                   .F("uRhoA", RhoAmb).F("uTA", TAmb).I("uNumBr", count).F("uBrCap", BrCap).F("uBrCold", BrCold).Run(a[1], b[1]);
-            a[0].SwapWith(a[1]); b[0].SwapWith(b[1]);
+                   .F("uRhoA", RhoAmb).F("uTA", TAmb).I("uNumBr", count).F("uBrCap", BrCap).F("uBrCold", BrCold);
+            // (session 614: round each of them alone, into the spare volumes, and those boxes put back)
+            int deep = 1;
+            for (int i = 0; i < count; i++)
+            {
+                float reach = 3f * from[i].w, at0 = Mathf.Max(Mathf.Floor((Mathf.Min(from[i].z, to[i].z) - reach) / (H / R)), 0f), at1 = Mathf.Min(Mathf.Ceil((Mathf.Max(from[i].z, to[i].z) + reach) / (H / R)), Mz);
+                deep = Mathf.Max(deep, (int)(at1 - at0) + 1);
+            }
+            deep = Mathf.Min(deep, Mz);
+            brandsK.RunPieces(count, deep, H / R, a[1], b[1]);
+            pieceCopyK.Flat("kParams", Params).Tex("uSrc0", a[1]).Tex("uSrc1", b[1]).I3("uDN", Mx, My, Mz).RunPieces(count, deep, H / R, a[0], b[0]);
         }
 
         /// <summary>(p238) The solid cells (velocity cells, point-filtered): the light's setup (difsetup.comp) reads them.</summary>
@@ -1514,7 +1774,8 @@ namespace SmokeLab
         /// <summary>Which velocity cells are solid (terrain, a launch pad): mask[x + Nx * (y + Ny * z)] != 0. Null clears it.</summary>
         public void SetSolid(byte[] mask)
         {
-            solidMask = mask;
+            solidMask = mask; solidTop = -1;
+            if (mask != null) for (int i = mask.Length - 1, y; i >= 0; i--) if (mask[i] != 0 && (y = i / Nx % Ny) > solidTop) solidTop = y;
             if (mask == null) { solid.Clear(Color.clear); return; }
             if (solidTex == null)
             {
@@ -1596,16 +1857,19 @@ namespace SmokeLab
             else if (sgsSmA != null) { sgsSmA.Release(); sgsSmB.Release(); }
             if (lentVort != null) { Atlas.GiveBack(lentVort); lentVort = null; vortA = vortF = null; }
             else if (vortA != null) { vortA.Release(); vortF.Release(); }
+            foreach (var t in new[] { busy0, busy1, busyReach, busyMostA, busyMostB }) if (t != null) t.Release();
             if (holdDA != null) { holdDA.Release(); holdDB.Release(); holdPA.Release(); holdPB.Release(); holdPC.Release(); holdPD.Release(); holdMA.Release(); holdTA.Release(); }
             if (SprayD0 != null) { SprayD0.Release(); SprayD0 = null; }               // (p173)
             if (SprayD1 != null) { SprayD1.Release(); SprayD1 = null; }
             if (SprayRaw0 != null) { SprayRaw0.Release(); SprayRaw0 = null; }         // (p225b)
             if (SprayRaw1 != null) { SprayRaw1.Release(); SprayRaw1 = null; }
             SprayOn = false; SprayEarth = false;
-            foreach (var pair in p) { pair[0].Release(); pair[1].Release(); }
-            foreach (var t in rhs) t.Release();
-            foreach (var t in beta) t.Release();
+            foreach (var pair in p) if (pair != null) { pair[0].Release(); pair[1].Release(); }
+            foreach (var t in rhs) if (t != null) t.Release();
+            foreach (var t in beta) if (t != null) t.Release();
+            if (pk != null) for (int l = 0; l < pk.Count; l++) { Atlas.GiveBack(pk[l]); Atlas.GiveBack(rhs4[l]); Atlas.GiveBack(beta4[l]); }
             Atlas.GiveBack(lentFine);
+            if (lentWay != null) Atlas.GiveBack(lentWay);
             UnityEngine.Object.Destroy(Params);
             if (solidTex != null) UnityEngine.Object.Destroy(solidTex);
             if (kernelsFrom != null) kernelsFrom.Give(kernelsMine);

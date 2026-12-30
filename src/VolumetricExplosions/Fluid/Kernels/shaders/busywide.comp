@@ -1,0 +1,84 @@
+// (session 613, Tune.Busy) From what busy.comp found in each block: the blocks, and since session 614 the parts of them, there is something to do in in a step.
+// MODE 1 (Tune.BusyCheck, a test): what the blocks left alone hold after a step in which they were worked on after all: the most of each kind.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uBN;
+uniform sampler3D uBusy0;
+#if MODE == 0
+uniform sampler3D uReach;
+uniform float uTight;           // (session 614, Tune.BusyTight) 0 = whole blocks, those that hold something and all round them, as until then
+uniform float uMixes;           // 1 = the mixing between the wind's cells is on: what lies in one comes into the smoke cells up to two of its neighbours off (mix.comp, read between their middles)
+layout(rg16f, binding = 0) uniform writeonly image3D oWide;
+// The eight cubes of four cells a side in each block there is something to do in, a bit each (x + 2 y + 4 z): r for what carries the smoke (cons, advect_scalar, holdsum), g for
+// what burns and mixes it (react), with 256 more where something is made in the block. A cell is worked on that lies within the air's way in the step, and the one cell beyond it
+// that a reading between cells takes in, of a cell that holds something: within one cube of two cells for air slower than two cells a step, two for four, else the whole block round it.
+// ("near": which of the four cubes along a side of the block d blocks off lie within n of the half s (0, 1) of this one)
+int near(int d, int s, int n) {
+    int lo = max(2 * s - n - 4 * d, 0), hi = min(2 * s + 1 + n - 4 * d, 3);
+    return hi < lo ? 0 : (1 << (hi + 1)) - (1 << lo);
+}
+void main() {
+    ivec3 b = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(b, uBN))) return;
+    vec2 own = texelFetch(uReach, b, 0).rg;
+    float mine = own.x;
+    int carry = own.y > 0.5 || mine > 14.0 ? 255 : 0, burn = carry;
+    for (int k = 0; k < 125; k++) {
+        ivec3 d = ivec3(k % 5, (k / 5) % 5, k / 25) - ivec3(2);
+        ivec3 n = b + d;
+        if (burn == 255 && carry == 255) continue;
+        if (any(lessThan(n, ivec3(0))) || any(greaterThanEqual(n, uBN))) continue;
+        vec4 holds = texelFetch(uBusy0, n, 0);
+        vec2 r = texelFetch(uReach, n, 0).rg;
+        float far = max(mine, r.x);
+        int off = max(abs(d.x), max(abs(d.y), abs(d.z)));
+        // (what is made in a block is made after the carrying: it goes nowhere in this step, but by the mixing; what comes in through a face goes no further than the air does)
+        bool any0 = holds.x + holds.y + holds.z + holds.w > 0.5, made = r.y > 0.5;
+        if (!any0 && !made) continue;
+        if (off == 2) {
+            if (far >= (uTight > 0.5 ? 7.0 : 6.0)) { carry = 255; burn = 255; }
+            continue;
+        }
+        if (uTight < 0.5 || far >= 4.0) { carry = 255; burn = 255; continue; }
+        if (made && uMixes > 0.5) burn = 255;
+        if (!any0) continue;
+        int mc = far < 2.0 ? 1 : 2, mb = mc + (uMixes > 0.5 ? 2 : 1);
+        for (int s = 0; s < 8; s++) {
+            int sx = s & 1, sy = (s >> 1) & 1, sz = s >> 2;
+            for (int w = 0; w < 2; w++) {
+                if ((((w == 0 ? carry : burn) >> s) & 1) == 1) continue;
+                int m = w == 0 ? mc : mb;
+                int x = near(d.x, sx, m), y = near(d.y, sy, m), z = near(d.z, sz, m);
+                if (x == 0 || y == 0 || z == 0) continue;
+                int box = ((y & 1) + (y & 2) * 8 + (y & 4) * 64 + (y & 8) * 512) * x;     // (its rows, four bits each, in a layer's sixteen)
+                bool hit = false;
+                for (int l = 0; l < 4; l++) {
+                    float v = l == 0 ? holds.x : l == 1 ? holds.y : l == 2 ? holds.z : holds.w;
+                    if (((z >> l) & 1) == 1 && (int(v + 0.5) & box) != 0) hit = true;
+                }
+                if (hit) { if (w == 0) carry |= 1 << s; else burn |= 1 << s; }
+            }
+        }
+    }
+    burn |= carry;
+    imageStore(oWide, b, vec4(float(carry), float(burn) + (own.y > 0.5 ? 256.0 : 0.0), 0.0, 0.0));
+}
+#else
+uniform ivec3 uM;
+uniform sampler3D uA, uB;
+layout(rgba32f, binding = 0) uniform writeonly image3D oMostA;
+layout(rgba32f, binding = 1) uniform writeonly image3D oMostB;
+void main() {
+    ivec3 b = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(b, uBN))) return;
+    vec4 mA = vec4(0.0), mB = vec4(0.0);
+    int worked = int(texelFetch(uBusy0, b, 0).g + 0.5) & 255;    // (the cubes worked on: left out)
+    if (worked == 255) mA = vec4(-1.0);                          // (all of it: counted)
+    else
+        for (int k = 0; k < 512; k++) {
+            ivec3 c = b * 8 + ivec3(k & 7, (k >> 3) & 7, k >> 6);
+            if (any(greaterThanEqual(c, uM)) || ((worked >> (((k & 7) >> 2) + 2 * (((k >> 3) & 7) >> 2) + 4 * ((k >> 6) >> 2))) & 1) == 1) continue;
+            mA = max(mA, abs(texelFetch(uA, c, 0))); mB = max(mB, abs(texelFetch(uB, c, 0)));
+        }
+    imageStore(oMostA, b, mA); imageStore(oMostB, b, mB);
+}
+#endif

@@ -1,0 +1,58 @@
+// (session 613, Tune.PicDots) What the picture's programs are told of each of this frame's lines before they march it, drawn at half the size with the camera's axes made to fit (Dots.Eye). The scene's depth there, put
+// so that they find the line's own length by their own arithmetic: metres ahead along uDotF, as a reversed depth between planes of 1 and 1e7 m. And how far back its smoke ray is laid (view.comp's ro): the way the
+// smoke that stood there at the last picture has gone since its window's state was worked out.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "dots.glsl"
+uniform ivec2 uRes;
+uniform vec3 uDotF;             // the forward axis given to those programs (the windows' frame's, as uEyeF)
+uniform sampler2D uKeptAt;      // the samples kept
+uniform float uFastest;         // air faster than this is taken to go this fast (m/s): a jet is fed on, its smoke stands where it stood
+uniform int uNumWin;
+#repeat W 8
+uniform sampler3D uVel$W;
+uniform vec3 uLo$W, uBox$W;
+uniform float uAge$W;           // how long ago its state was worked out, s
+#endrepeat
+layout(rgba32f, binding = 0) uniform writeonly image2D oDepth;
+// how far off the nearest smoke about a place of the last picture was (0: none there)
+float nearSmoke(vec2 at) {
+    float best = 1e9;
+    for (int k = 0; k < 9; k++) {
+        ivec2 p = ivec2(floor(at)) + ivec2(k % 3 - 1, k / 3 - 1) * 4;
+        if (p.x < 0 || p.y < 0 || p.x >= uWasFull.x || p.y >= uWasFull.y) continue;
+        vec4 v = whole(texelFetch(uKeptAt, p, 0));
+        if (v.r > 0.5 && kindOf(v) < 0.5) best = min(best, distOf(v));
+    }
+    return best < 1e8 ? best : 0.0;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    ivec2 f = 2 * px + uDot;
+    vec3 rd = wayOf(vec2(f) + 0.5);
+    float ahead = aheadOf(f), d = 0.0;
+    if (ahead < 9.9e5) {
+        float eye = ahead / max(dot(rd, uEyeF), 1e-4) * dot(rd, uDotF);
+        d = max((1e7 / max(eye, 1e-3) - 1.0) / (1e7 - 1.0), 2e-7);
+    }
+    vec3 back = vec3(0.0);
+    if (uKept > 0.5 && uNumWin > 0) {
+        vec3 s = seenWas(rd * 1e5);
+        float D = s.z > 0.0 ? nearSmoke(s.xy) : 0.0;
+        if (D > 0.0) {
+            // (once more, from where that lies: the camera may have gone on since)
+            s = seenWas(uEyeAt + rd * D - uWasAt);
+            float D2 = s.z > 0.0 ? nearSmoke(s.xy) : 0.0;
+            if (D2 > 0.0) D = D2;
+            vec3 P = uEyeAt + rd * D;
+            bool found = false;
+#repeat W 8
+            if (!found && $W < uNumWin) {
+                vec3 q = (P - uLo$W) / uBox$W;
+                if (all(greaterThan(q, vec3(0.0))) && all(lessThan(q, vec3(1.0)))) { back = texture(uVel$W, q).xyz * uAge$W; found = true; back *= min(1.0, uFastest * uAge$W / max(length(back), 1e-6)); }
+            }
+#endrepeat
+        }
+    }
+    imageStore(oDepth, px, vec4(d, -back));
+}

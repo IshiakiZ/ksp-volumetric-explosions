@@ -1,140 +1,224 @@
 // (p254, 2026-12-19, Tune.SeaFlakes) A blast at sea's flakes (seaflakes.hlsl: their samples, uPic.z a pixel across, over the
-// part uRect of the smoke's picture) laid with the smoke.
-// MODE 0: the host's depth with the flakes in it, at the host depth's own size (uRes), the same numbers as the host's (near,
-// far, reversed or not: uDepthPar): where half or more of the samples over a pixel are a flake's and the flakes there are
-// nearer than the host's surface, their depth (the mean of theirs), so that the march (view.comp) stops at the flakes, as
-// at a surface of the host's: the smoke in front of them over them, none behind.
-// MODE 1: the smoke's picture (its light, and in alpha what it lets through) with the flakes under it, at its own size (uRes):
-// each pixel's samples' light and cover (their mean), the smoke's let through over them. Where half or more are covered the
-// march stopped at them and laid its shadow on the host's surfaces on them (uShadowAmb + (1 - uShadowAmb) e^-tau): their light
-// is taken back out of that by the 1 / shade each flake carries (the flakes are lit in their shadow already); elsewhere the
-// march went on to the host's surface and its shade is the host's.
+// part uRect of the smoke's picture) laid into the smoke.
+// MODE 0: those of them that are veils by now, alone and small (uPic.z samples to a texel across): their light times their cover, and their cover; their depth and its square times their cover.
+// MODE 3: that spread along one line, a normal's deviation: once along the way up, once across.
+// MODE 1: the smoke's picture (its light, and in alpha what it lets through) with the flakes in it, at its own size (uRes), and what is told of that picture beside it (uAux). Each line of the
+// march goes on to the host's surface whatever flakes stand in its way, and so much of its smoke lies before a flake as the distance and the depth of that smoke tell (its second picture): that much
+// is laid over the flake, the rest behind it.
+// ((2026-12-29) Until then the march stopped at the nearest flake of each pixel, as at a surface of the host's. While the water stood thick as a wall that was right; as soon as it came apart each drop
+// drawn stopped the one line that met it and the smoke stood whole in the gaps, so that the column a splash rose from was a heap of black and white grains, and no line said anything true of the pixels
+// beside it, which Dots.cs draws from it: nets of light and dark dots.)
+// Water that has been up for a while is a veil, thousands of drops of every size to each flake drawn for them: what of a flake is one (its alpha over 1) is spread over the pixels about it, along the
+// way up more than across, the rest stays where it is. (Until then what a splash came down in was as hard as ice.)
 // MODE 2: each parcel's light, once a frame for its flakes (seaflakes.hlsl reads it where each parcel's texel is): in oL0 the
 // light scattered over and over a cell from it toward the camera (Lighting.PS: phi / 4 pi, cd/m2; the open sky's and the sea's
 // all round where that lies outside its home window or no solve is given) and its room, m (its share of its cell's water's
 // room: (h^3 m / M)^1/3, the home window's laid drops); in oL1 the true and the delta-scaled optical depth to the sun through
 // the home window from a cell toward the sun from it (from where the way to the sun enters the window, where that lies
-// outside), the true depth half a cell toward the sun (where view.comp reads the scene's shade), and its cell's drops' optical
-// depth a cell (thick to the light or not). (A flake seen is on the face of the water toward the camera: the light it is lit
+// outside), and its cell's drops' optical depth a cell (thick to the light or not). (A flake seen is on the face of the water toward the camera: the light it is lit
 // by is that face's, as view.comp lights a dense body's face (its surface layer read out along the face's normal, the sun's
 // depth from beyond the face): in a dense body the scattered light falls to nothing within a cell of its face, and the sun's
 // depth read where the parcel is counts half its own cell's water. Read there, session 590's column came out tan in its
 // shade and dim on its sunlit faces.)
 layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
 #if MODE < 2
-uniform sampler2D uFlakeC, uFlakeZ;    // the flakes' samples: their light, cd/m2, and 1 where one is; their depth along the camera's forward, m, and 1 / shade
-uniform vec4 uRect;                    // the part of the smoke's picture they cover: x, y its low corner, z, w its width and height, pixels
+uniform sampler2D uFlakeC, uFlakeZ;    // the flakes' samples: their light, cd/m2, and 1 where one is, over 1 by how far it is a veil; their depth along the camera's forward, m
 uniform vec4 uPic;                     // x, y the smoke's picture's width and height, pixels, z samples a pixel across
 #endif
 uniform ivec2 uRes;                    // this kernel's picture's size
 #if MODE == 0
-uniform sampler2D uDepth;              // the host's depth buffer
-uniform vec4 uDepthPar;                // y the near plane, z the far plane, m, w 1 = reversed (1 at the near plane)
-layout(r32f, binding = 0) uniform writeonly image2D oM;
+layout(rgba32f, binding = 0) uniform writeonly image2D oVeilC;     // the veils' light times their cover, and their cover
+layout(rgba32f, binding = 1) uniform writeonly image2D oVeilZ;     // r, g their depth along the camera's forward, m, and its square, times their cover
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(p, uRes))) return;
-    float d = texelFetch(uDepth, p, 0).r;
-    // the samples over this pixel: k of them across it
-    vec2 k = uPic.xy * uPic.z / vec2(uRes);
-    ivec2 n = clamp(ivec2(floor(k + 0.5)), ivec2(1), ivec2(4));
-    ivec2 o = ivec2(floor(vec2(p) * k)) - ivec2(floor(uRect.xy * uPic.z + 0.5));
-    ivec2 sz = ivec2(floor(uRect.zw * uPic.z + 0.5));
-    float cov = 0.0, ez = 0.0, cnt = 0.0;
-    for (int y = 0; y < 4; y++) {
-        for (int x = 0; x < 4; x++) {
-            if (x >= n.x || y >= n.y) continue;
-            ivec2 q = o + ivec2(x, y);
-            cnt += 1.0;
-            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, sz))) continue;
-            float c = texelFetch(uFlakeC, q, 0).a;
-            if (c > 0.5) { cov += 1.0; ez += texelFetch(uFlakeZ, q, 0).r; }
+    int n = clamp(int(floor(uPic.z + 0.5)), 1, 128);
+    vec4 c = vec4(0.0);
+    vec2 z = vec2(0.0);
+    for (int y = 0; y < n; y++) {
+        for (int x = 0; x < n; x++) {
+            ivec2 q = n * p + ivec2(x, y);
+            vec4 a = texelFetch(uFlakeC, q, 0);
+            if (a.a > 1.001) {
+                float w = min(a.a - 1.0, 1.0), far = texelFetch(uFlakeZ, q, 0).r;
+                c += w * vec4(a.rgb, 1.0); z += w * vec2(far, far * far);
+            }
         }
     }
-    float outD = d;
-    if (cov > 0.0 && cov >= 0.5 * cnt) {
-        float fe = max(ez / cov, 1e-3);
-        float nf = uDepthPar.y * uDepthPar.z, span = max(uDepthPar.z - uDepthPar.y, 1e-6);
-        bool rev = uDepthPar.w > 0.5;
-        bool open = rev ? d <= 1e-7 : d >= 0.9999999;
-        float he = open ? 1e30 : (rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span));
-        if (fe < he) outD = rev ? (nf / fe - uDepthPar.y) / span : (uDepthPar.z - nf / fe) / span;
+    float k = 1.0 / float(n * n);
+    imageStore(oVeilC, p, c * k);
+    imageStore(oVeilZ, p, vec4(z * k, 0.0, 0.0));
+}
+#elif MODE == 3
+uniform sampler2D uVeilC, uVeilZ;      // MODE 0's
+uniform vec4 uAlong;                   // xy the line's way, zw the deviation in texels and one over the pictures' width (the height's in uTall)
+uniform float uTall;                   // one over the pictures' height
+layout(rgba32f, binding = 0) uniform writeonly image2D oVeilC;
+layout(rgba32f, binding = 1) uniform writeonly image2D oVeilZ;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, uRes))) return;
+    vec2 at = vec2(p) + 0.5, one = vec2(uAlong.w, uTall);
+    vec4 c = vec4(0.0);
+    vec2 z = vec2(0.0);
+    float all_ = 0.0;
+    for (int i = 0; i < 17; i++) {
+        float r = 0.33 * (float(i) - 8.0), w = exp(-0.5 * r * r);
+        vec2 q = (at + r * uAlong.z * uAlong.xy) * one;
+        c += w * textureLod(uVeilC, q, 0.0); z += w * textureLod(uVeilZ, q, 0.0).rg; all_ += w;
     }
-    imageStore(oM, p, vec4(outD, 0.0, 0.0, 0.0));
+    imageStore(oVeilC, p, c / all_);
+    imageStore(oVeilZ, p, vec4(z / all_, 0.0, 0.0));
 }
 #elif MODE == 1
+uniform vec4 uRect;                    // the part of the smoke's picture they cover: x, y its low corner, z, w its width and height, pixels
 uniform sampler2D uSmoke;              // the smoke's picture: its light, and in alpha what it lets through
+uniform sampler2D uAux;                // what is told of it: r how far ahead its line went, m, g how deep the smoke on it lies (a deviation), b what its shadow left of the scene's light there, a how far off that smoke lies along the line (1e30: none)
+uniform float uAuxOn;                  // 1: it is given
+uniform vec4 uVeil;                    // x 1: some of the flakes are veils, y, z one over the width and the height, pixels of the smoke's picture, of what their small pictures cover
+uniform vec4 uVeilUp;                  // zw the tangents of half the picture's width's and its height's angle
+uniform sampler2D uVeilC, uVeilZ;      // the veils alone, spread (MODE 0, 3)
+uniform sampler2D uDepth;              // the host's depth buffer
+uniform vec4 uDepthPar;                // x 1: it is given, y the near plane, z the far plane, m, w 1 = reversed (1 at the near plane)
+uniform vec4 uDepthSize;               // xy its size, pixels
 layout(rgba32f, binding = 0) uniform writeonly image2D oOut;
+layout(rgba32f, binding = 1) uniform writeonly image2D oTold;      // uAux with the flakes counted in
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, uRes))) return;
-    vec4 s = texelFetch(uSmoke, px, 0);
+    vec4 s = texelFetch(uSmoke, px, 0), told = uAuxOn > 0.5 ? texelFetch(uAux, px, 0) : vec4(1e30, 0.0, 1.0, 1e30);
     ivec2 rel = px - ivec2(floor(uRect.xy + 0.5));
     if (all(greaterThanEqual(rel, ivec2(0))) && all(lessThan(rel, ivec2(floor(uRect.zw + 0.5))))) {
+        // (the host's surface at this pixel hides the veils behind it)
+        float he = 1e30;
+        if (uDepthPar.x > 0.5) {
+            float d = texelFetch(uDepth, ivec2((vec2(px) + 0.5) / vec2(uRes) * uDepthSize.xy), 0).r, span = max(uDepthPar.z - uDepthPar.y, 1e-6);
+            bool rev = uDepthPar.w > 0.5;
+            if (rev ? d > 1e-7 : d < 0.9999999) he = uDepthPar.y * uDepthPar.z / (rev ? uDepthPar.y + d * span : uDepthPar.z - d * span);
+        }
+        bool smoke = told.a < 1e29;
+        float lets = clamp(s.a / clamp(told.b, 0.04, 1.0), 0.0, 1.0);        // what the smoke lets through, without the shade it lays on the host's surface
+        vec2 nd = ((vec2(px) + 0.5) / vec2(uRes) * 2.0 - 1.0) * uVeilUp.zw;
+        float longer = sqrt(1.0 + dot(nd, nd)), half_ = max(1.8 * told.g, 1.0 + 0.004 * min(told.a, 1e5)), lo = smoke ? told.a - half_ : 1e30, hi = lo + 2.0 * half_;
         int n = clamp(int(floor(uPic.z + 0.5)), 1, 4);
         ivec2 o = rel * n;
-        vec3 c = vec3(0.0);
-        float cov = 0.0, comp = 0.0;
+        float nn = float(n * n);
+        vec3 c = vec3(0.0);                                 // the flakes' light through the smoke before them
+        float cov = 0.0, past = 0.0, seen = 0.0, at1 = 0.0, at2 = 0.0;      // their cover; that times the share of the smoke that lies behind them; times what the smoke before them lets through, and that times their distance and its square
         for (int y = 0; y < 4; y++) {
             for (int x = 0; x < 4; x++) {
                 if (x >= n || y >= n) continue;
                 vec4 a = texelFetch(uFlakeC, o + ivec2(x, y), 0);
-                if (a.a > 0.5) { c += a.rgb; cov += 1.0; comp += texelFetch(uFlakeZ, o + ivec2(x, y), 0).g; }
+                if (a.a > 0.5) {
+                    float own = clamp(2.0 - a.a, 0.0, 1.0) / nn, far = texelFetch(uFlakeZ, o + ivec2(x, y), 0).r * longer, before = smoke ? smoothstep(lo, hi, far) : 0.0, w = own * (1.0 - before * (1.0 - lets));
+                    c += w * a.rgb; cov += own; past += own * (1.0 - before); seen += w; at1 += w * far; at2 += w * far * far;
+                }
             }
         }
-        float nn = float(n * n), f = cov / nn;
-        c /= nn;
-        if (cov > 0.0 && f >= 0.5) c *= comp / cov;
-        s = vec4(s.rgb + s.a * c, s.a * (1.0 - f));
+        if (uVeil.x > 0.5) {
+            vec2 q = (vec2(rel) + 0.5) * uVeil.yz;
+            vec4 v = textureLod(uVeilC, q, 0.0);
+            if (v.a > 1e-4) {
+                vec2 zz = textureLod(uVeilZ, q, 0.0).rg / v.a;
+                float sd = sqrt(max(zz.y - zz.x * zz.x, 0.0)), far = zz.x * longer, part = min(1.8 * sd, 0.5 * zz.x) + 0.5;
+                float shown = smoothstep(zz.x - part, zz.x + part, he), wide = sqrt(half_ * half_ + 3.24 * sd * sd);
+                float before = smoke ? smoothstep(told.a - wide, told.a + wide, far) : 0.0, lit = shown * (1.0 - before * (1.0 - lets)), w = lit * v.a;
+                c += lit * v.rgb; cov += shown * v.a; past += shown * v.a * (1.0 - before); seen += w; at1 += w * far; at2 += w * (far * far + sd * sd);
+            }
+        }
+        if (cov > 0.0) {
+            if (cov > 1.0) { c /= cov; past /= cov; seen /= cov; at1 /= cov; at2 /= cov; cov = 1.0; }
+            // (where what is drawn here lies now: the smoke by what it stops of what is left to it, the flakes by what is seen of them)
+            float mine = smoke ? max((1.0 - lets) * (1.0 - past), 1e-4) : 0.0, all_ = mine + seen;
+            if (all_ > 1e-3) {
+                float d1 = (smoke ? mine * told.a : 0.0) + at1, d2 = (smoke ? mine * (told.a * told.a + told.g * told.g) : 0.0) + at2, mean = d1 / all_;
+                told.g = sqrt(max(d2 / all_ - mean * mean, 0.0)); told.a = mean;
+            }
+            s = vec4(s.rgb * (1.0 - past) + c, s.a * (1.0 - cov));
+        }
     }
     imageStore(oOut, px, s);
+    imageStore(oTold, px, told);
 }
 #else
 uniform sampler2D uP, uV;              // the parcels (sprayparts.comp's: where, and their drops' diameter; velocity, and their water)
-uniform sampler3D uLv, uPS, uSD;       // the home window's sun depth, scattered light (log(1 + phi)) and laid drops (x the light they stop, m2, w water, kg)
-uniform vec4 uLightLo;                 // xyz that window's low corner (the parcels' frame, m), w 1: its sun depth is given
-uniform vec4 uLightBox;                // xyz its size, m, w its air cell, m
+// ((session 615, 2026-12-28) Up to three boxes of the parcels' nest, the finest first, each handing over to the next within three cells of its faces: until then only the one the
+// splash was laid by, and what flew out of that stood in the sky's light alone behind a straight upright edge, near black beside the sunlit half of the same column.)
+#repeat W 3
+uniform sampler3D uLv$W, uPS$W, uSD$W; // its sun depth, scattered light (log(1 + phi)) and laid drops (x the light they stop, m2, w water, kg)
+uniform vec4 uLo$W;                    // xyz its low corner (the parcels' frame, m), w 1: it is there
+uniform vec4 uBox$W;                   // xyz its size, m, w its air cell, m
+#endrepeat
 uniform vec4 uSunDir;                  // xyz the sun's way (the frame's)
 uniform vec4 uRound;                   // rgb the open sky's and the sea's light all round, cd/m2, w 1: the scattered light's solve is given
 uniform vec4 uCamAt;                   // xyz the camera (the parcels' frame, m)
 layout(rgba32f, binding = 0) uniform writeonly image2D oL0;
 layout(rgba32f, binding = 1) uniform writeonly image2D oL1;
 const float PI = 3.14159265;
-vec2 sunDepthAt(vec3 x) {
-    vec3 lo = uLightLo.xyz, size = max(uLightBox.xyz, vec3(1e-3));
-    vec3 uvw = (x - lo) / size;
-    if (all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0)))) return max(texture(uLv, uvw).rb, vec2(0.0));
-    vec3 sun = uSunDir.xyz;
+#repeat W 3
+vec2 sunDepth$W(vec3 x) {
+    vec3 lo = uLo$W.xyz, size = max(uBox$W.xyz, vec3(1e-3)), uvw = (x - lo) / size, sun = uSunDir.xyz;
     vec3 sd = (step(0.0, sun) * 2.0 - 1.0) * max(abs(sun), vec3(1e-5));
     vec3 ta = (lo - x) / sd, tb = (lo + size - x) / sd;
     vec3 t0 = min(ta, tb), t1 = max(ta, tb);
     float tin = max(max(t0.x, t0.y), max(t0.z, 0.0)), tout = min(min(t1.x, t1.y), t1.z);
     vec2 r = vec2(0.0);
-    if (tin <= tout) r = max(texture(uLv, clamp((x + tin * sd - lo) / size, vec3(0.0), vec3(1.0))).rb, vec2(0.0));
+    if (tin <= tout) r = max(texture(uLv$W, clamp((x + tin * sd - lo) / size, vec3(0.0), vec3(1.0))).rb, vec2(0.0));
     return r;
 }
+vec3 allRound$W(vec3 x) {
+    vec3 uvw = clamp((x - uLo$W.xyz) / max(uBox$W.xyz, vec3(1e-3)), vec3(0.0), vec3(1.0));
+    return (exp(max(texture(uPS$W, uvw).rgb, vec3(0.0))) - 1.0) / (4.0 * PI);
+}
+#endrepeat
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, uRes))) return;
     vec4 P = texelFetch(uP, px, 0), V = texelFetch(uV, px, 0);
     if (!(P.w > 0.0)) { imageStore(oL0, px, vec4(0.0)); imageStore(oL1, px, vec4(0.0)); return; }
-    float H = max(uLightBox.w, 0.05), m = max(V.w, 0.0);
-    vec3 size = max(uLightBox.xyz, vec3(1e-3));
-    vec3 uvw = (P.xyz - uLightLo.xyz) / size;
-    bool inWin = all(greaterThanEqual(uvw, vec3(0.0))) && all(lessThanEqual(uvw, vec3(1.0)));
-    vec4 cell = inWin ? texture(uSD, uvw) : vec4(0.0);
-    float room = H * pow(clamp(m / max(cell.w, max(m, 1e-9)), 0.0, 1.0), 1.0 / 3.0);
-    vec3 iso = uRound.rgb;
-    vec4 o1 = vec4(0.0);
-    if (uLightLo.w > 0.5) {
-        vec2 tt = sunDepthAt(P.xyz + H * uSunDir.xyz);
-        o1 = vec4(tt, sunDepthAt(P.xyz + 0.5 * H * uSunDir.xyz).x, inWin ? max(cell.x, 0.0) / (H * H) : 0.0);
-        vec3 tc = uCamAt.xyz - P.xyz;
-        vec3 uvc = (P.xyz + tc / max(length(tc), 1e-3) * H - uLightLo.xyz) / size;
-        if (uRound.w > 0.5 && all(greaterThanEqual(uvc, vec3(0.0))) && all(lessThanEqual(uvc, vec3(1.0))))
-            iso = (exp(max(texture(uPS, uvc).rgb, vec3(0.0))) - 1.0) / (4.0 * PI);
+    float m = abs(V.w), left = 1.0, room = 0.0, face = 0.0, thick = 0.0;
+    vec3 iso = vec3(0.0), sun = uSunDir.xyz, toCam = normalize(uCamAt.xyz - P.xyz + vec3(1e-4));
+    vec2 tau = vec2(0.0);
+#repeat W 3
+    if (uLo$W.w > 0.5 && left > 0.001) {
+        vec3 size = max(uBox$W.xyz, vec3(1e-3)), p = P.xyz - uLo$W.xyz;
+        float H = max(uBox$W.w, 0.05);
+        float e = min(min(min(p.x, size.x - p.x), min(p.z, size.z - p.z)), size.y - p.y), w = p.y < -2.0 * H ? 0.0 : left * clamp(e / (3.0 * H), 0.0, 1.0);
+        if (w > 0.0) {
+            vec3 uvw = p / size, d = vec3(H) / size;
+            vec4 cell = texture(uSD$W, uvw);
+            room += w * H * pow(clamp(m / max(cell.w, max(m, 1e-9)), 0.0, 1.0), 1.0 / 3.0);
+            thick += w * max(cell.x, 0.0) / (H * H);
+            // how far the face of all the water about it is turned to the sun, by how the water thins out there: a splash is lit as one body, not ball by ball
+            vec3 g = vec3(texture(uSD$W, uvw - vec3(d.x, 0.0, 0.0)).x - texture(uSD$W, uvw + vec3(d.x, 0.0, 0.0)).x,
+                          texture(uSD$W, uvw - vec3(0.0, d.y, 0.0)).x - texture(uSD$W, uvw + vec3(0.0, d.y, 0.0)).x,
+                          texture(uSD$W, uvw - vec3(0.0, 0.0, d.z)).x - texture(uSD$W, uvw + vec3(0.0, 0.0, d.z)).x);
+            float gl = length(g);
+            face += w * mix(0.5, clamp((dot(g / max(gl, 1e-9), sun) + 0.3) / 1.3, 0.0, 1.0), smoothstep(0.05, 0.6, gl / max(cell.x, 1e-6)));
+            tau += w * sunDepth$W(P.xyz + H * sun);
+            // (the light scattered over and over is laid at the faces of what the air holds and falls to nothing inside them and out: the brightest of a cell toward the
+            // camera, a cell up and where it is; where none of them has any, the open sky's and the sea's)
+            vec3 a = uRound.rgb;
+            if (uRound.w > 0.5) {
+                a = max(allRound$W(P.xyz + H * toCam), max(allRound$W(P.xyz + vec3(0.0, H, 0.0)), allRound$W(P.xyz)));
+                // (water too thin to stop light from all round has at the least what of the open sky's and the sea's it lets through: the solve has next to none in
+                // clear air, and the first sheets of a splash stood black round its foot)
+                a = max(a, uRound.rgb * exp(-0.75 * max(cell.x, 0.0) / (H * H)));
+            }
+            iso += w * a;
+            left -= w;
+        }
+    }
+#endrepeat
+    if (left > 0.001) {
+        // beyond them all: the open sky's and the sea's light, and the sun's through whatever of the last stands in its way
+        vec2 past = vec2(0.0);
+#repeat W 3
+        if (uLo$W.w > 0.5) past = sunDepth$W(P.xyz);
+#endrepeat
+        iso += left * uRound.rgb; tau += left * past; face += left * 0.5; room += left * 2.0;
     }
     imageStore(oL0, px, vec4(iso, room));
-    imageStore(oL1, px, o1);
+    imageStore(oL1, px, vec4(tau, 0.0, floor(64.0 * min(thick, 4000.0)) + 0.998 * clamp(face, 0.0, 1.0)));
 }
 #endif

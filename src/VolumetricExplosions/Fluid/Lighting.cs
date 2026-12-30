@@ -11,6 +11,7 @@ namespace SmokeLab
         public float R0 = 1f, Length = 30f, T0 = 2300f, T1 = 1500f, Kappa = 1.5f, Spread = 0.06f, Shock, Contrast, Speed = 300f;
         public bool Smoky;                                  // its engine's exhaust is smoke: drawn even while the host draws its own flames (Tune.SmokyCores)
         public bool Elsewhere;                              // (0.14.4) another mod draws its engine's flame (Jet.Elsewhere): drawn only as a smoky core
+        public bool Beyond;                                 // (0.14.4) outside this window: its light alone, never drawn
     }
 
     /// <summary>
@@ -70,9 +71,11 @@ namespace SmokeLab
         public float HazeCut = 0f;                         // smoke thinner than this share of the smoke around it is dropped (optical.comp; 0 = none)
         public float ShadowAmb = 0.35f;                    // the part of a host surface's light that is not the sun's
         public float SunSin = 1f;                          // (p239) the sine of the sun's true height here (SunDir is held over the horizon)
+        public float SunShare = 1f;                        // ((0.14.4)) how much of the sun the weather's clouds let through here (Overhead)
+        public float FlameOpen = 1f;                       // ((0.14.4)) how much brighter than by day a flame's light on the smoke is shown (Window.NightOpen)
         /// <summary>(p239) The shadow's floor on the host's scene just now: ShadowAmb with the sun high, none (1) once the game's
         /// sun has left the ground (Window.ShadowFloor, Tune.ShadowSun).</summary>
-        public float ShadowFloor { get { return Window.ShadowFloor(ShadowAmb, SunSin); } }
+        public float ShadowFloor { get { return Window.ShadowFloor(ShadowAmb, SunSin, SunShare); } }
 
         readonly FluidSim sim;
         readonly Kernels kernels;
@@ -300,7 +303,7 @@ namespace SmokeLab
                 else for (int r = 7; r <= 10; r++) sim.Params.SetPixel(i, r, Color.clear);
             }
             float lum = 0.2126f * col.x + 0.7152f * col.y + 0.0722f * col.z;
-            return lum > 0f ? col / lum : Vector3.one;
+            return (lum > 0f ? col / lum : Vector3.one) * FlameOpen;
         }
 
         Kernel Scene(Kernel kk, int w = 8, int hgt = 8)
@@ -314,12 +317,14 @@ namespace SmokeLab
         /// <summary>Smoke to optical properties, their mip levels, and the sun's optical depth to every smoke cell.</summary>
         public void UpdateOptics()
         {
-            optical.Tex("uA", sim.A).Tex("uB", sim.B).I3("uM", sim.Mx, sim.My, sim.Mz).F("uRhoAmb", sim.RhoAmb).F("uTAmb", sim.TAmb).V("uMEC", Mec * Fade).F("uDustSeen", Tune.DustSeen)
+            optical.Tex("uA", sim.A).Tex("uB", sim.B).I3("uM", sim.Mx, sim.My, sim.Mz).F("uRhoAmb", sim.RhoAmb).F("uTAmb", sim.TAmb).V("uMEC", Mec * Fade).F("uDustSeen", Tune.DustSeen * sim.Thin)
                    .V("uDrop", new Vector4(Tune.DropSize > 0.5f ? Tune.DropSootN : 0f, Tune.DropAirN, Tubes.DropPhase, Tubes.DropRho)).F("uDropMec", Mec.z)   // (p253)
                    .V("uAbs", new Vector4((float)(1 - Albedo[0]), (float)(1 - Albedo[1]), (float)(1 - Albedo[2]), (float)(1 - Albedo[3])))
                    .F("uSeg", sim.Seg).F("uSegMax", sim.SegMax).F("uSegFuel", sim.SegFuel).F("uSegAir", sim.SegAir).F("uClump", sim.Clump)
                    .F("uOwnNear", Tune.OwnNear).F("uOwnTrue", Tune.OwnTrue)          // (p103)
                    .F("uOwnBurnt", sim.OwnBurnt)                                     // (p137b: a blast's windows)
+                   .F("uFireTold", Tune.FireBend > 0f ? 1f : 0f)                     // (p264)
+                   .V("uSkin", sim.Skin).Tex("uStir", sim.Stirred)                   // (p265)
                    // (the haze cut reads the volume as it last was, over 8 and over 32 cells: its own coarser levels)
                    .Tex("uOwasA", o.Mip[2]).Tex("uOwasB", o.Mip[4]).F("uHazeCut", HazeCut).F("uHfO", hf)
                    // (p173, Tune.SeaParts: a blast at sea's flying drops, SprayParts.cs; no more than Tune.SeaPartsDepthMost of optical
@@ -406,7 +411,7 @@ namespace SmokeLab
             Atlas sd0, sd1;
             Vector4 sprayL;
             SprayLight(out sd0, out sd1, out sprayL);                          // (p226c)
-            Scene(setup).Tex("uSolid", sim.SolidVol).F("uLightSolid", Tune.LightSolid).Tex("uLv", lv).Tex("uSprayD0", sd0).Tex("uSprayD1", sd1).V("uSprayL", sprayL).I3("uDN", lx, ly, lz).I("uDR", DR).F("uHf", hf).F("uDH", dh).F("uTauMax", TauMax).F("uGeff", GEff).F("uFd", FDelta).Run(k, qs, qe);
+            Scene(setup).V("uSkin", sim.Skin).Tex("uStir", sim.Stirred).F("uFireAges", Tune.FireAges).Tex("uSolid", sim.SolidVol).F("uLightSolid", Tune.LightSolid).Tex("uLv", lv).Tex("uSprayD0", sd0).Tex("uSprayD1", sd1).V("uSprayL", sprayL).I3("uDN", lx, ly, lz).I("uDR", DR).F("uHf", hf).F("uDH", dh).F("uTauMax", TauMax).F("uGeff", GEff).F("uFd", FDelta).Run(k, qs, qe);
             if (WantGlow) MeasureGlow();
             shift.Tex("uK", k).Tex("uQs", qs).Tex("uQe", qe).I3("uDN", lx, ly, lz).F("uDH", dh).F("uEps", eps).F("uDmax", dmax).F("uGstar", GStar)
                  .F("uOpen", 1f).F("uStair", 1f).F("uTrStar", trStar).F("uSub", 1f).F("uGroundY", GroundY).V("uSunDir", SunDir).Run(q, keep);
@@ -439,7 +444,7 @@ namespace SmokeLab
             if (grids) { MakeLevels(Grids); grids = levels.Count > 0; }
             for (int oi = 0; oi < outer; oi++)
             {
-                Scene(gather).Tex("uMx", mx).I3("uDN", lx, ly, lz).I("uDR", DR).F("uDH", dh).F("uGeff", GEff).F("uOpenK", OpenK).F("uOpen", 1f).Run(ga);
+                Scene(gather).F("uGroundSees", Tune.GroundSees).Tex("uMx", mx).I3("uDN", lx, ly, lz).I("uDR", DR).F("uDH", dh).F("uGeff", GEff).F("uOpenK", OpenK).F("uOpen", 1f).Run(ga);
                 // (by multigrid: one cycle a solve; a new window's light, from nothing, as many as eight to each gathering)
                 int turns = grids ? (reset ? Mathf.Clamp(iters / outer, 1, 8) : 1) : Mathf.Max(1, iters / outer);
                 for (int i = 0; i < turns; i++)
@@ -468,7 +473,7 @@ namespace SmokeLab
             }
             if (HandsDown) { carry0.Tex("uPhi", phi[0]).Tex("uWas", was).I3("uDN", lx, ly, lz).Run(dlt); Changed = true; }
             Scene(surf2).Tex("uPS", ps[0]).Tex("uPJ", pj[0]).Tex("uPN", pn[0]).I3("uDN", lx, ly, lz).F("uDH", dh).Run(ps[1], pj[1], pn[1]);
-            Scene(surf1).Tex("uPS", ps[1]).Tex("uPJ", pj[1]).Tex("uPN", pn[1]).I3("uDN", lx, ly, lz).F("uDH", dh).Run(ps[0], pj[0], pn[0]);
+            Scene(surf1).V("uSkin", sim.Skin).Tex("uStir", sim.Stirred).Tex("uPS", ps[1]).Tex("uPJ", pj[1]).Tex("uPN", pn[1]).I3("uDN", lx, ly, lz).F("uDH", dh).Run(ps[0], pj[0], pn[0]);
             if (DumpTo != null) { string to = DumpTo; DumpTo = null; WriteDump(to); }
         }
 
@@ -498,12 +503,13 @@ namespace SmokeLab
                     {
                         float[] px = FluidSim.ReadAtlas(a).ToArray();
                         int t = a.Tiles, w = a.Width;
+                        float unit = a == ga || a == pl ? 1024f : 1f;       // (what these two are kept in: difgather.comp)
                         for (int z = 0; z < lz; z++)
                             for (int y = 0; y < ly; y++)
                                 for (int x = 0; x < lx; x++)
                                 {
                                     int i = 4 * (((z / t) * ly + y) * w + (z % t) * lx + x);
-                                    f.Write(px[i]); f.Write(px[i + 1]); f.Write(px[i + 2]); f.Write(px[i + 3]);
+                                    f.Write(unit * px[i]); f.Write(unit * px[i + 1]); f.Write(unit * px[i + 2]); f.Write(px[i + 3]);
                                 }
                     }
                 }
@@ -667,10 +673,10 @@ namespace SmokeLab
         /// </summary>
         public void Composite(Texture scene, RenderTexture hdr, RenderTexture target, float ev100 = 14.6f, bool sceneLinear = false, float glareStrength = 0f,
                               RenderTexture aux = null, Texture depth = null, Vector4 depthPar = default(Vector4),
-                              LaidClouds cloudsA = default(LaidClouds), LaidClouds cloudsB = default(LaidClouds), Vector2 tanHalf = default(Vector2))
+                              LaidClouds cloudsA = default(LaidClouds), LaidClouds cloudsB = default(LaidClouds), Vector2 tanHalf = default(Vector2), bool told = false)
         {
             Compose(composite, glare, glareUp, glareLevels, scene, hdr, target, ev100, sceneLinear, glareStrength, aux, depth, depthPar, false,
-                    cloudsA, cloudsB, hisDim, tanHalf);
+                    cloudsA, cloudsB, hisDim, tanHalf, -1f, 0f, told);
         }
 
         /// <summary>Composite's work, with the kernels and the glare's levels given: (p143) also the missile trails', drawn
@@ -788,7 +794,7 @@ namespace SmokeLab
         public static void Compose(Kernel composite, Kernel glare, Kernel glareUp, RenderTexture[] glareLevels, Texture scene, RenderTexture hdr, RenderTexture target,
                                    float ev100, bool sceneLinear, float glareStrength, RenderTexture aux, Texture depth, Vector4 depthPar, bool rgbT = false,
                                    LaidClouds cloudsA = default(LaidClouds), LaidClouds cloudsB = default(LaidClouds), Kernel hisDim = null,
-                                   Vector2 tanHalf = default(Vector2))
+                                   Vector2 tanHalf = default(Vector2), float toe = -1f, float iris = 0f, bool told = false)
         {
             RenderTexture glareSum = null, hidden = null, hiddenAux = null;
             bool joint = aux != null && depth != null && (hdr.width != target.width || hdr.height != target.height);
@@ -818,10 +824,10 @@ namespace SmokeLab
                 hdr = hidden;
                 if (rgbT) aux = hiddenAux;
             }
-            composite.F("uRgbT", rgbT ? 1f : 0f);
+            composite.F("uRgbT", rgbT ? 1f : 0f).F("uToe", toe < 0f ? Tune.FilmToe : toe).F("uBleed", toe < 0f ? Mathf.Clamp(Tune.FilmBleed, 0f, 0.5f) : 0f).F("uIris", iris);
             composite.Flat("uAux", joint || rgbT ? (Texture)aux : Texture2D.whiteTexture).Flat("uDepth", joint ? depth : Texture2D.whiteTexture)
                      .I3("uDepthSize", joint ? depth.width : 1, joint ? depth.height : 1, 0).I3("uLowRes", hdr.width, hdr.height, 0)
-                     .V("uDepthPar", depthPar).F("uJoint", joint ? 1f : 0f);
+                     .V("uDepthPar", depthPar).F("uJoint", joint ? 1f : 0f).F("uTold", told && !rgbT ? 1f : 0f).V("uTanHalf", new Vector4(tanHalf.x, tanHalf.y, 0f, 0f));
             float exposure = 0.6f / (1.2f * Mathf.Pow(2f, ev100));
             if (glareStrength > 0f)
             {
@@ -1036,6 +1042,10 @@ namespace SmokeLab
         /// </summary>
         public Vector3 Glow, GlowAt;
         public int GlowGot = -1;
+        /// <summary>(session 613) The light its lamp was last given, when (the game's seconds) and from where (as GlowAt): it falls no faster, and
+        /// goes to a new place no faster, than over GlowHold (Lights.cs).</summary>
+        public float GlowShownAt = -1f;
+        public Vector3 GlowShown, GlowShownWays, GlowPlace;
         /// <summary>(p199) The light the lamp sends each way: the luminance (cd) of what goes straight down, 45 degrees
         /// down (the mean of the four ways round) and level (the mean of the four); and for the log what goes up and the
         /// six ways' mean (p97's lamp, cd, linear RGB). With Tune.GlowWays 1 the lamp is as bright as the greatest of the

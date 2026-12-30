@@ -1,0 +1,31 @@
+// (session 613, 2026-12-28) The table along a climbing rocket's trail (bodyfn.glsl's uRow), once a frame: how far its middle stands aside,
+// how wide it is there, how far its lumps have grown out. Worked out here, column by column: on the processor it was most of what a
+// trail cost there (a millisecond a frame).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D oImg;
+uniform sampler2D uAlong;                // a column a texel, a trail a row: r its radius there (m), g how far behind the nozzle (radii), b where it was laid, m along the trail
+uniform sampler2D uSoft;                 // three smooth lines of noise, a wave a unit, 128 units of them in 4096 texels
+uniform vec4 uWander;                    // x how long a bend is (radii), y how far it stands aside (radii), z how much it swells
+float softAt(int c, float x) {
+    x = (x - floor(x / 128.0) * 128.0) * 32.0;
+    float i = floor(x), f = x - i;
+    vec3 a = texelFetch(uSoft, ivec2(int(i) & 4095, 0), 0).rgb, b = texelFetch(uSoft, ivec2((int(i) + 1) & 4095, 0), 0).rgb;
+    vec3 v = mix(a, b, f);
+    return c == 0 ? v.x : (c == 1 ? v.y : v.z);
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    vec4 a = texelFetch(uAlong, px, 0);
+    float R = max(a.r, 0.05), back = a.g, si = a.b;
+    float l = log2(uWander.x * R), m = floor(l), g = l - m, z0 = exp2(m);
+    g = g * g * (3.0 - 2.0 * g);
+    float even = 0.5 / sqrt(g * g + (1.0 - g) * (1.0 - g)), sw = smoothstep(2.0, 16.0, back) * mix(0.35, 1.0, smoothstep(12.0, 130.0, back));
+    float vx = clamp((softAt(0, si / z0) * (1.0 - g) + softAt(0, si / (2.0 * z0)) * g) * 2.0 * even, -2.4, 2.4) * 0.5;
+    float vz = clamp((softAt(2, si / z0) * (1.0 - g) + softAt(2, si / (2.0 * z0)) * g) * 2.0 * even, -2.4, 2.4) * 0.5;
+    float vy = clamp((softAt(1, si / z0) * (1.0 - g) + softAt(1, si / (2.0 * z0)) * g) * 2.0 * even, -2.4, 2.4) * 0.5;
+    // (and slower bends under those, half as far again: a trail all of whose bends are one length looks turned on a lathe)
+    float sl = si / (3.7 * z0);
+    float wx = clamp(0.6 * vx + (softAt(1, sl + 31.7) * (1.0 - g) + softAt(1, 0.5 * sl + 31.7) * g) * even, -1.2, 1.2);
+    float wy = clamp(0.6 * vy + (softAt(2, sl + 77.3) * (1.0 - g) + softAt(2, 0.5 * sl + 77.3) * g) * even, -1.2, 1.2);
+    imageStore(oImg, px, vec4(wx * uWander.y * sw, wy * uWander.y * sw, 1.0 + vz * uWander.z * sw, smoothstep(0.0, 5.0, back)));
+}

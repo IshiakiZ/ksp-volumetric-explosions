@@ -198,7 +198,7 @@ namespace VolumetricArmory
         static void Flip()
         {
             Armory.Choose(!Armory.Ours);
-            try { ScreenMessages.PostScreenMessage(Armory.Ours ? "BD Armory's effects: ours" : "BD Armory's effects: its own", 2.5f, ScreenMessageStyle.UPPER_CENTER); } catch (Exception) { }
+            try { ScreenMessages.PostScreenMessage(Armory.Ours ? "Our explosions" : "BD Armory's explosions", 2.5f, ScreenMessageStyle.UPPER_CENTER); } catch (Exception) { }
         }
 
         // (BD Armory's explosions are the explosions' own catch, Warheads, which reads the same switch: Settings.CatchBDArmory. While this

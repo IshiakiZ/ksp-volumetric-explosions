@@ -1,0 +1,44 @@
+// (session 612) An airless blast's light, worked out once for all of its life (airfn.glsl says why once is enough): for every
+// speed, how much of the blast's ice and of its dust lies between there and the sun (r, g), and between there and the
+// middle, where its fire is (b, a). In 1/(m/s)^2: times the matter's shadow in square metres, over the square of the way gone.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D oOut;
+uniform ivec2 uN;           // 576 x 384: 6 by 4 squares of 96
+uniform vec3 uSun;          // the way to the sun, in the blast's own frame
+#include "airfn.glsl"
+vec3 unfolded(vec2 uv) {
+    vec2 p = uv * 2.0 - 1.0;
+    vec3 d = vec3(p, 1.0 - abs(p.x) - abs(p.y));
+    if (d.z < 0.0) { vec2 s = vec2(d.x >= 0.0 ? 1.0 : -1.0, d.y >= 0.0 ? 1.0 : -1.0); d.xy = (1.0 - abs(d.yx)) * s; }
+    return normalize(d);
+}
+// How far from v along e the ball of speed S ends.
+float outOf(vec3 v, vec3 e, float S) { float b = dot(v, e); return -b + sqrt(max(b * b - dot(v, v) + S * S, 0.0)); }
+void main() {
+    ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(c, uN))) return;
+    ivec2 tile = c / 96, in_ = c - tile * 96;
+    float k = float(tile.x + 6 * tile.y), q = (k + 0.5) / 24.0;
+    vec3 d = unfolded(vec2(in_) / 95.0);
+    float up = dot(d, uUp);
+    vec4 sum = vec4(0.0);
+    float SI = iceFar(), SD = dustFar();
+    vec3 vi = d * (SI * q * q), vd = d * (SD * q * q);
+    float ei = outOf(vi, uSun, SI), ed = outOf(vd, uSun, SD);
+    for (int i = 0; i < 40; i++) {
+        // (steps that grow with the way: what lies nearest shades the most)
+        float q0 = float(i) / 40.0, q1 = float(i + 1) / 40.0, qm = (float(i) + 0.5) / 40.0;
+        float w2 = q1 * q1 - q0 * q0;
+        sum.x += iceAt(vi + uSun * (ei * qm * qm), 0.02) * ei * w2;
+        sum.y += dustAt(vd + uSun * (ed * qm * qm), 0.02) * ed * w2;
+    }
+    // (session 616) Toward the middle in the same forty-eight steps for every speed, as many of them as lie within it: what lies between two speeds is then
+    // the one's sum less the other's to the last step, however thick it is near the middle. (Each had forty steps of its own, and the crater's dust, hundreds deep, came out a
+    // tenth more here and a third less there: less what lies within the fire there was nothing left, and the fire shone through the dust before it, a cream sheet along the ground.)
+    for (int i = 0; i < 2 * int(k) + 1; i++) {
+        float q0 = float(i) / 48.0, q1 = float(i + 1) / 48.0, qm = (float(i) + 0.5) / 48.0, w2 = q1 * q1 - q0 * q0, si = max(SI * qm * qm, 1e-3), sd = max(SD * qm * qm, 1e-3);
+        sum.z += (iceOf(si, up, iceJets(d, si, levelAt(si, 0.02, 0.5))) + fogOf(d, si, 1.0)) * SI * w2;
+        sum.w += dustOf(sd, up, dustRays(d, sd, levelAt(sd, 0.02, 0.5))) * SD * w2;
+    }
+    imageStore(oOut, c, sum);
+}

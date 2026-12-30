@@ -1,0 +1,107 @@
+// (session 613, Tune.PicDots) What is shown, from the kept samples (dots.glsl): the smoke's picture at its whole size, as view.comp writes it with uDeepOut.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "dots.glsl"
+uniform ivec2 uRes;
+uniform sampler2D uLine, uWent, uNews;     // dottold.comp's
+uniform float uCalm;                // how far fine detail is let go where the lines keep differing from what was kept (Tune.DotCalm)
+uniform sampler2D uKeptC, uKeptAt;
+uniform float uScale;
+layout(rgba32f, binding = 0) uniform writeonly image2D oImg;       // light, what shows through
+layout(rgba32f, binding = 1) uniform writeonly image2D oAux;       // the scene's depth, how deep the smoke lies, what its shadow leaves of the scene, how far off it is
+// Keys's curve's own number; how fast a sample's say in the slope falls off (per square pixel); the same where all are alike; how much single lines of one cloud differ (a share of its light); lines a sample can count for
+const float LAYA = -0.5, LAYP = 0.9, WIDE = 0.4, GRAIN = 0.03, SURE = 4.0;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uFull))) return;
+    vec2 mid = vec2(px) + 0.5;
+    vec3 rd = wayOf(mid);
+    float ahead = aheadOf(px), here = min(ahead / max(dot(rd, uEyeF), 1e-4), 1e6);
+    // what the smoke's shadow leaves of the scene: smooth, and worked out anew each frame: the nine lines round it, by how near they went and whether they met the same surface
+    ivec2 cell = min(px / 2, uRes - 1);
+    float alike = 1e-6, left = 0.0, leftW = 0.0, newsW = 1e-6, newsW2 = 0.0;
+    vec2 news2 = vec2(0.0), news1 = vec2(0.0);
+    bool none = true;
+    for (int k = 0; k < 9; k++) {
+        ivec2 at = clamp(cell + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), uRes - 1);
+        vec2 off = max(vec2(2.0) - abs(vec2(2 * at + uDot) + 0.5 - mid), vec2(0.0));
+        vec4 T = texelFetch(uLine, at, 0);
+        float w = off.x * off.y, stop = T.z;
+        if (T.x > 0.0) none = false;
+        w *= stop > 0.9 * here - 0.5 && stop < 1.11 * here + 0.5 ? 1.0 : 1e-3;
+        left += texelFetch(uWent, at, 0).w * w; leftW += w;
+        vec4 nw = texelFetch(uNews, at, 0);
+        if (nw.a < 8.0) { float l = dot(nw.rgb, LUM), t = nw.a < 4.0 ? nw.a : nw.a - 6.0, w2 = exp(-0.21 * dot(vec2(2 * at + uDot) + 0.5 - mid, vec2(2 * at + uDot) + 0.5 - mid)); news2 += vec2(l * l, t * t) * w2; if (nw.a < 4.0) { news1 += vec2(l, t) * w2; newsW2 += w2 * w2; alike += w2; } newsW += w2; }
+    }
+    // ((2026-12-29) None of the nine met the surface this pixel sees, a gap between drops or struts: the open sky has no shadow laid on it, and of any other surface the lines a little farther
+    // round tell. Until then such a gap had the shadow of what stands before it: dark dots all along the edge of a splash.)
+    if (leftW < 0.02) {
+        left = 0.0; leftW = 0.0;
+        if (ahead < 9e5) {
+            for (int k = 0; k < 16; k++) {
+                ivec2 by = k < 5 ? ivec2(k - 2, -2) : (k < 10 ? ivec2(k - 7, 2) : ivec2(k < 13 ? -2 : 2, (k < 13 ? k - 10 : k - 13) - 1));
+                ivec2 at = clamp(cell + by, ivec2(0), uRes - 1);
+                float stop = texelFetch(uLine, at, 0).z;
+                if (stop > 0.9 * here - 0.5 && stop < 1.11 * here + 0.5) { left += texelFetch(uWent, at, 0).w; leftW += 1.0; }
+            }
+        }
+        if (leftW < 0.5) { left = 1.0; leftW = 1.0; }
+    }
+    // (nothing on any of the nine, nor kept here: open sky or ground, most of the picture while a craft climbs)
+    if (none && kindOf(whole(texelFetch(uKeptAt, px, 0))) > 0.5) {
+        left = leftW > 1e-6 ? left / leftW : 1.0;
+        imageStore(oImg, px, vec4(0.0, 0.0, 0.0, left));
+        imageStore(oAux, px, vec4(ahead, 0.0, left, 1e30));
+        return;
+    }
+    news2 /= newsW; news1 /= alike;
+    // (but what they all share, which dotkeep.comp has the whole place follow)
+    news2 = max(news2 - news1 * news1 * (sureOf(news1, max(news2 - news1 * news1, vec2(0.0)), alike * alike / max(newsW2, 1e-6)) * alike / newsW), vec2(0.0));
+    left = leftW > 1e-6 ? left / leftW : 1.0;
+    float sumW = 0.0, sumP = 0.0, sumE = 0.0, square = 0.0, squareP = 0.0, squareA = 0.0, least = 1e9, dist = 1e30, deep = 0.0;
+    vec2 byW = vec2(0.0), byP = vec2(0.0);
+    vec3 byP2 = vec3(1e-4, 0.0, 1e-4);
+    vec4 sum = vec4(0.0), alongX = vec4(0.0), alongY = vec4(0.0), lo = vec4(1e9), hi = vec4(-1e9), soft = vec4(0.0), even = vec4(0.0);
+    for (int k = 0; k < 9; k++) {
+        ivec2 by = ivec2(k % 3 - 1, k / 3 - 1), q = clamp(px + by, ivec2(0), uFull - 1);
+        vec4 c = texelFetch(uKeptC, q, 0), v = whole(texelFetch(uKeptAt, q, 0));
+        if (v.r < 0.5) continue;
+        float kind = kindOf(v), D = distOf(v), dp = deepOf(v);
+        if (k != 4 && strange(kind > 0.5 ? 0.0 : D, dp, stopOf(v), here)) continue;
+        vec2 o = vec2(by) + placeOf(v), x = abs(o);
+        vec2 key = mix(mix(1.0 + x * x * ((LAYA + 2.0) * x - (LAYA + 3.0)), LAYA * (((x - 5.0) * x + 8.0) * x - 4.0), step(1.0, x)), vec2(0.0), step(2.0, x));
+        float sure = min(linesOf(v), SURE) + 0.02, far2 = dot(o, o), w = key.x * key.y * sure, p = exp(-LAYP * far2) * sure, e = exp(-WIDE * far2) * sure, l = dot(c.rgb, LUM);
+        sumW += w; byW += w * o; sumP += p; byP += p * o; byP2 += p * vec3(o.x * o.x, o.x * o.y, o.y * o.y); sumE += e; square += l * l * e; squareP += l * l * p; squareA += c.a * c.a * p;
+        sum += c * w; alongX += c * (p * o.x); alongY += c * (p * o.y); soft += c * p; even += c * e;
+        if (max(x.x, x.y) < 1.0) { lo = min(lo, c); hi = max(hi, c); }
+        if (kind < 0.5 && far2 < least) { least = far2; dist = D; deep = dp; }
+    }
+    float det = max(byP2.x * byP2.z - byP2.y * byP2.y, 1e-8);
+    vec2 slope = -vec2(byP2.z * byW.x - byP2.y * byW.y, byP2.x * byW.y - byP2.y * byW.x) / det;
+    float all_ = sumW + dot(byP, slope);
+    // (the plane that lies best through the samples, and what they are beside it: a steep edge, a flame's flank, is no fine detail)
+    vec2 fine = vec2(0.0);
+    if (sumP > 1e-6) {
+        soft /= sumP;
+        vec2 o1 = byP / sumP;
+        vec3 o2 = byP2 / sumP - vec3(o1.x * o1.x, o1.x * o1.y, o1.y * o1.y) + vec3(0.01, 0.0, 0.01);
+        vec4 gX = alongX / sumP - soft * o1.x, gY = alongY / sumP - soft * o1.y;
+        float d2 = 1.0 / max(o2.x * o2.z - o2.y * o2.y, 1e-6);
+        vec4 bX = (gX * o2.z - gY * o2.y) * d2, bY = (gY * o2.x - gX * o2.y) * d2;
+        float l1 = dot(soft.rgb, LUM);
+        fine = vec2(squareP / sumP - l1 * l1 - dot(bX.rgb, LUM) * dot(gX.rgb, LUM) - dot(bY.rgb, LUM) * dot(gY.rgb, LUM), squareA / sumP - soft.a * soft.a - bX.a * gX.a - bY.a * gY.a);
+        soft = clamp(soft - bX * o1.x - bY * o1.y, min(lo, soft), max(hi, soft));
+    }
+    else soft = vec4(0.0, 0.0, 0.0, 1.0);
+    even = sumE > 1e-6 ? even / sumE : soft;
+    vec4 light = all_ > 0.25 * sumP && sumP > 1e-6 ? clamp((sum + alongX * slope.x + alongY * slope.y) / max(all_, 1e-6), min(lo, soft), max(hi, soft)) : soft;
+    // (where the lines keep finding something else than was kept, a fire that dances, pixels that were asked at different times stand side by side, every other one the older: what is fine there is mostly that)
+    float l = dot(even.rgb, LUM);
+    vec2 real = clamp(vec2(1.0) - uCalm * news2 / max(fine, vec2(1e-9)), vec2(0.0), vec2(1.0));
+    light = vec4(mix(soft.rgb, light.rgb, real.x), mix(soft.a, light.a, real.y));
+    // (where all nine are alike but for the grain of single lines, their mean over a little more)
+    float grain = sqrt(max(square / max(sumE, 1e-6) - l * l, 0.0)) / max(l, 1e-4);
+    light = mix(even, light, smoothstep(GRAIN, 2.5 * GRAIN, grain));
+    light = vec4(max(light.rgb, vec3(0.0)), clamp(light.a, 0.0, 1.0));
+    imageStore(oImg, px, vec4(light.rgb / uScale, light.a * left));
+    imageStore(oAux, px, vec4(ahead, deep, left, dist));
+}

@@ -141,6 +141,10 @@ POut frag(VOut i)
     float f = min(cov * lerp(gaps, 1.0, smoothstep(0.3, 0.75, 0.65 * n1 + 0.35 * n2)), uFoamK.w);
     if (!(f > 1e-4)) discard;
     float white = (A * uFoamK.y + B * uFoamK.z) / s;
+    // ((session 615) not a sheet of paper: heaps and hollows of froth two metres and a half metre across, each as far as a pixel still shows it; as white as before on the mean)
+    float pix = 2.0 * uCamPos.w * z / max(uDepthSize.w, 1.0) / max(abs(dot(normalize(uFoamAt.xyz + x.x * uFoamE.xyz + x.y * uFoamN.xyz), cross(uFoamE.xyz, uFoamN.xyz))), 0.05);
+    float big = saturate(1.6 - pix / 1.1), small = saturate(1.6 - pix / 0.28);
+    white *= 1.0 + 0.5 * big * (vnoise(x / 2.3 + float2(7.3, 1.9)) - 0.5) + 0.35 * small * (vnoise(x / 0.6 + float2(3.1, 9.7)) - 0.5);
     // the sun on it under the smoke's shadow there, and the sky. (p235c) Beyond the window's sides too: its sun depth where
     // the way from here to the sun enters the window, the smoke in it shading the sea round it as well (no smoke outside it
     // counted, as within it). Until 2026-12-19 only the sea under the window was shaded, so that the column's shadow on the

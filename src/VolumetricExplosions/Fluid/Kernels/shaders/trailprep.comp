@@ -1,6 +1,6 @@
 // p143 (2026-12-06): the light each node of the missile trails' tubes (Tubes.cs) scatters toward the camera, by its
 // point's place in the tube's cross-section, for trails.comp to read: per node a block of 34 by 18 texels, 30 blocks a
-// row. Columns 0 to 16: the sun's light from its second scattering on (its first trails.comp works out exactly), by the
+// row (since 0.14.4 of 51 by 18: 34 to 50 a flame's or a fire's light, by the angle from its side). Columns 0 to 16: the sun's light from its second scattering on (its first trails.comp works out exactly), by the
 // point's angle round the axis from the sun's side (16 bins of the whole circle; the 17th is the first again, so that the
 // card's own filter reads across the seam); 17 to 33: the sky's and the ground's light, by the angle from the up side.
 // Rows: the point's distance from the axis, 18 bins of a quarter of the tube's radius. Read from the table
@@ -14,7 +14,8 @@ uniform sampler2D uTable;              // tube_light.bin: 450 x 6240, RGB = S_su
 uniform sampler2D uTableSoot;          // (p146) tube_light_soot.bin, the same made with soot's albedo (the white's where none)
 uniform sampler2D uNodes;              // per node a row: (log tau0, theta, gamma_W, phi_W from the sun's side),
                                        // (theta, gamma_W, phi_W from the up side, soot's share of its extinction: 1 soot, 0 white
-                                       // smoke, between a hit's puff, p147), E_sun, L_sky, L_ground (degrees; Tubes.cs)
+                                                                              // smoke, between a hit's puff, p147), E_sun, L_sky, L_ground (degrees; Tubes.cs), ((0.14.4) the fires' light: its
+                                       // angles as the sun's, and how much of it comes from all round, over what comes one way; and its irradiance)
 uniform int uNumNodes;
 layout(rgba16f, binding = 0) uniform writeonly image2D oLight;
 // the table's grid (tube_table.py; Tubes.Load checks the file's against these): log tau0, and theta in degrees
@@ -33,16 +34,22 @@ vec4 cell(float sh, int it, int ih, int rho, int al, float fg, float fp) {
 }
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    float bx = floor((float(px.x) + 0.5) / 34.0), by = floor((float(px.y) + 0.5) / 18.0);
-    int lx = px.x - int(bx) * 34, ly = px.y - int(by) * 18;
+    float bx = floor((float(px.x) + 0.5) / 51.0), by = floor((float(px.y) + 0.5) / 18.0);
+    int lx = px.x - int(bx) * 51, ly = px.y - int(by) * 18;
     int node = int(by) * 30 + int(bx);
     if (bx > 29.5 || node >= uNumNodes) return;
-    int kind = lx >= 17 ? 1 : 0;
+    int kind = lx >= 34 ? 2 : lx >= 17 ? 1 : 0;
     int a = lx - kind * 17;
     if (a == 16) a = 0;
     vec4 n0 = texelFetch(uNodes, ivec2(0, node), 0), n1 = texelFetch(uNodes, ivec2(1, node), 0);
     float th = n0.y, gw = n0.z, pw = n0.w;
     if (kind == 1) { th = n1.x; gw = n1.y; pw = n1.z; }
+    vec4 n5 = texelFetch(uNodes, ivec2(5, node), 0);
+    vec3 fire = texelFetch(uNodes, ivec2(6, node), 0).rgb;
+    if (kind == 2) {
+        if (fire.r + fire.g + fire.b <= 0.0) { imageStore(oLight, px, vec4(0.0, 0.0, 0.0, 1.0)); return; }
+        th = n5.x; gw = n5.y; pw = n5.z;
+    }
     // (past half way round, the mirror of a point of the first half, seen from the mirrored way)
     int al = a;
     if (a >= 8) { al = 15 - a; pw = -pw; }
@@ -63,6 +70,8 @@ void main() {
            + (1.0 - ft) * fh * cell(soot, it, ih + 1, ly, al, fg, fp) + ft * fh * cell(soot, it + 1, ih + 1, ly, al, fg, fp);
     vec3 L;
     if (kind == 0) L = texelFetch(uNodes, ivec2(2, node), 0).rgb * s.r;
-    else L = texelFetch(uNodes, ivec2(3, node), 0).rgb * s.g + texelFetch(uNodes, ivec2(4, node), 0).rgb * s.b;
+    else if (kind == 1) L = texelFetch(uNodes, ivec2(3, node), 0).rgb * s.g + texelFetch(uNodes, ivec2(4, node), 0).rgb * s.b;
+    // (a fire's in units of 1,024: a few metres off a fireball it is past what a half float holds)
+    else L = fire * ((s.r + n5.w * (s.g + s.b)) / 1024.0);
     imageStore(oLight, px, vec4(L, 1.0));
 }

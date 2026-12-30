@@ -1,0 +1,413 @@
+// (session 613, 2026-12-28) The picture of a climbing rocket's trail (Body.cs, bodyfn.glsl). Each pixel looks at the pieces of the
+// trail the processor listed under its tile of the picture, in the order its line comes to them: on to the trail's own envelope at
+// one go (a line and a cylinder, four rounds), in strides of what the shape says is clear, a little shy, back to where the face
+// truly is once past it, and through the smoke's skin in steps that widen as it thickens. Some fifteen looks at the shape in all.
+// The light there is told by a small rule (bodytold.glsl) taught on pictures worked out photon by photon through the same shape
+// (trail/teachbody.py): a few looks toward the sun, one up, one down, one out from the face.
+// The picture: light in rgb, what it lets through in a (green's). The second: as trails.comp's.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uDepth;                // the host's depth buffer
+uniform ivec2 uDepthSize;
+uniform vec4 uDepthPar;                  // x 1 = use it, y near plane, z far plane (metres), w 1 = reversed (1 at the near plane)
+uniform ivec2 uRes;                      // the picture's size
+uniform int uOffX;                       // where it starts in what is drawn into
+uniform vec3 uCamR;                      // the camera's axes in the game's world (places are from the camera)
+uniform vec3 uCamU;
+uniform vec3 uCamF;
+uniform float uTanHalf;
+uniform vec3 uSunDir;                    // toward the sun
+uniform vec4 uPhase;                     // the white smoke's phase function (x, y its two lobes' g, z the second's share), w its albedo
+uniform float uOmegaSoot;                // soot's
+uniform vec3 uSootF;                     // soot's extinction and albedo by colour over green's
+uniform vec3 uSootW;
+uniform sampler2D uTiles;                // per tile of the picture: (its first entry in uList, how many)
+uniform sampler2D uList;                 // the pieces' numbers, 1024 a row
+uniform int uTile;                       // the tiles' size, pixels
+uniform float uStats;                    // 1: where along each ray the smoke lies goes to the second picture, for view.comp; 0: the scene's depth, for the composite
+#include "haze.glsl"
+uniform sampler2D uShadowTiles;          // per tile of uShadowTile pixels: the pieces whose shadows on the ground fall under it
+uniform int uShadowTile;
+uniform float uShadow;                   // 1 = the trail's shadow on the host's scene
+uniform float uShadowAmb;                // the part of the scene's light that is not the sun's
+uniform vec4 uGlow;                      // the engines' flame: its middle from the camera (m), and its light (candela)
+uniform vec4 uGlowC;                     // its colour, and how long it is (m)
+// (session 615) Up to three blasts' fires (SceneLights.Fires): the smoke a rocket had just left stood slate grey under its own fireball
+uniform int uFires;
+#repeat W 3
+uniform vec4 uFireAt$W;                  // xyz its middle from the camera, w how wide the ball is from there, m
+uniform vec4 uFireC$W;                   // rgb its light, candela
+uniform vec4 uFireW$W;                   // what of that it sends straight down, 45 degrees down and level
+#endrepeat
+uniform sampler2D uOther;                // the missiles' trails (trails.comp), drawn before: their picture and where along each ray they lie, to be laid with this one
+uniform sampler2D uOtherAt;
+uniform float uWith;                     // 1: there are such
+layout(rgba32f, binding = 0) uniform writeonly image2D oImg;
+layout(rgba32f, binding = 1) uniform writeonly image2D oAux;
+#include "bodyfn.glsl"
+#include "bodytold.glsl"
+const float PI = 3.14159265;
+const float BLUR = 8.0;                  // how many free paths of light wide a lump must be to cast a shadow of its own
+const int MOST = 10;                     // the most pieces a line goes through
+const int LOOKS = 40;                    // the most looks at the shape on the way
+const float SHY = 0.7;
+const float LEAST = 0.06;
+const float FAINT = 1.3;                 // how much light a trail as deep as it is wide holds back that is still seen through: gone straight through, not felt for a face (session 613)
+
+float hg(float c, float g) { float d = 1.0 + g * g - 2.0 * g * c; return (1.0 - g * g) / (4.0 * PI * d * sqrt(d)); }
+float phase(float c) { return mix(hg(c, uPhase.x), hg(c, uPhase.y), uPhase.z); }
+int listAt(int e) {
+    float ef = float(e), row = floor((ef + 0.5) / 1024.0);
+    return int(texelFetch(uList, ivec2(int(ef - row * 1024.0), int(row)), 0).r + 0.5);
+}
+// Where a line from o along rd is between a piece's end planes and within wide of its middle line; false: nowhere
+bool within(vec3 o, vec3 rd, vec3 A, vec3 B, vec3 nA, vec3 nB, float wide, out float t0, out float t1) {
+    vec3 ab = B - A, ax = ab / max(length(ab), 1e-3), w = o - A;
+    vec3 dp = rd - dot(rd, ax) * ax, wp = w - dot(w, ax) * ax;
+    float a = dot(dp, dp), c = dot(wp, wp) - wide * wide;
+    t0 = 0.0; t1 = 1e9;
+    if (a > 1e-8) {
+        float b = dot(wp, dp), q = b * b - a * c;
+        if (q <= 0.0) return false;
+        q = sqrt(q);
+        t0 = (-b - q) / a; t1 = (-b + q) / a;
+    } else if (c > 0.0) return false;
+    float dn = dot(rd, nA), cA = dot(A - o, nA);
+    if (abs(dn) < 1e-7) { if (cA > 0.0) return false; }
+    else if (dn > 0.0) t0 = max(t0, cA / dn);
+    else t1 = min(t1, cA / dn);
+    dn = dot(rd, nB);
+    float cB = dot(B - o, nB);
+    if (abs(dn) < 1e-7) { if (cB < 0.0) return false; }
+    else if (dn > 0.0) t1 = min(t1, cB / dn);
+    else t0 = max(t0, cB / dn);
+    t0 = max(t0, 0.0);
+    return t1 > t0;
+}
+// Where a line goes through a thin trail: into its envelope and out again
+bool through(vec3 rd, float t0, float t1, out float ta, out float tb) {
+    vec3 dp = rd - dot(rd, gAx) * gAx;
+    float a = max(dot(dp, dp), 1e-6), t = clamp(dot(gA, dp) / a, t0, t1), h = 0.0;
+    for (int i = 0; i < 2; i++) {
+        float u = alongAt(rd * t), R = mix(gR.x, gR.y, u);
+        vec4 row = rowAt(u);
+        vec3 m = middleAt(u, row, R), op = -m + dot(m, gAx) * gAx;
+        float w = R * (row.z + 0.45 * uSkin.x + 0.5 * mix(gSoft.x, gSoft.y, u)), b = dot(op, dp), q = b * b - a * (dot(op, op) - w * w);
+        h = q > 0.0 ? sqrt(q) / a : 0.0;
+        t = -b / a;
+        ta = clamp(t - h, t0, t1); tb = clamp(t + h, t0, t1);
+        t = clamp(t, t0, t1);
+    }
+    return tb > ta;
+}
+// Where a line comes into the trail's envelope as wide and as far aside as it is there: from where it passes its middle nearest
+bool enters(vec3 rd, float t0, float t1, inout float t) {
+    vec3 dp = rd - dot(rd, gAx) * gAx;
+    float a = max(dot(dp, dp), 1e-6);
+    bool meets = false;
+    t = clamp(dot(gA, dp) / a, t0, t1);
+    for (int i = 0; i < 4; i++) {
+        float u = alongAt(rd * t), R = mix(gR.x, gR.y, u);
+        vec4 row = rowAt(u);
+        vec3 m = middleAt(u, row, R), op = -m + dot(m, gAx) * gAx;
+        float w = R * (row.z + 0.74 * uSkin.x + mix(gSoft.x, gSoft.y, u)), b = dot(op, dp), q = b * b - a * (dot(op, op) - w * w);
+        meets = q > 0.0;
+        t = clamp((-b - (meets ? sqrt(q) : 0.0)) / a, t0, t1);
+    }
+    return meets;
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy) - ivec2(uOffX, 0);
+    if (px.x < 0 || px.x >= uRes.x || px.y >= uRes.y) return;
+    vec2 ndc = (vec2(px) + 0.5) / vec2(uRes) * 2.0 - 1.0;
+    vec3 rd = normalize(uCamF + uCamR * ndc.x * uTanHalf * float(uRes.x) / float(uRes.y) + uCamU * ndc.y * uTanHalf);
+    float tStop = 1e9, eyeOut = 1e6, per = 2.0 * uTanHalf / float(uRes.y);
+    if (uDepthPar.x > 0.5) {
+        float d = texelFetch(uDepth, ivec2((vec2(px) + 0.5) / vec2(uRes) * vec2(uDepthSize)), 0).r;
+        bool rev = uDepthPar.w > 0.5;
+        if (rev ? d > 1e-7 : d < 0.9999999) {
+            float nf = uDepthPar.y * uDepthPar.z, span = uDepthPar.z - uDepthPar.y;
+            float eye = rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span);
+            tStop = eye / max(dot(rd, uCamF), 1e-4);
+            eyeOut = min(eye, 1e6);
+        }
+    }
+    // ---- the pieces this line goes through, in its order
+    float from_[MOST];
+    float till[MOST];
+    int which[MOST];
+    int many = 0;
+    vec4 tl = texelFetch(uTiles, ivec2(floor((vec2(px) + 0.5) / float(uTile))), 0);
+    int first = int(tl.x + 0.5), listed = int(tl.y + 0.5);
+    for (int k = 0; k < listed; k++) {
+        int s = listAt(first + k);
+        vec4 a = texelFetch(uPiece, ivec2(0, s), 0), b = texelFetch(uPiece, ivec2(1, s), 0);
+        vec3 na = texelFetch(uPiece, ivec2(2, s), 0).xyz, nb = texelFetch(uPiece, ivec2(3, s), 0).xyz;
+        float t0, t1;
+        if (!within(vec3(0.0), rd, a.xyz, b.xyz, na, nb, uSkin.y * max(a.w, b.w), t0, t1)) continue;
+        t1 = min(t1, tStop);
+        if (t1 <= t0) continue;
+        int at = many < MOST ? many : MOST;
+        for (int j = MOST - 1; j >= 0; j--) {
+            if (j >= many || from_[j] <= t0) continue;
+            if (j + 1 < MOST) { from_[j + 1] = from_[j]; till[j + 1] = till[j]; which[j + 1] = which[j]; }
+            at = j;
+        }
+        if (at < MOST) { from_[at] = t0; till[at] = t1; which[at] = s; if (many < MOST) many++; }
+    }
+    // ---- along the line
+    float T = 1.0, sum = 0.0, got = 0.0, fM = 0.0, fM2 = 0.0, by = 3.0, tBy = 0.0, R, R2;      // (by: how many pixels off the face the line passes it, where it misses it; tBy: where)
+    int where_ = 0, n = 0, iBy = 0;
+    // (what stands for the pixel is where the line comes to rest: a lump it only brushes on its way gives its cover but not its place, for
+    // the mean of the two would lie in the clear air between, or within the smoke)
+    bool clear_ = true, takes = false;
+    vec3 seen = vec3(0.0);
+    float tLeft = 0.0;                                       // (how far the march had come when it left off, and in which piece)
+    int iLeft = 0;
+    for (int i = 0; i < many; i++) {
+        if (T < 0.01 || n >= LOOKS) break;
+        piece(which[i]);
+        float t0 = from_[i], t1 = till[i], t = t0;
+        // (thin smoke has no face to be felt for: straight through it in even strides. Felt for, a liquid engine's trail of nine metres' radius in pieces of one ran out of looks, and what was
+        // left was taken for solid: flat grey slabs, cut square, ksp/build/seams/k_slabs.jpg)
+        if (gR.x * gK.x + gR.y * gK.y < FAINT) {
+            float ta, tb;
+            if (!through(rd, t0, t1, ta, tb)) continue;
+            float strides = clamp(ceil((tb - ta) / (0.32 * mix(gR.x, gR.y, 0.5))), 1.0, 9.0), s = (tb - ta) / strides;
+            if (got <= 0.0) takes = true;
+            for (int j = 0; j < 9; j++) {
+                if (float(j) >= strides) break;
+                n++;
+                float at = ta + (float(j) + 0.5) * s, o = outOf(rd * at, max(per * at / max(mix(gR.x, gR.y, 0.5), 0.1) * uBill.z, 0.8 * gSoft.x), R), k = smoothstep(0.0, 1.0, 0.5 - o / gSoftAt) * mix(gK.x, gK.y, gU), w = T * (1.0 - exp(-k * s));
+                if (takes && w > 0.0) {
+                    seen += w * rd * at; fM += w * at; fM2 += w * at * at; got += w;
+                    if (T > 0.5) where_ = i;
+                }
+                sum += w; T -= w;
+            }
+            continue;
+        }
+        if (T > 0.99) {
+            if (enters(rd, t0, t1, t)) t = max(t - 0.05 * mix(gR.x, gR.y, alongAt(rd * t)), t0);
+            else t = max(t - 1.5 * mix(gR.x, gR.y, alongAt(rd * t)), t0);
+        }
+        float tb = t, ob = 1e9;
+        for (int j = 0; j < LOOKS; j++) {
+            if (t >= t1 || n >= LOOKS || T < 0.01) break;
+            n++;
+            vec3 P = rd * t;
+            float fine = per * t / max(mix(gR.x, gR.y, alongAt(P)), 0.1) * uBill.z, o = outOf(P, fine, R), edge = 0.5 * gSoftAt;
+            if (o > edge) {
+                float off = (o - edge) * R / max(per * t, 1e-6);
+                if (off < by && T > 0.99 && gSure > 0.5) { by = off; tBy = t; iBy = i; }
+                tb = t; ob = o; t += max(SHY * (o - 0.9 * edge), LEAST) * R;
+                clear_ = true;
+            }
+            else if (ob < 1e8) {
+                if (T > 0.99) { by = 0.0; tBy = t; iBy = i; }
+                // (past the face: back to where it is, by how far out the looks on either side of it were)
+                float oi = o, ti = t;
+                for (int k = 0; k < 3; k++) {
+                    if (ti - tb < 0.02 * gSoftAt * R) break;
+                    float f = clamp((ob - edge) / max(ob - oi, 1e-5), 0.08, 0.92), tm = mix(tb, ti, f), om = outOf(rd * tm, fine, R2);
+                    if (om > edge) { tb = tm; ob = om; } else { ti = tm; oi = om; }
+                }
+                t = mix(tb, ti, clamp((ob - edge) / max(ob - oi, 1e-5), 0.0, 1.0)) + 0.3 * gSoftAt * R;
+                ob = 1e9;
+            }
+            else {
+                float k = smoothstep(0.0, 1.0, 0.5 - o / gSoftAt) * mix(gK.x, gK.y, gU);
+                // (in its skin no farther at a time than half the skin: one long stride from its faint edge came to rest metres inside, a dark dot on the lit face)
+                float s = min(clamp(0.45 / max(k, 1e-6), 0.35 * gSoftAt * R, (o > -0.5 * gSoftAt ? 0.5 * gSoftAt : 0.25) * R), t1 - t + 1e-3), w = T * (1.0 - exp(-k * s)), at = t + 0.5 * s;
+                if (clear_) {
+                    clear_ = false; takes = T > 0.5;
+                    if (takes) { seen = vec3(0.0); fM = 0.0; fM2 = 0.0; got = 0.0; }
+                }
+                if (takes) {
+                    seen += w * rd * at; fM += w * at; fM2 += w * at * at; got += w;
+                    if (T > 0.5) where_ = i;
+                }
+                sum += w; T -= w;
+                t += s;
+            }
+        }
+        tLeft = t; iLeft = i;
+    }
+    // (a line that only just misses the face: the smoke covers part of its pixel, whose light is that of the face beside it)
+    if (by > 0.0 && by < 2.99 && T > 0.5) {
+        piece(which[iBy]);
+        float h = 0.5 * LEAST * mix(gR.x, gR.y, 0.5);
+        for (int k = 0; k < 4; k++) {
+            for (int j = -1; j < 2; j += 2) {
+                float tt = tBy + h * float(j), o = outOf(rd * tt, per * tt / max(mix(gR.x, gR.y, 0.5), 0.1) * uBill.z, R2), off = max(o - 0.5 * gSoftAt, 0.0) * R2 / max(per * tt, 1e-6);
+                if (gSure > 0.5 && off < by) { by = off; tBy = tt; break; }
+            }
+            h *= 0.6;
+        }
+    }
+    if (by < 1.0 && T > 0.02) {
+        piece(which[iBy]);
+        vec3 P = rd * tBy;
+        // (as much of it as a line through its edge a pixel deep goes through; where the smoke itself thins out over more than a pixel, less)
+        float u = alongAt(P), Rb = mix(gR.x, gR.y, u), px_ = per * tBy;
+        float covers = (1.0 - by) * (1.0 - exp(-mix(gK.x, gK.y, u) * 1.5 * sqrt(2.0 * Rb * px_))) * (1.0 - smoothstep(1.5, 4.0, mix(gSoft.x, gSoft.y, u) * Rb / px_));
+        if (sum < 0.3 * covers) {
+            vec3 in_ = middleAt(u, rowAt(u), Rb) - P;
+            P += normalize(in_) * (by * per * tBy + 0.4 * mix(gSoft.x, gSoft.y, u) * Rb);
+            tBy = length(P);
+            sum = covers; got = 1.0; seen = P; fM = tBy; fM2 = tBy * tBy; where_ = iBy;
+            T = 1.0 - sum;
+        }
+        else if (sum < covers) { sum = covers; T = 1.0 - sum; }
+    }
+    // (out of looks inside the smoke: the rest of it is there all the same, as much as a smooth column has from there on)
+    if (n >= LOOKS && T > 0.01 && tLeft > 0.0) {
+        piece(which[iLeft]);
+        vec3 P = rd * tLeft, dp = rd - dot(rd, gAx) * gAx;
+        float u = alongAt(P), Rb = mix(gR.x, gR.y, u);
+        vec3 op = P - middleAt(u, rowAt(u), Rb);
+        op -= dot(op, gAx) * gAx;
+        float a = max(dot(dp, dp), 1e-6), b = dot(op, dp), q = b * b - a * (dot(op, op) - Rb * Rb);
+        if (q > 0.0) { T *= exp(-max((sqrt(q) - b) / a, 0.0) * mix(gK.x, gK.y, u)); sum = 1.0 - T; }
+    }
+    // (and the last hundredth the march leaves off at)
+    T = max(T - 0.01, 0.0) / 0.99; sum = 1.0 - T;
+    vec3 L = vec3(0.0), Tc = vec3(T);
+    if (sum > 0.002 && got > 0.0) {
+        // ---- the place that stands for what is seen, and what the rule is told of it
+        int s = which[where_];
+        piece(s);
+        vec3 P = seen / got;
+        float fine = per * length(P) / max(mix(gR.x, gR.y, alongAt(P)), 0.1) * uBill.z;
+        float h0 = outOf(P, fine, R), u = gU, soft = gSoftAt, k0 = mix(gK.x, gK.y, u), soot = mix(gSoot.x, gSoot.y, u);
+        // (light that has gone into the smoke comes out some free paths away: a lump smaller than that casts no shadow of its own. All the light is told is asked of the face without those,
+        // as deep under it as the place is under the drawn one, and how far the two lie apart there)
+        fine = max(fine, BLUR / max(k0 * R, 1e-3));
+        vec4 e8 = texelFetch(uPiece, ivec2(8, s), 0), e9 = texelFetch(uPiece, ivec2(9, s), 0), e10 = texelFetch(uPiece, ivec2(10, s), 0);
+        vec4 e11 = texelFetch(uPiece, ivec2(11, s), 0);
+        vec3 up = e11.xyz;
+        // (its axis turning evenly from one piece's end to the next's, or their joints showed as faint lines across it)
+        vec3 m = middleAt(u, rowAt(u), R), e = P - m, ax_ = normalize(mix(gNa, gNb, u));
+        e -= dot(e, ax_) * ax_;
+        e /= max(length(e), 1e-4);
+        float pit = h0 - outOf(P, fine, R2);
+        P += e * (pit * R);
+        float r = dot(P - m, e) / R;
+        pit = pit * k0 * R / (1.0 + abs(pit) * k0 * R);
+        // (how open it is upward, downward and straight out: a look each, a third of a radius off)
+        float up1 = outOf(P + (0.35 * up + 0.1 * e) * R, 0.3, R2), dn1 = outOf(P - (0.35 * up - 0.1 * e) * R, 0.3, R2), out1 = outOf(P + 0.3 * e * R, max(fine, 0.15), R2);
+        float across = 2.0 * R * k0, faint = 1.0 - smoothstep(1.0, 2.6, across), upward = 0.45 * dot(rd, up);
+        vec4 tc = vec4(abs(dot(rd, ax_)), out1, up1, dn1);
+        vec4 td = vec4(log(max(across, 0.05)) / 4.0, r, dot(e, up), abs(dot(ax_, up)));
+        vec3 fx = mix(vec3(1.0), uSootF, soot), om = mix(vec3(uPhase.w), uOmegaSoot * uSootW, soot);
+        // (the sun, and after it each blast's fire that throws a two-hundredth of the sky's light and more here, as a sun of its own)
+        for (int l = 0; l < 4; l++) {
+            if (l > uFires) break;
+            vec3 way = uSunDir, E = e8.rgb;
+            if (l > 0) {
+                vec4 at = l == 1 ? uFireAt0 : (l == 2 ? uFireAt1 : uFireAt2), send = l == 1 ? uFireW0 : (l == 2 ? uFireW1 : uFireW2);
+                vec3 cd = l == 1 ? uFireC0.rgb : (l == 2 ? uFireC1.rgb : uFireC2.rgb), g = at.xyz - P;
+                float d2 = max(dot(g, g), 1e-4);
+                way = g / sqrt(d2);
+                float down = dot(way, up);
+                float some = down > 0.7071 ? mix(send.y, send.x, (down - 0.7071) / 0.2929) : mix(send.z, send.y, max(down, 0.0) / 0.7071);
+                E = cd * some / max(d2, at.w * at.w);
+                if (E.r < 0.005 * PI * e9.g) continue;
+            }
+            // (the smoke toward it: three near looks, and the rest as through a smooth column)
+            float a = 0.0, st = 0.06 * R, tau = 0.0;
+            vec3 q = P;
+            for (int i = 0; i < 3; i++) {
+                q = P + way * (a + 0.5 * st);
+                float o = outOf(q, max(fine, 0.6 * st / R), R2);
+                tau += smoothstep(0.0, 1.0, 0.5 - o / max(gSoftAt, 0.5 * st / R)) * k0 * st;
+                a += st; st *= 2.2;
+            }
+            vec3 sp = way - dot(way, ax_) * ax_, qp = q - m;
+            qp -= dot(qp, ax_) * ax_;
+            float A = dot(sp, sp), B = dot(qp, sp), disc = B * B - A * (dot(qp, qp) - R * R);
+            float rest = min((disc > 0.0 && A > 1e-6 ? max((-B + sqrt(disc)) / A, 0.0) : 0.0) * k0, 200.0);
+            float mu = dot(rd, way);
+            vec4 ta = vec4(exp(-0.28 * (tau + rest)), exp(-0.05 * (tau + rest)), 1.0 / (1.0 + 0.1 * tau), 1.0 / (1.0 + 0.03 * (tau + rest)));
+            vec4 tb = vec4(mu, dot(e, way), dot(e, rd), abs(dot(way, ax_)));
+            vec4 it = told(ta, tb, tc, td, vec3(om.g, sum, pit));
+            // (thin smoke sends each light on once: the sun's by how far it is turned; the sky's and the ground's half each, more of the one the line looks toward, for most is sent on nearly
+            // as it came; and dark smoke keeps some on the way in. By the exact picture, trail/thinlab.py, right to a tenth up to a column three deep. The rule was taught from half a column's
+            // depth on)
+            if (faint > 0.0) it = mix(it, om.g * vec4(0.016 * across * om.g, exp((0.9 * om.g - 1.0) * (tau + rest)), vec2(0.5 + upward, 0.5 - upward) * exp(0.65 * (om.g - 1.0) * across)), faint);
+            L += om / max(om.g, 1e-3) * E * (it.x + phase(mu) * it.y);
+            if (l == 0) L += om / max(om.g, 1e-3) * (e9.rgb * it.z + e10.rgb * it.w);
+        }
+        // (the engines' flame on the smoke behind it)
+        if (uGlow.w > 0.0) {
+            // (the flame stands on the trail's own line: a straight trail's outside sees nothing of it, and what its end sends through the smoke behind it is gone in a radius or two. By the exact
+            // picture, trail/glowfit.py: a seventh of the light of a column that wide and as long as the flame, a tenth of that 1.3 radii on. Until 2026-12-28 it shone on the outside as if it stood
+            // beside it, and under an overcast sky the trail was orange for a hundred metres)
+            vec3 g = uGlow.xyz - P;
+            float away = max(length(g), 1e-3), along = dot(g, ax_), aside = length(g - along * ax_), back = (max(along - 0.5 * uGlowC.w, 0.0) + max(aside - 2.0 * R, 0.0)) / R;
+            float glow = 0.0;
+            if (back < 9.0) {
+                // (a lump's front has more of it than its back)
+                float rise = (outOf(P + 0.35 * R * ax_, fine, R2) - h0) / 0.35;
+                glow = 0.2 * exp(-1.4 * back + 1.5 * clamp(rise, -0.7, 0.7)) / (2.0 * R * uGlowC.w);
+            }
+            // (and where the trail bends, or another passes, the side that looks its way: beside it as from a line that long, beyond its end as from a point)
+            float over = dot(e, g) / away, far = max(away - 0.5 * uGlowC.w, 0.0);
+            if (over > 0.0) glow += 0.3 * over / (far * far + 0.64 * R * uGlowC.w + R * R);
+            // (and thin smoke lets the flame's light in everywhere: what reaches a place from a line of light so long, a twelfth of it sent on each way)
+            if (faint > 0.0) {
+                float b = along - 0.5 * uGlowC.w, off = max(aside, 0.5 * R);
+                glow = mix(glow, (atan((b + uGlowC.w) / off) - atan(b / off)) / (off * uGlowC.w) / (4.0 * PI), faint);
+            }
+            L += om * uGlowC.rgb * (uGlow.w * glow);
+        }
+        if (soot > 0.0) Tc = pow(vec3(max(T, 1e-6)), fx);
+        // (how much of it there is to be seen there: coming in out of the flame, and where it leaves a window of simulated air that holds it)
+        float shown = mix(e10.w, e11.w, u);
+        L *= (1.0 - Tc) * shown;
+        Tc = 1.0 - shown * (1.0 - Tc); T = 1.0 - shown * (1.0 - T);
+        fM /= got; fM2 = sqrt(max(fM2 / got - fM * fM, 0.0));
+    }
+    float hides = 1.0 - T;
+    // ---- its shadow on the host's scene: the sun's light through the column whose shadow falls there
+    if (uShadow > 0.5 && tStop < 1e8) {
+        vec3 Q = rd * tStop;
+        vec4 st = texelFetch(uShadowTiles, ivec2(floor((vec2(px) + 0.5) / float(uShadowTile))), 0);
+        int sf = int(st.x + 0.5), sn = int(st.y + 0.5);
+        float depth = 0.0;
+        for (int k = 0; k < sn; k++) {
+            int s = listAt(sf + k);
+            vec4 a = texelFetch(uPiece, ivec2(0, s), 0), b = texelFetch(uPiece, ivec2(1, s), 0);
+            vec3 na = texelFetch(uPiece, ivec2(2, s), 0).xyz, nb = texelFetch(uPiece, ivec2(3, s), 0).xyz;
+            float t0, t1;
+            if (within(Q, uSunDir, a.xyz, b.xyz, na, nb, 1.08 * 0.5 * (a.w + b.w), t0, t1))
+                depth += (t1 - t0) * 0.5 * (texelFetch(uPiece, ivec2(4, s), 0).w + texelFetch(uPiece, ivec2(5, s), 0).w);
+        }
+        Tc *= uShadowAmb + (1.0 - uShadowAmb) * exp(-0.6 * depth);
+        T = Tc.g;
+    }
+    if (uStats < 0.5 && hides > 1e-5) L = airOver(L, hides, rd, fM);
+    // ---- the missiles' trails over it or behind it
+    if (uWith > 0.5) {
+        vec4 o = texelFetch(uOther, px, 0), oa = texelFetch(uOtherAt, px, 0);
+        if (uStats > 0.5) {
+            float mine = hides > 1e-5 ? hides : 0.0, theirs = oa.z > 1e-5 ? oa.z : 0.0;
+            if (theirs > 0.0) {
+                bool first = mine <= 0.0 || oa.x < fM;
+                L = first ? o.rgb + o.a * L : L + T * o.rgb;
+                float a = first ? theirs : mine, b = (1.0 - a) * (first ? mine : theirs), m1 = first ? oa.x : fM, m2 = first ? fM : oa.x, s1 = first ? oa.y : fM2, s2 = first ? fM2 : oa.y;
+                float all = max(a + b, 1e-6), mean = (a * m1 + b * m2) / all;
+                fM2 = sqrt(max((a * (s1 * s1 + m1 * m1) + b * (s2 * s2 + m2 * m2)) / all - mean * mean, 0.0)); fM = mean; hides = a + b;
+            }
+        }
+        else if (oa.w < 1e29) {
+            bool first = hides <= 1e-5 || oa.w < fM;
+            L = first ? o.rgb + vec3(oa.y, o.a, oa.z) * L : L + Tc * o.rgb;
+            fM = hides <= 1e-5 ? oa.w : min(fM, oa.w); hides = 1.0;
+        }
+        T *= o.a;
+        if (uStats < 0.5) { Tc.r *= oa.y; Tc.b *= oa.z; }
+    }
+    imageStore(oImg, px, vec4(L, T));
+    if (uStats > 0.5) imageStore(oAux, px, vec4(hides > 1e-5 ? fM : 1e30, fM2, hides, 1.0));
+    else imageStore(oAux, px, vec4(eyeOut, Tc.r, Tc.b, hides > 1e-5 ? fM : 1e30));
+}

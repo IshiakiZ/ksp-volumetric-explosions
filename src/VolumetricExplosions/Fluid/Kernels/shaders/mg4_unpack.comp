@@ -1,0 +1,14 @@
+// The change the solver found added to the pressure the step started from, a cell to a texel: what project.comp, the finer windows and the next step read (mg4.glsl).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uLN;
+uniform sampler3D uP, uP0, uBeta;       // the change, packed; the pressure started from; the open shares over the densities
+uniform float uScale;                   // uDt / uH
+layout(r32f, binding = 0) uniform writeonly image3D oP;
+void main() {
+    ivec3 c = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(c, uLN))) return;
+    int i = c.x & 3;
+    vec4 v = texelFetch(uP, ivec3(c.x >> 2, c.yz), 0);
+    float p = texelFetch(uP0, c, 0).r + (i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w) / uScale;
+    imageStore(oP, c, vec4(texelFetch(uBeta, c, 0).r > 0.0 ? p : 0.0));
+}

@@ -4,7 +4,7 @@ Explosions with fire and smoke simulated on your graphics card.
 
 <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions.avif"><img alt="A rocket falling back on its launch pad" src="src/VolumetricExplosions/img/volumetric-explosions.webp"></picture>
 
-**Download:** [0.14.4](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/latest) · [0.15.0 pre-release](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/tag/v0.15.0-pre.1) · [SpaceDock](https://spacedock.info/mod/4669)
+**Download:** [0.15.0 (pre-release)](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/latest) · [SpaceDock](https://spacedock.info/mod/4669)
 
 | Without my mods | With my mods |
 | --- | --- |

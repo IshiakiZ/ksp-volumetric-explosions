@@ -38,10 +38,29 @@ bool seamOne(vec3 q, vec3 dn, vec3 at, vec3 ax, vec3 ay, vec3 az, vec4 sn, vec3 
     // (behind: across.comp's inSrc, the front one's past its band where that one lies as deep)
     return !deep || dOther >= dOwn;
 }
-// (the wind cell whose middle is q, of a window dn wind cells in size)
+// (from which partners the wind cell whose middle is q is taken, of a window dn wind cells in size: 1, 2 and 4, added up)
+int seamsAt(vec3 q, vec3 dn) {
+    int s = 0;
+    if (uSeamCount > 0 && seamOne(q, dn, uSeam0At, uSeam0Ax, uSeam0Ay, uSeam0Az, uSeam0N, uSeam0InLo, uSeam0InHi, uSeam0BandLo, uSeam0BandHi, uSeam0F)) s += 1;
+    if (uSeamCount > 1 && seamOne(q, dn, uSeam1At, uSeam1Ax, uSeam1Ay, uSeam1Az, uSeam1N, uSeam1InLo, uSeam1InHi, uSeam1BandLo, uSeam1BandHi, uSeam1F)) s += 2;
+    if (uSeamCount > 2 && seamOne(q, dn, uSeam2At, uSeam2Ax, uSeam2Ay, uSeam2Az, uSeam2N, uSeam2InLo, uSeam2InHi, uSeam2BandLo, uSeam2BandHi, uSeam2F)) s += 4;
+    return s;
+}
+// (session 624, Tune.SeamWhole) 1 = held only where every cell beside it is the same partner's too. A cell at the seam has
+// the partner's wind on some of its faces and this window's own on the others, and what lies between them is the two
+// windows' jump, not the gas's swelling. Held as swelling it was what the step's solve was asked for, in both windows, so
+// nothing ever took it back: a sheet along the seam that blew air out of nothing, with as much smoke to the kilogram as
+// lay there, for as long as the windows stood. A cell at the seam is worked out as this window's own: it swells by what it
+// holds, and the solve closes the jump.
+uniform int uSeamWhole;
 bool seamHeld(vec3 q, vec3 dn) {
-    if (uSeamCount > 0 && seamOne(q, dn, uSeam0At, uSeam0Ax, uSeam0Ay, uSeam0Az, uSeam0N, uSeam0InLo, uSeam0InHi, uSeam0BandLo, uSeam0BandHi, uSeam0F)) return true;
-    if (uSeamCount > 1 && seamOne(q, dn, uSeam1At, uSeam1Ax, uSeam1Ay, uSeam1Az, uSeam1N, uSeam1InLo, uSeam1InHi, uSeam1BandLo, uSeam1BandHi, uSeam1F)) return true;
-    if (uSeamCount > 2 && seamOne(q, dn, uSeam2At, uSeam2Ax, uSeam2Ay, uSeam2Az, uSeam2N, uSeam2InLo, uSeam2InHi, uSeam2BandLo, uSeam2BandHi, uSeam2F)) return true;
-    return false;
+    int mine = seamsAt(q, dn);
+    if (mine == 0) return false;
+    if (uSeamWhole != 1) return true;
+    for (int k = 0; k < 6; k++) {
+        vec3 n = q + (k == 0 ? vec3(1.0, 0.0, 0.0) : k == 1 ? vec3(-1.0, 0.0, 0.0) : k == 2 ? vec3(0.0, 0.0, 1.0) : k == 3 ? vec3(0.0, 0.0, -1.0) : k == 4 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, -1.0, 0.0));
+        if (any(lessThan(n, vec3(0.0))) || any(greaterThan(n, dn))) continue;
+        if (seamsAt(n, dn) != mine) return false;
+    }
+    return true;
 }

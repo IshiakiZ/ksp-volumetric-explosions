@@ -1,0 +1,31 @@
+// (0.14.4, Tune.TubesWhole) The missiles' trails and the streams out of torn tanks, drawn by themselves with a line through every pixel (trails.comp, uStats 1), laid into the finished picture of the windows' smoke
+// (dotlaid.comp's). Until then they were drawn with that smoke's lines, one for each two by two pixels a frame. Their edges are hard, and a rocket at 300 m/s leaves the stream behind it a hundred pixels a frame: what the
+// three frames before had seen of it was of no use, its edge stood in steps of three and four pixels, and where a flame shone beside it bits of the one stood in the other (2026-12-28).
+// The smoke along a line is taken to lie evenly within 1.8 times its spread of its middle, as dots.glsl has it: so much of it before the trail, the rest behind. (Where it lies is where the
+// light it shows comes from, a thick fire's its skin: so much of what it hides stands before the trail, not so much of all its smoke's depth, by which a trail within that skin went out of sight at once.)
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform sampler2D uAcc, uAux;       // the smoke: its light, what shows through; the scene's depth, how deep the smoke lies, what its shadow leaves of the scene, how far off it is (1e30: none)
+uniform sampler2D uTub, uTubAt;     // the trails: their light, what shows through; how far off they are (1e30: none), how deep they lie, how much of what is behind them they hide
+layout(rgba32f, binding = 0) uniform writeonly image2D oImg;
+layout(rgba32f, binding = 1) uniform writeonly image2D oAux;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    vec4 c = texelFetch(uAcc, px, 0), a = texelFetch(uAux, px, 0), t = texelFetch(uTub, px, 0), k = texelFetch(uTubAt, px, 0);
+    float hides = k.r < 1e29 ? clamp(k.b, 0.0, 1.0) : 0.0;
+    float shade = hides < 0.9999 ? clamp(t.a / (1.0 - hides), 0.0, 1.0) : 1.0;          // (what the trails' shadow leaves of the scene)
+    vec3 L = c.rgb;
+    float dist = a.a, deep = a.g;
+    if (hides > 0.0) {
+        bool smoke = a.a < 1e29;
+        float T = clamp(c.a / max(a.b, 1e-4), 1e-6, 1.0);
+        float f = smoke ? clamp(0.5 + (k.r - a.a) / (3.6 * a.g + 2.0 * k.g + 0.5), 0.0, 1.0) : 0.0;
+        float Tf = 1.0 - f * (1.0 - T);
+        vec3 before = c.rgb * f;
+        L = before + Tf * t.rgb + (1.0 - hides) * (c.rgb - before);
+        float wS = smoke ? (1.0 - Tf) + (1.0 - hides) * (Tf - T) : 0.0, wT = Tf * hides, w = max(wS + wT, 1e-6);
+        dist = smoke ? (wS * a.a + wT * k.r) / w : k.r;
+        deep = smoke ? sqrt(max((wS * (a.g * a.g + (a.a - dist) * (a.a - dist)) + wT * (k.g * k.g + (k.r - dist) * (k.r - dist))) / w, 0.0)) : k.g;
+    }
+    imageStore(oImg, px, vec4(L, c.a * clamp(t.a, 0.0, 1.0)));
+    imageStore(oAux, px, vec4(a.r, deep, a.b * shade, dist));
+}

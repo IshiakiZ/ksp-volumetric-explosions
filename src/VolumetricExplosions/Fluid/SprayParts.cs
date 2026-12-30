@@ -49,6 +49,29 @@ namespace SmokeLab
         bool fresh = true;
         float sinceFly;                                          // s of frames since they last flew
         Window finest;                                           // the finest window of their frame: they fly with its steps
+        Window At { get { return finest != null ? finest : frame; } }      // (session 615) whose frame and light they are drawn by: the one they were laid by may be gone, its place no longer kept up
+        // (2026-12-29) They feel and feed every window standing over them, whatever its frame. Until then only those of the frame they were thrown in: a rocket is several blasts, the later ones
+        // bring boxes of their own, and the mist the first ones' drops shed lay in boxes drawn no more, or in none: some splashes came down in a white surge and others on a bare sea.
+        readonly Dictionary<Window, Vector3> offs = new Dictionary<Window, Vector3>();      // where each one's frame begins in the parcels' own
+        Vector3 Off(Window w)
+        {
+            Vector3 o;
+            return w != frame && offs.TryGetValue(w, out o) ? o : Vector3.zero;
+        }
+        Vector3 Low(Window w) { return w.Sim.Origin + Off(w); }
+        Vector3 Here(Vector3d world) { return At.ToFrame(world) + Off(At); }
+        /// <summary>The three they feel: the finest two and the widest.</summary>
+        Window Of(int i) { return i < wins.Count ? wins[i == 2 ? wins.Count - 1 : i] : null; }
+        bool Over(Window x)
+        {
+            if (x.SameFrame(frame)) return true;
+            if (x.NukeOf != null || x.Distance(Spout.World) > 22f * Mathf.Pow(Mathf.Max(W, 1e-3f), 1f / 3f)) return false;
+            Vector3 o;
+            if (offs.TryGetValue(x, out o)) return !float.IsNaN(o.x);
+            bool same = frame.FrameOf(x, out o);
+            offs[x] = same ? o : new Vector3(float.NaN, 0f, 0f);
+            return same;
+        }
         readonly Dictionary<Window, float> laidFor = new Dictionary<Window, float>();   // each window's step they were last laid for, s
         public bool Done;
         /// <summary>Its throw, for the log.</summary>
@@ -56,7 +79,7 @@ namespace SmokeLab
         Vector3 from, up;
         float seaH, g, rhoA, seed;
         static int thrown;                      // (p174c) blasts at sea thrown this game
-        Vector4 spall, vent, plume, jets, drop, brk, splash, mass, bubble, shield;
+        Vector4 spall, vent, plume, jets, drop, brk, splash, mass, bubble, shield, skirt, fine;
         public float W, Depth, DepthThrow, Bubble, Period, VentSpeed, VentWide, VentAt, VentFor, SpallReach, SpallTop, VentWater, SpallWater, VentShare;
         public float Sheet;                     // (p173e) how thick the vent's sheets are thrown, m
         /// <summary>(p235, Tune.SeaFoamField) The sea's foam field its parcels feed as they come down on the sea (Flight sets it).</summary>
@@ -64,6 +87,7 @@ namespace SmokeLab
         Vector3 foamE, foamN;                   // (p235) east and north at the blast, in its frame
         int checkNext;
         static readonly float[] CheckAt = { 0.25f, 0.5f, 1f, 2f, 3f, 4f, 6f, 8f, 12f, 16f, 24f, 32f, 1e9f };
+        static readonly string[] LvN = { "uLv0", "uLv1", "uLv2" }, PsN = { "uPS0", "uPS1", "uPS2" }, SdN = { "uSD0", "uSD1", "uSD2" }, LoN = { "uLo0", "uLo1", "uLo2" }, BoxN = { "uBox0", "uBox1", "uBox2" };
         static readonly string[] WN = { "uW0", "uW1", "uW2" }, KN = { "uK0", "uK1", "uK2" }, MN = { "uM0", "uM1", "uM2" },
                                  AtN = { "uW0At", "uW1At", "uW2At" }, NN = { "uW0N", "uW1N", "uW2N" };
 
@@ -80,7 +104,7 @@ namespace SmokeLab
             // the sea's drops too, by Tune.SeaDots)
             if (ks.Has("earthdots")) { dots = ks.Get("earthdots"); mine.Add(dots); }
             // (p254: the sea's water as its flakes, by Tune.SeaFlakes, read each frame)
-            if (!Earth && ks.Has("seaflakes") && ks.Has("seaflake_mode0") && ks.Has("seaflake_mode1") && ks.Has("seaflake_mode2"))
+            if (!Earth && ks.Has("seaflakes") && ks.Has("seaflake_mode0") && ks.Has("seaflake_mode1") && ks.Has("seaflake_mode2") && ks.Has("seaflake_mode3"))
             {
                 flakes = ks.Get("seaflakes"); mine.Add(flakes);
                 flakeLight = ks.Get("seaflake_mode2"); mine.Add(flakeLight);
@@ -108,7 +132,9 @@ namespace SmokeLab
             SprayParts p = null;
             try
             {
-                p = new SprayParts(s, home, Mathf.Clamp(Mathf.RoundToInt(s.Land ? Tune.EarthPartsRows : Tune.SeaPartsRows), 1, 1024));
+                // (session 615, Tune.SeaPartsFor: a smaller blast's water in as many fewer parcels as its column's face is smaller, an eighth of them at the least)
+                float some = s.Land || !(Tune.SeaPartsFor > 0f) ? 1f : Mathf.Clamp(Mathf.Pow(Mathf.Max(s.Tnt, 0.01f) / Tune.SeaPartsFor, 2f / 3f), s.Bare ? 0.0625f : 0.125f, 1f);
+                p = new SprayParts(s, home, Mathf.Clamp(Mathf.RoundToInt((s.Land ? Tune.EarthPartsRows : Tune.SeaPartsRows) * some), 1, 1024));
                 if (s.Land ? p.ThrowEarth() : p.Throw()) return p;
                 p.Release();
                 Debug.Log(s.Land ? "[SmokeLab] an explosive's earth: nothing thrown (" + s.Tnt.ToString("F0") + " kg TNT " + s.Over.ToString("F1") + " m over the ground, p225)"
@@ -164,6 +190,7 @@ namespace SmokeLab
             // (z: each thrown at its own time, as the vent's; w: the earth's way)
             shield = new Vector4(Tune.SeaPartsShield > 0.5f ? 1f : 0f, Mathf.Clamp(Mathf.Round(Tune.SeaPartsShieldSteps), 1f, 16f), 1f, 1f);
             brk = new Vector4(Mathf.Max(Tune.SeaPartsWeber, 1f), Mathf.Max(Tune.EarthPartsBreakTime, 0.1f), Mathf.Clamp01(Tune.EarthPartsFines), Mathf.Max(Tune.EarthPartsDust, 1e-7f));
+            skirt = Vector4.zero; fine = new Vector4(1f, 0f, 0f, 0f);
             splash = new Vector4(Mathf.Clamp01(Tune.EarthPartsSplash), Mathf.Max(Tune.EarthPartsSplashFrom, 0f), Mu, Mathf.Max(Tune.EarthPartsCohesion, 1e-3f));
             mass = new Vector4(0f, 0f, SoundW, rhoP);
             earthA = new Vector4(Rc, vs, 1f / mu, most);
@@ -212,10 +239,10 @@ namespace SmokeLab
             Period = 2.11f * W3 / Mathf.Pow(head, 5f / 6f);
             DepthThrow = Mathf.Max(Depth, Mathf.Max(0.25f * Bubble, 0.1f * W3));
             // (the spall: out to where it lifts the sea at Tune.SeaPartsSpallLeast)
-            float least = Mathf.Max(Tune.SeaPartsSpallLeast, 0.1f), dT = DepthThrow;
+            float least = Mathf.Max(Tune.SeaPartsSpallLeast, 0.1f), dT = DepthThrow, WS = Mathf.Pow(Mathf.Max(W * Mathf.Clamp01(Spout.Shock), 1e-3f), 1f / 3f);       // (session 615: what of it strikes)
             Func<float, float> vUp = h =>
             {
-                float R = Mathf.Sqrt(h * h + dT * dT), Pk = Mathf.Min(52.4e6f * Mathf.Pow(W3 / R, 1.13f), 2e8f);
+                float R = Mathf.Sqrt(h * h + dT * dT), Pk = Mathf.Min(52.4e6f * Mathf.Pow(WS / R, 1.13f), 2e8f);
                 return 2f * Pk / (RhoW * SoundW) * dT / R;
             };
             SpallReach = 0f;
@@ -231,7 +258,7 @@ namespace SmokeLab
             for (int i = 0; i < 64; i++)
             {
                 float h = (i + 0.5f) / 64f * SpallReach, R = Mathf.Sqrt(h * h + dT * dT), cs = dT / R;
-                float th = 92.5e-6f * W3 * Mathf.Pow(W3 / R, -0.22f);
+                float th = 92.5e-6f * WS * Mathf.Pow(WS / R, -0.22f);
                 SpallWater += share * RhoW * Mathf.Min(SoundW * th * cs, 0.5f * dT) * 2f * Mathf.PI * h * SpallReach / 64f;
             }
             float v0 = keep * vUp(0f);
@@ -266,7 +293,7 @@ namespace SmokeLab
             thrown++;
             seed = ts > 0f ? (ts * 7919f) % 613f
                  : (float)(Math.Abs(Spout.Lat * 7919.0 + Spout.Lon * 104729.0 + Planetarium.GetUniversalTime() * 7.31 + thrown * 97.0) % 613.0);
-            spall = new Vector4(W3, SpallReach, keep, least);
+            spall = new Vector4(WS, SpallReach, keep, least);
             vent = new Vector4(VentSpeed, VentWide, VentAt, VentFor);
             bubble = new Vector4(Bubble, 2f / 3f * Ph / RhoW, Mathf.Max(Tune.SeaPartsVentSpeed, 0f), Mathf.Max(Tune.SeaPartsLean, 0f));
             plume = new Vector4(Mathf.Max(Tune.SeaPartsCos, 0f), Mathf.Max(Tune.SeaPartsScatter, 0f), Mathf.Clamp01(Tune.SeaPartsLate), Mathf.Clamp01(Tune.SeaPartsGaps));
@@ -276,6 +303,8 @@ namespace SmokeLab
             drop = new Vector4(Mathf.Max(Tune.SeaPartsSpallDrop, 1e-5f), Sheet, Mathf.Max(Tune.SeaPartsDropSpread, 0f), Mathf.Max(Tune.SeaPartsDropMost, 1e-4f));
             shield = new Vector4(Tune.SeaPartsShield > 0.5f ? 1f : 0f, Mathf.Clamp(Mathf.Round(Tune.SeaPartsShieldSteps), 1f, 16f), Tune.SeaPartsBirth > 0.5f ? 1f : 0f, 0f);
             brk = new Vector4(Mathf.Max(Tune.SeaPartsWeber, 1f), Mathf.Max(Tune.SeaPartsBreakTime, 0.1f), Mathf.Clamp01(Tune.SeaPartsShed), Mathf.Max(Tune.SeaPartsMist, 1e-7f));
+            skirt = new Vector4(Mathf.Clamp01(Tune.SeaPartsSkirt), Mathf.Max(Tune.SeaPartsSkirtFrom, 0.5f), Mathf.Max(Tune.SeaPartsSkirtUp, 0f), Mathf.Max(Tune.SeaPartsSkirtDrop, 1e-4f));
+            fine = new Vector4(Mathf.Clamp01(Tune.SeaPartsFine), Mathf.Max(Tune.SeaPartsMistUp, 0f), Mathf.Max(Tune.SeaPartsMistMost, 0f), 0f);
             splash = new Vector4(Mathf.Clamp01(Tune.SeaPartsSplash), Mathf.Max(Tune.SeaPartsSplashFrom, 0f), Mu, Sigma);
             mass = new Vector4(share, nVent > 0 ? VentWater / nVent : 0f, SoundW, RhoW);
             Said = W.ToString("F0") + " kg TNT " + Depth.ToString("F1") + " m down (thrown as from " + DepthThrow.ToString("F1") + " m): its bubble "
@@ -303,12 +332,13 @@ namespace SmokeLab
             if (Done) return;
             wins.Clear();
             foreach (var x in all)
-                if (x != null && x.Sim != null && x.Retire < 0f && x.Body == Spout.Body && x.SameFrame(frame)) wins.Add(x);
-            wins.Sort((a, b) => a.Sim.H.CompareTo(b.Sim.H));
+                if (x != null && x.Sim != null && x.Retire < 0f && x.Body == Spout.Body && Over(x)) wins.Add(x);
+            wins.Sort((a, b) => a.Sim.H != b.Sim.H ? a.Sim.H.CompareTo(b.Sim.H) : (a.SameFrame(frame) ? 0 : 1).CompareTo(b.SameFrame(frame) ? 0 : 1));
             gone.Clear();
             foreach (var kv in laidFor) if (!wins.Contains(kv.Key)) gone.Add(kv.Key);
             foreach (var x in gone) laidFor.Remove(x);
             finest = wins.Count > 0 ? wins[0] : null;
+            if (finest == null) frame.UpdateFrame();
             foreach (var w in wins) if (laid.Contains(w) && w.Sim.SprayD0 != null) { w.Sim.SprayOn = true; w.Sim.SprayEarth |= Earth; }
             sinceFly += dt;
             if (sinceFly > Mathf.Max(Tune.SeaPartsWait, 0.05f))
@@ -380,6 +410,7 @@ namespace SmokeLab
             }
             if (first) { t0.Clear(Color.clear); t1.Clear(Color.clear); }
             if (laid.Add(w)) sim.SprayUsers++;
+            if (!Earth) w.MistLeft = 60f;
             laidFor[w] = dt;
             // (p240, Tune.EarthPartsPath) an explosive's earth's powder laid at up to so many points along each parcel's last
             // flight (two to a cell of its length), and kept as laid where the rest is smoothed (spraysmooth.comp's uSmooth.y).
@@ -401,7 +432,7 @@ namespace SmokeLab
                  .V("uSplatF", new Vector4(spreadOn ? spreadR : 0f, spreadOn ? 1f : 0f, 0f, 0f))
                  .V("uSplatUp", new Vector4(up.x, up.y, up.z, seaH))
                  .V("uEarthA", earthA).V("uEarthB", earthB).V("uEarthC", earthC).V("uEarthD", earthD)
-                 .V("uSplatAt", new Vector4(sim.Origin.x, sim.Origin.y, sim.Origin.z, sim.H))
+                 .V("uSplatAt", new Vector4(Low(w).x, Low(w).y, Low(w).z, sim.H))
                  .V("uSplatN", new Vector4(sim.Nx, sim.Ny, sim.Nz, t0.Tiles))
                  .V("uSplatOut", new Vector4(t0.Width, t0.Height, 0f, 0f))
                  .V("uSplatK", new Vector4(shedOver > 1e-6f ? 1f / shedOver : 0f, rhoP, 2f * Mathf.Max(Earth ? Tune.EarthPartsOptic : Tune.SeaPartsOptic, 0f), Tune.SeaPartsCouple > 0.5f ? 1f : 0f))
@@ -421,6 +452,33 @@ namespace SmokeLab
         /// <summary>(p254, Tune.SeaFlakes) Whether it draws a blast at sea's water as its flakes (DrawFlakes).</summary>
         public bool Flakes { get { return flakes != null && !Done && Age > 0f && !Earth && Tune.SeaFlakes > 0.5f && !FlakesBroken; } }
 
+        /// <summary>How high a blast's water is thrown, m (the Navy's plumes: 30 W^1/3).</summary>
+        public float High { get { return 30f * Mathf.Pow(Mathf.Max(W, 1e-3f), 1f / 3f); } }
+
+        /// <summary>(2026-12-29, Tune.SeaSoft) How far its water is a veil by now (seaflake.comp MODE 1).</summary>
+        public float Veil
+        {
+            get
+            {
+                float x = Mathf.Clamp01((Ripe - Tune.SeaSoftFrom) / Mathf.Max(Tune.SeaSoftFull - Tune.SeaSoftFrom, 0.01f));
+                return Tune.SeaSoft > 0f ? Mathf.Lerp(Mathf.Clamp01(Tune.SeaSoft) * x * x * (3f - 2f * x), 1f, Rain) : 0f;
+            }
+        }
+
+        /// <summary>How long ago it was thrown, of the time water thrown as high as the splash stands takes to its top.</summary>
+        float Ripe { get { return Age / Mathf.Sqrt(2f * High / Mathf.Max(g, 0.1f)); } }
+
+        /// <summary>(2026-12-29) How far it is no veil any more but rain: its large drops long down, the small ones spread wide.</summary>
+        public float Rain { get { float x = Mathf.Clamp01((Ripe - Tune.SeaSoftFull) / 1.2f); return x * x * (3f - 2f * x); } }
+
+        /// <summary>Which way is up as <paramref name="cam"/> sees it.</summary>
+        public Vector2 UpSeen(Camera cam)
+        {
+            if (At == null) return Vector2.up;
+            var v = new Vector2(Vector3.Dot(At.DirToWin(cam.transform.right), up), Vector3.Dot(At.DirToWin(cam.transform.up), up));
+            return v.sqrMagnitude > 0.01f ? v.normalized : Vector2.up;
+        }
+
         /// <summary>(p254) Whether flakes are drawn this game at all (the parcels left out of the march's picture).</summary>
         public static bool FlakesOn { get { return Tune.SeaFlakes > 0.5f && !FlakesBroken && SmokeFlight.Kernels != null && SmokeFlight.Kernels.Has("seaflakes"); } }
 
@@ -434,11 +492,11 @@ namespace SmokeLab
         /// the light's (reading <paramref name="bins"/>), z the crater's depth along the camera's forward, w a bin's depth.
         public void DrawDots(Camera cam, RenderTexture front, RenderTexture back, Texture depth, Vector4 dpar, Vector4 occ, Texture bins)
         {
-            if (!Dots || frame == null || frame.Light == null) return;
+            if (!Dots || At == null || At.Light == null) return;
             var t = cam.transform;
-            var L = frame.Light;
+            var L = At.Light;
             Texture dtex = depth != null ? depth : Texture2D.whiteTexture;
-            Vector3 cp = frame.ToFrame(t.position), cr = frame.DirToWin(t.right), cf = frame.DirToWin(t.forward);
+            Vector3 cp = Here(t.position), cr = At.DirToWin(t.right), cf = At.DirToWin(t.forward);
             float alb = Earth ? (float)L.Albedo[3] : (float)L.Albedo[2];    // (p230: the sea's drops the air's water's albedo)
             dots.Flat("uP", P[cur]).Flat("uV", V[cur]).Flat("uS", S[cur]).Flat("uDepth", dtex)
                 .V("uPartDim", new Vector4(PerRow, Rows, 0f, seed))
@@ -446,7 +504,7 @@ namespace SmokeLab
                 .V("uFrom", from)
                 .V("uCamPos", new Vector4(cp.x, cp.y, cp.z, Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad)))
                 .V("uCamR", new Vector4(cr.x, cr.y, cr.z, (float)front.width / Mathf.Max(front.height, 1)))
-                .V("uCamU", frame.DirToWin(t.up))
+                .V("uCamU", At.DirToWin(t.up))
                 .V("uCamF", new Vector4(cf.x, cf.y, cf.z, cam.nearClipPlane))
                 .V("uDots", new Vector4(Mathf.Max(Earth ? Tune.EarthDotsSpread : Tune.SeaDotsSpread, 0f), Mathf.Max(Tune.EarthDotsPowderFaces, 0f), Mathf.Max(Tune.EarthDotsLeast, 0.1f), Mathf.Max(Tune.EarthDotsShutter, 0f)))
                 .V("uDotsK", new Vector4(Mathf.Max(Earth ? Tune.EarthPartsOptic : Tune.SeaPartsOptic, 0f), rhoP, front.height, front.width))
@@ -459,7 +517,7 @@ namespace SmokeLab
                 .V("uDotsO", occ).Flat("uBins", bins != null ? bins : Texture2D.blackTexture)
                 // (p226b) lit as the smoke round it: the window's sun depth, the smoke's phase function and its split
                 .Tex("uLv", L.Lv)
-                .V("uLightLo", new Vector4(frame.Sim.Origin.x, frame.Sim.Origin.y, frame.Sim.Origin.z, L.Lv != null ? 1f : 0f)).V("uLightBox", frame.Size)
+                .V("uLightLo", new Vector4(Low(At).x, Low(At).y, Low(At).z, L.Lv != null ? 1f : 0f)).V("uLightBox", At.Size)
                 .V("uPhase", new Vector4(L.G1, L.G2, L.GMix, 0f)).V("uPhaseB", new Vector4(1f - L.FDelta, L.GStar, 0f, 0f))
                 // (p226c) and the scattered light's solve, which counts them: its light at the smoke's faces (Lighting.PS); a unit
                 // of the dust's optical depth sends albedo (1 - g) of phi / 4 pi where thin, 1 / (1 - g albedo) times that where
@@ -485,9 +543,9 @@ namespace SmokeLab
         public bool FlakeBox(Camera cam, int w, int h, out float x0, out float y0, out float x1, out float y1, out float zn, out float zf)
         {
             x0 = y0 = x1 = y1 = zn = zf = 0f;
-            if (!Flakes || frame == null) return false;
+            if (!Flakes || At == null) return false;
             var t = cam.transform;
-            Vector3 cp = frame.ToFrame(t.position), cr = frame.DirToWin(t.right), cu = frame.DirToWin(t.up), cf = frame.DirToWin(t.forward);
+            Vector3 cp = Here(t.position), cr = At.DirToWin(t.right), cu = At.DirToWin(t.up), cf = At.DirToWin(t.forward);
             float w3 = Mathf.Pow(Mathf.Max(W, 1e-3f), 1f / 3f);
             Vector3 wind = wins.Count > 0 ? wins[wins.Count - 1].Sim.WindAmb : Vector3.zero;
             wind -= Vector3.Dot(wind, up) * up;
@@ -526,35 +584,45 @@ namespace SmokeLab
         /// </summary>
         public void DrawFlakes(Camera cam, RenderTexture col, RenderTexture zt, Texture depth, Vector4 dpar, Vector4 rect, Vector4 pic, float zn, float zf)
         {
-            if (!Flakes || frame == null || frame.Light == null) return;
+            if (!Flakes || At == null || At.Light == null) return;
             var t = cam.transform;
-            var L = frame.Light;
-            var sim = frame.Sim;
+            var L = At.Light;
             Texture dtex = depth != null ? depth : Texture2D.whiteTexture;
-            Vector3 cp = frame.ToFrame(t.position), cr = frame.DirToWin(t.right), cf = frame.DirToWin(t.forward);
+            Vector3 cp = Here(t.position), cr = At.DirToWin(t.right), cf = At.DirToWin(t.forward);
             float per = Mathf.Clamp(Mathf.Round(Tune.SeaFlakesPer), 1f, 64f);
-            Vector3 size = frame.Size;
             // each parcel's light, once for all its flakes: the open sky's and the sea's all round where no solve is given
             Vector3 sunW = L.SunDir, upW = up;
             float sea = Mathf.Max(Vector3.Dot(sunW, upW), 0f) * Tune.SeaFlakesSeaAlbedo / Mathf.PI;
             Vector3 round = 0.5f * (0.5f * (L.SkyZen + L.SkyHor) + sea * L.SunE);
-            flakeLight.Flat("uP", P[cur]).Flat("uV", V[cur])
-                .Tex("uLv", L.Lv != null ? L.Lv : none).Tex("uPS", L.PS != null ? L.PS : none).Tex("uSD", sim.SprayD0 != null ? sim.SprayD0 : none)
-                .V("uLightLo", new Vector4(sim.Origin.x, sim.Origin.y, sim.Origin.z, L.Lv != null ? 1f : 0f))
-                .V("uLightBox", new Vector4(size.x, size.y, size.z, sim.H)).V("uSunDir", L.SunDir)
+            // (session 615: from every box of its nest it has drops laid in, the finest first; the one it was laid by may be gone by now)
+            flakeLight.Flat("uP", P[cur]).Flat("uV", V[cur]).V("uSunDir", L.SunDir);
+            int n = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                var x = Of(i);
+                if (x == null || x.Light == null || x.Light.Lv == null || x.Sim.SprayD0 == null || !laid.Contains(x)) continue;
+                Vector3 o = Low(x), z = x.Size;
+                flakeLight.Tex(LvN[n], x.Light.Lv).Tex(PsN[n], x.Light.PS != null ? x.Light.PS : none).Tex(SdN[n], x.Sim.SprayD0).V(LoN[n], new Vector4(o.x, o.y, o.z, 1f)).V(BoxN[n], new Vector4(z.x, z.y, z.z, x.Sim.H));
+                n++;
+            }
+            for (; n < 3; n++) flakeLight.Tex(LvN[n], none).Tex(PsN[n], none).Tex(SdN[n], none).V(LoN[n], Vector4.zero).V(BoxN[n], Vector4.one);
+            flakeLight
                 .V("uRound", new Vector4(round.x, round.y, round.z, L.PS != null ? 1f : 0f)).V("uCamAt", cp).I3("uRes", PerRow, Rows, 0)
                 .RunFlat(flakeL0, flakeL1);
             flakes.Flat("uP", P[cur]).Flat("uV", V[cur]).Flat("uDepth", dtex).Flat("uL0", flakeL0).Flat("uL1", flakeL1)
                 .V("uPartDim", new Vector4(PerRow, Rows, 0f, seed))
                 .V("uCamPos", new Vector4(cp.x, cp.y, cp.z, Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad)))
                 .V("uCamR", new Vector4(cr.x, cr.y, cr.z, pic.x / Mathf.Max(pic.y, 1f)))
-                .V("uCamU", frame.DirToWin(t.up))
+                .V("uCamU", At.DirToWin(t.up))
                 .V("uCamF", new Vector4(cf.x, cf.y, cf.z, cam.nearClipPlane))
                 .V("uRect", rect).V("uPic", pic)
                 .V("uFlk", new Vector4(per, Mathf.Max(Tune.SeaFlakesSpread, 0f), Mathf.Max(Tune.SeaFlakesLeast, 0.1f), Mathf.Max(Tune.SeaFlakesAlong, 0f)))
-                .V("uFlkB", new Vector4(Mathf.Max(Tune.SeaFlakesFaces, 0f), RhoW, (float)L.Albedo[2], L.ShadowFloor))
+                .V("uFlkB", new Vector4(Mathf.Max(Tune.SeaFlakesFaces, 0f), RhoW, (float)L.Albedo[2], 0f))
                 .V("uFlkC", new Vector4(zn, zf, seaH, Mathf.Max(Tune.SeaFlakesThick, 0f)))
                 .V("uFlkD", new Vector4(1f - L.GEff, Mathf.Max(Tune.SeaFlakesDrawn, 0f), Mathf.Max(Tune.SeaFlakesMost, 0.05f), L.PS != null ? 1f : 0f))
+                .V("uFlkS", new Vector4(Mathf.Max(Tune.SeaStrand, 0f) * Age, g * Age, Mathf.Max(Tune.SeaStrandMost, 0f), Mathf.Max(Tune.SeaStrandThin, 0f)))
+                .V("uFlkN", new Vector4(Mathf.Max(Tune.SeaFray, 0f) * Age, Tune.SeaVeil, Veil, 0f))
+                .V("uFlkM", new Vector4(Mathf.Clamp01(Tune.SeaTuft), Mathf.Max(Tune.SeaTuftGrain, 1f), Mathf.Max(Tune.SeaTuftShare, 0.02f), Mathf.Max(Tune.SeaTuftLong, 1f)))
                 .V("uPhase", new Vector4(L.G1, L.G2, L.GMix, 0f)).V("uPhaseB", new Vector4(1f - L.FDelta, L.GStar, 0f, 0f))
                 .V("uSunDir", L.SunDir).V("uSunE", L.SunE).V("uUp", up)
                 .V("uDepthPar", depth != null ? dpar : Vector4.zero).V("uDepthSize", new Vector4(dtex.width, dtex.height, 0f, 0f))
@@ -567,11 +635,12 @@ namespace SmokeLab
             var k = fly.Flat("uP", P[cur]).Flat("uV", V[cur]).Flat("uS", S[cur]);
             for (int i = 0; i < 3; i++)
             {
-                if (i < wins.Count && wins[i].Sim.SprayD0 != null)
+                var x = Of(i);
+                if (x != null && x.Sim.SprayD0 != null)
                 {
-                    var sim = wins[i].Sim;
+                    var sim = x.Sim;
                     k.Tex(WN[i], sim.Vel).Tex(KN[i], sim.SprayD0).Tex(MN[i], sim.SprayD1)
-                     .V(AtN[i], new Vector4(sim.Origin.x, sim.Origin.y, sim.Origin.z, sim.H))
+                     .V(AtN[i], new Vector4(Low(x).x, Low(x).y, Low(x).z, sim.H))
                      .V(NN[i], new Vector4(sim.Nx, sim.Ny, sim.Nz, sim.RhoAmb * sim.H * sim.H * sim.H));
                 }
                 else k.Tex(WN[i], none).Tex(KN[i], none).Tex(MN[i], none).V(AtN[i], Vector4.zero).V(NN[i], Vector4.one);
@@ -582,7 +651,7 @@ namespace SmokeLab
              .V("uPartUp", new Vector4(up.x, up.y, up.z, rhoA))
              .V("uPartFrom", new Vector4(from.x, from.y, from.z, DepthThrow))
              .V("uPartSpall", spall).V("uPartVent", vent).V("uPartPlume", plume).V("uPartJets", jets).V("uPartBubble", bubble).V("uPartShield", shield)
-             .V("uPartDrop", drop).V("uPartBreak", brk).V("uPartSplash", splash).V("uPartMass", mass)
+             .V("uPartDrop", drop).V("uPartBreak", brk).V("uPartSplash", splash).V("uPartMass", mass).V("uPartSkirt", skirt).V("uPartFine", fine)
              .V("uEarthA", earthA).V("uEarthB", earthB).V("uEarthC", earthC).V("uEarthD", earthD)
              .V("uPartWind", new Vector4(wind.x, wind.y, wind.z, Tune.SeaPartsFeel > 0.5f && Tune.SeaPartsCouple > 0.5f ? dt : 0f))
              // (p235) what each parcel churns of the sea where it comes down, for its foam field
@@ -620,7 +689,8 @@ namespace SmokeLab
         void Check()
         {
             float[] p = Read(P[cur]), v = Read(V[cur]), sv = Read(S[cur]);
-            int n = PerRow * Rows, flying = 0, gone = 0;
+            int n = PerRow * Rows, flying = 0, gone = 0, again = 0;
+            double upAgain = 0;
             double water = 0, hi = 0, wSum = 0, dSum = 0, upMost = 0, downMost = 0;
             var hs = new List<float>(n);
             Vector3d mid = Vector3d.zero;
@@ -632,7 +702,8 @@ namespace SmokeLab
                 if (d == 0f) continue;
                 flying++;
                 var x = new Vector3(p[4 * i], p[4 * i + 1], p[4 * i + 2]);
-                float m = v[4 * i + 3], over = Vector3.Dot(x, up) - seaH;
+                float m = Mathf.Abs(v[4 * i + 3]), over = Vector3.Dot(x, up) - seaH;
+                if (v[4 * i + 3] < 0f) { again++; upAgain += m; }
                 Vector3 vel = new Vector3(v[4 * i], v[4 * i + 1], v[4 * i + 2]);
                 float vu = Vector3.Dot(vel, up);
                 water += m; wSum += m * over; dSum += m * d; mid += (Vector3d)(m * x);
@@ -647,7 +718,7 @@ namespace SmokeLab
             hs.Sort();
             float h50 = hs.Count > 0 ? hs[hs.Count / 2] : 0f, h90 = hs.Count > 0 ? hs[(int)(0.9f * (hs.Count - 1))] : 0f;
             var line = new System.Text.StringBuilder();
-            line.Append((Earth ? "[SmokeLab] an explosive's earth at " : "[SmokeLab] a blast at sea's drops at ") + Age.ToString("F2") + " s: " + flying + " flying, " + gone + " gone of " + n + "; "
+            line.Append((Earth ? "[SmokeLab] an explosive's earth at " : "[SmokeLab] a blast at sea's drops at ") + Age.ToString("F2") + " s: " + flying + " flying (" + again + " splashed up again, " + (upAgain / 1000.0).ToString("F1") + " t), " + gone + " gone of " + n + "; "
                         + (water / 1000.0).ToString("F1") + " t aloft, its middle " + (water > 0 ? wSum / water : 0).ToString("F1") + " m up, half under "
                         + h50.ToString("F1") + " m, 90% under " + h90.ToString("F1") + " m, the highest " + hi.ToString("F1") + " m, the widest " + wide.ToString("F0")
                         + " m out; its drops " + (water > 0 ? 1000.0 * dSum / water : 0).ToString("F2") + " mm by their water; up at " + upMost.ToString("F1") + " m/s at most, down at "
@@ -675,7 +746,7 @@ namespace SmokeLab
                             if (m > 0f)
                             {
                                 dm += m; mist += d0[iv + 1];
-                                dc += (Vector3d)(m * (sim.Origin + new Vector3(x + 0.5f, y + 0.5f, z + 0.5f) * sim.H));
+                                dc += (Vector3d)(m * (Low(w) + new Vector3(x + 0.5f, y + 0.5f, z + 0.5f) * sim.H));
                             }
                             if (K > 0f)
                             {
@@ -689,13 +760,13 @@ namespace SmokeLab
                 // (the parcels inside the window: their water and its middle, their pull and push as the splat lays them)
                 double inside = 0, kp = 0;
                 Vector3d ic = Vector3d.zero, sp = Vector3d.zero;
-                Vector3 lo = sim.Origin, top = sim.Origin + new Vector3(sim.Nx, sim.Ny, sim.Nz) * sim.H, gdt = -g * dtw * up;
+                Vector3 lo = Low(w), top = lo + new Vector3(sim.Nx, sim.Ny, sim.Nz) * sim.H, gdt = -g * dtw * up;
                 for (int i = 0; i < n; i++)
                 {
                     if (!(p[4 * i + 3] > 0f)) continue;
                     var x = new Vector3(p[4 * i], p[4 * i + 1], p[4 * i + 2]);
                     if (x.x < lo.x || x.y < lo.y || x.z < lo.z || x.x > top.x || x.y > top.y || x.z > top.z) continue;
-                    float m = v[4 * i + 3];
+                    float m = Mathf.Abs(v[4 * i + 3]);
                     inside += m; ic += (Vector3d)(m * x);
                     double K = m / (Mathf.Max(sv[4 * i + 2], 1e-4f) + dtw);
                     kp += K; sp += K * (Vector3d)(new Vector3(v[4 * i], v[4 * i + 1], v[4 * i + 2]) + gdt);

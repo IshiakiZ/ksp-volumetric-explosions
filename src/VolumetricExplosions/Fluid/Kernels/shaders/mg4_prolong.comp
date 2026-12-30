@@ -1,0 +1,9 @@
+// The coarser level's correction added to a level's pressure, in a pass of its own: on the wind's own grid that is cheaper than in the sweep after it, which reads each pressure seven times (mg4.glsl).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "mg4.glsl"
+layout(rgba16f, binding = 0) uniform writeonly image3D oP;
+void main() {
+    ivec3 t = ivec3(gl_GlobalInvocationID);
+    if (outsideT(t)) return;
+    imageStore(oP, t, step(vec4(1e-30), texelFetch(uBeta, t, 0)) * pAt4(t));
+}

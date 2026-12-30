@@ -1,0 +1,62 @@
+// (session 613, Tune.PicDots) What is told of each of this frame's lines (dots.glsl), into pictures of their own size: every line is asked for by the thirty-six pixels round it, and all this is the same for them.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "dots.glsl"
+uniform ivec2 uRes;
+uniform sampler2D uNow, uNowAt;     // the lines: their light, what shows through; how deep their smoke lies (g), what its shadow leaves of the scene (b), how far off it is (a)
+uniform sampler2D uKeptC, uKeptAt;  // the samples kept
+uniform float uScale;               // the kept light's unit
+uniform vec3 uDrift;                // how far the air outside every window has gone since the last picture (m)
+uniform int uNumWin;
+#repeat W 8
+uniform sampler3D uVel$W;
+uniform vec3 uLo$W, uBox$W;
+uniform float uWent$W;              // its air's own time since the last picture, s
+uniform float uPart$W;              // the share of what its last step changed that this picture takes
+#endrepeat
+layout(rgba16f, binding = 3) uniform writeonly image2D oLit;       // its light in the kept light's unit, and what the smoke itself lets through
+layout(rgba32f, binding = 0) uniform writeonly image2D oLine;      // how far off its smoke is (m; 0: none), how much there is to see, how far the line went (m), how deep the smoke lies and the share of a change to be taken (withPart)
+layout(rgba16f, binding = 1) uniform writeonly image2D oWent;      // how far what is there has gone since the last picture (m); w: what the smoke's shadow leaves of the scene
+layout(rgba16f, binding = 2) uniform writeonly image2D oNews;      // how the line differs from the sample that stood in its very place (w: with 6 added where that was another thing's, 9 where none stood there)
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    ivec2 f = 2 * px + uDot;
+    vec2 at = vec2(f) + 0.5;
+    vec3 rd = wayOf(at);
+    vec4 c = texelFetch(uNow, px, 0), a = texelFetch(uNowAt, px, 0);
+    float left = clamp(a.b, 0.0, 1.0);
+    c = vec4(max(c.rgb, vec3(0.0)) * uScale, left > 1e-4 ? clamp(c.a / left, 0.0, 1.0) : clamp(c.a, 0.0, 1.0));
+    float lum = dot(c.rgb, LUM), much = max(1.0 - c.a, lum / (1.0 + lum)), stop = min(aheadOf(f) / max(dot(rd, uEyeF), 1e-4), 1e6);
+    float dist = a.a < 1e6 && much > 5e-4 ? max(a.a, 0.5) : 0.0, deep = dist > 0.0 ? max(a.g, 0.0) : 0.0;
+    vec3 went = vec3(0.0);
+    float part = 1.0;
+    vec4 news = vec4(0.0, 0.0, 0.0, 9.0);
+    if (dist > 0.0) {
+        vec3 P = uEyeAt + rd * dist;
+        bool found = false;
+#repeat W 8
+        if (!found && $W < uNumWin) {
+            vec3 q = (P - uLo$W) / uBox$W;
+            if (all(greaterThan(q, vec3(0.0))) && all(lessThan(q, vec3(1.0)))) { went = texture(uVel$W, q).xyz * uWent$W; part = uPart$W; found = true; }
+        }
+#endrepeat
+        if (!found) went = uDrift;
+        if (uKept > 0.5) {
+            vec3 s = seenWas(P - went - uWasAt);
+            ivec2 p = ivec2(floor(s.xy));
+            if (s.z > 0.0 && p.x >= 0 && p.y >= 0 && p.x < uWasFull.x && p.y < uWasFull.y) {
+                vec4 v = whole(texelFetch(uKeptAt, p, 0));
+                vec2 o = vec2(p) + 0.5 + placeOf(v) - s.xy;
+                float D = distOf(v);
+                if (v.r > 0.5) {
+                    news = c - texelFetch(uKeptC, p, 0) * vec4(uRe, uRe, uRe, 1.0);
+                    if (kindOf(v) > 0.5 || max(abs(o.x), abs(o.y)) > 1.0 || D <= 0.7 * dist || D >= 1.42 * dist || strange(D, deepOf(v), stopOf(v), stop)) news.a += 6.0;
+                }
+            }
+        }
+    }
+    imageStore(oLine, px, vec4(dist, dist > 0.0 ? much : 0.0, stop, withPart(deep, part)));
+    imageStore(oWent, px, vec4(went, left));
+    imageStore(oNews, px, news);
+    imageStore(oLit, px, vec4(min(c.rgb, vec3(6e4)), c.a));
+}

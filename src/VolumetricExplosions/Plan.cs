@@ -29,6 +29,9 @@ namespace VolumetricExplosions
         public Cause cause;
         public float impact;               // metres a second
         public float fire;                 // kilograms of propellant that burn
+        // (session 612) of what: fuel with its own oxidiser, solid propellant, monopropellant, kilograms; and how much all that went weighed,
+        // tonnes (for a blast with no air round it: Fluid/Lab.cs Airless)
+        public float firePair, fireSolid, fireMono, mass;
         public float radius;               // of the fireball, metres (0: no fire)
         public float reach;                // of the blast itself: dust, sparks, debris
         public float tall;                 // (since 2026-11-19) a building coming down: how high it stood (Cause.Collapse, see Site.Rubble)
@@ -210,6 +213,8 @@ namespace VolumetricExplosions
             double burnsInAir = p.oxygen ? spareFuel * 0.7 * Mathf.Clamp01(p.air * 1.5f) : 0.0;
             double fromPair = pair * 2.222, fromSolid = solid * 0.8, fromMono = mono * 0.4;
             double fire = fromPair + burnsInAir + fromSolid + fromMono;
+            p.firePair = (float)fromPair; p.fireSolid = (float)fromSolid; p.fireMono = (float)fromMono;
+            p.mass = (float)(dry + (fuel + oxidizer + solid + mono + ore) / 1000.0);
             // (p169: apart, for the simulated air; vapour so far is the parts' water and ammonia)
             p.spilt = (float)(spareOxidizer * 0.5); p.gasOut = (float)gas;
             p.wet = (float)(vapour + (hydrogen ? 0.0 : spareFuel - burnsInAir)); p.light = hydrogen ? (float)(spareFuel - burnsInAir) : 0f;
@@ -239,6 +244,7 @@ namespace VolumetricExplosions
                 // Nothing known about the source (another mod's explosion, a building): go by how hard the game says it was.
                 fire = strength > 0.08f ? 1500.0 * Mathf.Pow(strength, 2.2f) : 0.0;
                 dry = 0.2 + strength * 2.0;
+                p.firePair = (float)fire; p.mass = (float)dry;
             }
             else if (fire < 1.0 && charge > 40 && vapour < 1.0)
             {
@@ -269,14 +275,25 @@ namespace VolumetricExplosions
             bool collapse = p.cause == Cause.Collapse;
             if (collapse) { fire = 0.0; vapour = 0.0; p.spilt = p.gasOut = p.wet = p.light = 0f; }
             p.charge = (float)fire;
+            // ((session 615, 2026-12-28) Fuel that goes up less deep than half as far as its own gas pushes the water back (3.38 (W / head)^1/3 m, W a tenth of it as TNT) is
+            // open to the air at once: some of it burns over the sea, the less the deeper. Until then all of a wreck's fire went out where its tanks were three quarters of a
+            // metre under, and none of it a hand higher: the same crash was a white column without a spark or a fireball, by which frame it broke up in.)
+            float opened = 1f;
+            if (p.underwater && p.water && explosive <= 0.0005 && fire > 0.5)
+            {
+                double depth = System.Math.Max(-body.GetAltitude(world), 0.0), bubble = 3.38 * System.Math.Pow(0.1 * fire / (10.3 * System.Math.Max(p.air, 0.05f) + depth), 1.0 / 3.0);
+                opened = Mathf.Clamp01(1f - (float)(depth / (0.5 * bubble)));
+                if (opened > 0.05f) p.underwater = false;
+            }
             if (p.underwater) { vapour += fire; fire = 0; }
             // (A craft that strikes the sea fast bursts as it drives into the water, not on it: most of what would have burnt
             // is under the surface when it goes, and comes up as a column of spray and steam with a smaller fire over it. The
             // faster, the more: from 25 m/s, three quarters by 100. A blast on a craft afloat, or one that only touched the
             // water, keeps its fire.)
-            else if (p.water && p.height < 3f && (p.cause == Cause.Crash || p.cause == Cause.Collision) && p.impact > 25f)
+            else if (p.water && p.height < 3f && (opened < 1f || (p.cause == Cause.Crash || p.cause == Cause.Collision) && p.impact > 25f))
             {
-                p.drowned = Mathf.Clamp((p.impact - 25f) / 100f, 0f, 0.75f);
+                p.drowned = p.cause == Cause.Crash || p.cause == Cause.Collision ? Mathf.Clamp((p.impact - 25f) / 100f, 0f, 0.75f) : 0f;
+                p.drowned = 1f - (1f - p.drowned) * opened;
                 vapour += fire * p.drowned; fire *= 1.0 - p.drowned;
             }
             if (p.vacuum) soot = 0f;                                       // nothing for smoke to form in or hang in
@@ -385,14 +402,15 @@ namespace VolumetricExplosions
             string biome = "";
             try { biome = ScienceUtil.GetExperimentBiome(body, body.GetLatitude(world), body.GetLongitude(world)) ?? ""; } catch { }
             biome = biome.ToLowerInvariant();
+            // ((0.14.4), since 2026-12-27) Where the table below has no colours of its own for the ground, on a world it does not name or where Parallax
+            // paints the terrain, the ground is looked at as it is drawn (GroundLook): the dust is nine tenths of that, as the table's is over
+            // the worlds it names. Not where the top is a living one, whose dust is of the earth under it.)
+            bool living = body.atmosphere && body.ocean && !Dry(biome) && !Icy(biome);
+            if (!living && (!Named(body.bodyName) || GroundLook.Repainted((Vector3)world, (Vector3)(world - body.position).normalized)) && GroundLook.At(body, world, out Color drawn)) return drawn * 0.9f;
             if (biome.Contains("ice") || biome.Contains("pole") || biome.Contains("snow") || biome.Contains("glacier")) return new Color(0.72f, 0.74f, 0.78f);
             switch (body.bodyName)
             {
-                case "Kerbin":
-                    if (biome.Contains("desert") || biome.Contains("badlands") || biome.Contains("shore") || biome.Contains("beach")) return new Color(0.50f, 0.42f, 0.28f);
-                    if (biome.Contains("tundra")) return new Color(0.50f, 0.48f, 0.44f);
-                    if (biome.Contains("mountain")) return new Color(0.36f, 0.33f, 0.30f);
-                    return new Color(0.30f, 0.25f, 0.17f);
+                case "Kerbin": return Earth(biome);
                 case "Mun": return new Color(0.33f, 0.33f, 0.34f);
                 case "Minmus": return new Color(0.52f, 0.66f, 0.60f);
                 case "Duna": return new Color(0.55f, 0.27f, 0.14f);
@@ -408,7 +426,88 @@ namespace VolumetricExplosions
                 case "Pol": return new Color(0.60f, 0.55f, 0.35f);
                 case "Eeloo": return new Color(0.70f, 0.72f, 0.75f);
             }
-            return new Color(0.40f, 0.36f, 0.30f);
+            // (A world not named, a planet pack's or Real Solar System's, since 2026-12-27; until then one brown on every one of them. With
+            // air and seas its earth is taken as Kerbin's, whose top may be green and whose dust is not; else the dust is of the
+            // colour its terrain is drawn in there, a little darker: over the named worlds the table's dust is nine tenths of how the
+            // ground looks, and that 0.85 of the terrain's own corner colours (Fragmentation's measure, its Ground.SeenOn).)
+            if (body.atmosphere && body.ocean) return Earth(biome);
+            if (TerrainColour(body, world, out Color own)) return own * 0.77f;
+            return body.atmosphere ? new Color(0.50f, 0.36f, 0.24f) : new Color(0.36f, 0.35f, 0.34f);
+        }
+
+        /// <summary>
+        /// ((0.14.4), since 2026-12-27) How loose the ground is there: grams of fine dust a blast's wind lifts off a square metre of it (x),
+        /// and an engine's jet off it to the kilogram of its gas (y). Nought where it is soil under grass or stone, whose own
+        /// figures the simulated air has (Tune.BlastDust, GroundDust). Sand and dry earth give hundreds of times as much, and a
+        /// dusty world more yet. (Rockets landing on Mars dug 5 to 18 cm out of the ground under them in a second or two, some
+        /// kilograms for each of their gas's, the finest part of which, a tenth or so, stays in the air; a blast over desert sand
+        /// stands on a skirt of dust as wide as the fireball twice over. First flown at 400 and 900 on Duna: eight tonnes of it
+        /// in the air within three seconds of a crash, and pitch dark for a camera 130 m off.)
+        /// </summary>
+        internal static Vector2 Loose(CelestialBody body, Vector3d world, bool paved)
+        {
+            if (paved || body == null || !body.atmosphere) return Vector2.zero;
+            string biome = "";
+            try { biome = (ScienceUtil.GetExperimentBiome(body, body.GetLatitude(world), body.GetLongitude(world)) ?? "").ToLowerInvariant(); } catch { }
+            if (Icy(biome)) return new Vector2(40f, 200f);                              // (snow, blown off the top)
+            if (!body.ocean) return new Vector2(150f, 300f);                             // (Duna, and a planet pack's Mars)
+            // (not the shores: the game calls the grass round the space centre that too)
+            return biome.Contains("desert") || biome.Contains("badlands") || biome.Contains("dune") || body.bodyName == "Eve" || body.bodyName == "Laythe" ? new Vector2(80f, 250f) : Vector2.zero;
+        }
+
+        static bool Named(string world)
+        {
+            switch (world)
+            {
+                case "Kerbin": case "Mun": case "Minmus": case "Duna": case "Ike": case "Eve": case "Gilly": case "Moho": case "Dres":
+                case "Laythe": case "Vall": case "Tylo": case "Bop": case "Pol": case "Eeloo": return true;
+                default: return false;
+            }
+        }
+
+        static bool Dry(string biome) => biome.Contains("desert") || biome.Contains("badlands") || biome.Contains("dune") || biome.Contains("shore") || biome.Contains("beach");
+        static bool Icy(string biome) => biome.Contains("ice") || biome.Contains("pole") || biome.Contains("snow") || biome.Contains("glacier");
+
+        /// <summary>The dust of a world with air and seas, Kerbin's or one like it, by its biome's name.</summary>
+        static Color Earth(string biome)
+        {
+            if (biome.Contains("desert") || biome.Contains("badlands") || biome.Contains("shore") || biome.Contains("beach")) return new Color(0.50f, 0.42f, 0.28f);
+            if (biome.Contains("tundra")) return new Color(0.50f, 0.48f, 0.44f);
+            if (biome.Contains("mountain")) return new Color(0.36f, 0.33f, 0.30f);
+            return new Color(0.30f, 0.25f, 0.17f);
+        }
+
+        static readonly List<Color> corners = new List<Color>(1200);
+        static readonly List<int> indices = new List<int>(7200);
+
+        /// <summary>
+        /// The colour the game gave the world's terrain under a place: its mesh's corner colours (the world's own colour maps and
+        /// noise), found by a look straight down at the terrain's layer. As Fragmentation reads it for its scars. False over water, a
+        /// building or paving, or where the terrain is not there (yet).
+        /// </summary>
+        internal static bool TerrainColour(CelestialBody body, Vector3d world, out Color colour)
+        {
+            colour = Color.grey;
+            try
+            {
+                Vector3 up = (world - body.position).normalized;
+                if (!Physics.Raycast((Vector3)world + up * 60f, -up, out RaycastHit hit, 400f, 1 << 15, QueryTriggerInteraction.Ignore)) return false;
+                var mc = hit.collider as MeshCollider;
+                if (mc == null || hit.triangleIndex < 0 || mc.GetComponent<PQ>() == null) return false;
+                Mesh m = mc.sharedMesh;
+                if (m == null || !m.isReadable) return false;
+                m.GetColors(corners);
+                int n = corners.Count, t = hit.triangleIndex * 3;
+                if (n == 0) return false;
+                m.GetTriangles(indices, 0);
+                if (t + 2 >= indices.Count) return false;
+                int a = indices[t], b = indices[t + 1], c = indices[t + 2];
+                if (a >= n || b >= n || c >= n) return false;
+                colour = (corners[a] + corners[b] + corners[c]) / 3f;
+                colour.a = 1f;
+                return colour.r + colour.g + colour.b > 0.01f;                      // (a quad not yet coloured is black)
+            }
+            catch (System.Exception) { return false; }
         }
     }
 }

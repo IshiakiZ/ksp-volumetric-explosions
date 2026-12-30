@@ -28,6 +28,8 @@ namespace SmokeLab
         public Quaternion Turn = Quaternion.identity;
         public Vector3 Spin;
         public float Reach = 0.5f, Down, Seed;
+        /// <summary>(session 614) Until what age nothing lies in its way: a ray along it found nothing so far on (Flight.FlyBrands).</summary>
+        public float Free;
         /// <summary>The share of its fullest burning now: it flares up in a fifth of a second and dies down over its last two fifths.</summary>
         public float Out { get { return Mathf.Clamp01(Age / 0.2f) * Mathf.Clamp01(2.5f * (1f - Age / Life)); } }
         /// <summary>Heat into the air, W: kerosene's 43 MJ/kg less the third radiated; a solid propellant's 5.5 MJ/kg likewise.</summary>

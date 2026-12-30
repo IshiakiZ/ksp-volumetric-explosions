@@ -21,7 +21,8 @@ WHERE IT WORKS
   did; that path is untried since 0.12.0 on OpenGL and Linux has never been run. How
   finely the air is worked out is simulated_air_quality: auto, as it comes, times the
   graphics card at the main menu and takes the finest level it can run, or none on a card
-  too slow for any. KSP.log says which as each flight starts.
+  too slow for any; two launches in a row slowed by the smoke, and the next flight starts
+  a level lower. KSP.log says which as each flight starts.
 
   The mod has a small library of its own that does the particles' heaviest sums; in this
   download it is the one for Windows. On a Mac and on Linux the mod does those sums with

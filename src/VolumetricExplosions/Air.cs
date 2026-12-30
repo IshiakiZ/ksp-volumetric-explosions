@@ -434,6 +434,10 @@ namespace VolumetricExplosions
             {
                 yield return endOfFrame;
                 if (newborn.Count == 0 && !Warheads.Waiting) continue;
+                // (The simulated air's new boxes are cleared here, and that leaves the last of their pictures as the place everything after it is drawn to
+                // and read from. In the middle of a frame the next camera puts that right; at its end nothing does, and what reads the screen then, a
+                // recorder say, got a picture of 192 by 192 and round it the frame before, upside down: single frames of the films of 2026-12-28.)
+                RenderTexture reading = RenderTexture.active;
                 // By now the game has put each new effect where its explosion is, and the notes on what
                 // blew up are from this same frame, in the same coordinates.
                 try
@@ -465,6 +469,7 @@ namespace VolumetricExplosions
                     if (!complained) Debug.LogError("[VolumetricExplosions] could not set BD Armory's explosion off: " + ex);
                     complained = true;
                 }
+                RenderTexture.active = reading;
             }
         }
 
@@ -829,7 +834,7 @@ namespace VolumetricExplosions
             // 2026-12-19: nor a burning thing's flame said alone, a BD Armory fire's whose soot the tubes took (p146) or a wreck's
             // that Lab.OutsideFire laid so: each took the air's flames out of the picture for a second, a crash's fireball's too)
             if (flame && exhaust.kind != ExhaustKind.Plasma && exhaust.kind != ExhaustKind.Burning
-                && (SmokeLab.Tune.HostFires < 0.5f || exhaust.amount <= 0.001f)) Lab.Flamed();
+                && (SmokeLab.Tune.HostFires < 0.5f || exhaust.amount <= 0.001f)) Lab.Flamed(exhaust);
             bool smoke = false;
             if (exhaust.amount > 0.001f)
             {

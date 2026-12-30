@@ -23,6 +23,21 @@ namespace SmokeLab
                                                             // prototype's cloud only billows like a launch cloud's when it is (proto/pad_look.py)
         public static float DiscAspect = 1.33f;             // the disc's thickness over its radius
         public static float DiscNoise = 0.45f;              // velocity noise in it, as a fraction of the rim speed: lumps of the disc's own size
+        // ((0.14.4), 2026-12-27) The same where there is no pad: a third as thick as it is round, and twice as fast at its rim (no
+        // faster than the window's cells carry); OpenAspect 0: as a pad's, as until then.
+        // (2026-12-28: lower and faster yet, 0.35 and 100 until then; it runs out from under the jet at OpenRun of the landed gas's
+        // own speed, 0: there at once; and in tongues, OpenRag of its radius, 0: a circle)
+        public static float OpenAspect = 0.2f, OpenSpeed = 200f, OpenLumps = 0.6f, OpenTurn = 0.6f, OpenRun = 0.7f, OpenRunMost = 140f, OpenRag = 0.5f;
+        // ((0.14.4), 2026-12-27) 1: loose ground (sand, a dusty world, snow) gives a blast's wind and a jet the dust such ground does
+        // (SmokeFlight.HostLoose, Plan.Loose), and what is said of a load of dust is said of the cubic metre, so that it is seen in
+        // thin air as in thick; 0: every ground a soil under grass, as until then (white steam alone over Duna).
+        public static float LooseGround = 1f, DustDeep = 1f, WorldSky = 1f, BlastThin = 1f;
+        // ((0.14.4), 2026-12-28) and the simulated wind lifts that dust itself wherever it blows hard enough over such ground
+        // (Window.Loosened): kg of fine dust for each kg of sand it moves a metre (0.0001 to 0.05 measured, by the ground), off ground as
+        // loose as 100 of HostLoose.x; and the most the air on the ground takes, g/kg (more in thin air, by FluidSim.Thin: with 300 every
+        // cell of a launch's front on sand was full or empty, and its edge stood in steps of the outer window's 4 m cells; with 8 it is
+        // as thick to the eye, and smooth). 0: laid as rings round a blast, as until then.
+        public static float WindDust = 0.003f, WindDustMost = 8f;
         public static float PadWater = 3f;                  // kg of deluge water met by each kg of exhaust on a launch pad (large pads: 3 to 5)
         public static float PadWaterHeat = 3f;               // kg of pad water per kg of exhaust that is only warmed and runs off, taking its heat
                                                             // with it. A real pad pours 2.5 to 6 kg of water per kg of exhaust in all, the Shuttle's 5
@@ -39,6 +54,14 @@ namespace SmokeLab
         // the high; and the pad cloud's lobes are rounder. ksp/build/run_s151, h60 against q60.)
         public static float QuenchByHeat = 1f;
         public static float PadCarried = 0.35f;             // the part of the water left liquid that stays in the air as fine spray
+        // (session 624) The part of a jet's gas that takes up water where it comes down on the open sea, and how many kilograms of water each of its own meets there: it blows a hollow in it and tears
+        // its sides to spray, white with steam as under a booster that sets down at sea. (A jet of 1.3 MN throws 130 t of water a second at 10 m/s with all of its push; a twentieth of that is some
+        // 14 times its own mass. With half of it in touch with the 3 kg of a pad, the first try, it dried its own spray: wisps.) SeaContact 0: the sea is ground like any other, as until then:
+        // an engine low over the water blew up brown dust.
+        public static float SeaContact = 1f, SeaPour = 12f;
+        // (session 624) What the wind of a jet or a blast tears off the sea's face, by the rule for loose ground (WindDust, off ground as loose as SeaSpume x 100): some 7 g a square metre a second under
+        // 30 m/s a metre up, as the spume of a storm's waves is reckoned at 1 to 10; from SeaSpumeFrom m/s on. 0: none, as until then: an engine more than some 25 m up left the sea under it as it was.
+        public static float SeaSpume = 1f, SeaSpumeFrom = 15f;
         public static float PadVents = 1f;                  // 1 = on a pad with a flame trench (the stock pad's own smoke vents mark its ends) the
                                                             // quenched exhaust leaves through those ends as jets, not all round as a disc: the
                                                             // prototype's cloud then stands up in banks as a launch cloud does (proto/pad_trench.py).
@@ -323,6 +346,28 @@ namespace SmokeLab
         public static float GlowStep = 1f;                  // view.comp uGlowStep (p99): 1 = past its budget a ray keeps the usual step through what glows; 0 = as until 2026-12-04
         public static float GlowKeep = 1f;                  // view.comp uGlowKeep (p100): 1 = smoke too thin to dim its step keeps its own light and a block of it that glows is not empty; 0 = as until 2026-12-04
         public static float GlowSub = 3f;                   // view.comp uGlowSub (p102, p102b, p102d): where smoke may hold a fire, its own light marched at so many points along a march step, each with its own smoke read as a sample is; 1 = at one, as until 2026-12-04
+        // FireBend (p264, session 622): a fire's outline moved about by the lumps' noise, smoke cells on the mean (view.comp fireBend$W): round a pad's fireball the
+        // cells themselves were seen, a flight of steps two metres high. 0 = as until then. FireSmooth: 1 = a fire's thin edge read smooth, as dense smoke is.
+        public static float FireBend = 0.5f, FireSmooth = 1f;
+        // (p265, (0.14.4)) FireSkin: how well a fire's gas is stirred out to its face (Kernels/shaders/skin.glsl): times the speed of eddies as large as the
+        // skin of soot is deep that is seen of it; 0: a fire looks as hot, and radiates, as the gas a cell behind its face. FireStir: the least speed counted
+        // of the eddies a cell across, m/s. FireSkinCools 1: it loses its heat by that skin too.
+        // (1.3: the face of a full rocket's fireball on the pad gives 521, 426 and 315 kW/m2 at .6, 1.2 and 2.2 s, card/facelook.py; real ones' 280 to 400 over those
+        // seconds, research/02. Until then 1,337)
+        public static float FireSkin = 1.3f, FireStir = 0.8f, FireSkinCools = 1f;
+        // (p266) FireAges: that face as patches of all ages, bright cells and dark folds, their ages spread by so much (Kernels/shaders/ages.glsl); 0: one heat all over.
+        // (p271) LumpsYoung: how long a layer of the lumps lives in a young blast's windows, as a share of the blast's age (from 0.12 s up to the 1.2 s it is everywhere else); 0: 1.2 s
+        // there too, and the ball an onion of thin shells.
+        public static float LumpsYoung = 0.55f;
+        public static float FireAges = 0.9f;
+        // (p268) FilmBleed: how much of each colour's light the camera's film takes in as the others' too: what is far over white goes pale, not lemon yellow (composite.comp); 0: none.
+        public static float FilmBleed = 0.08f;
+        // LampPixel (session 622): 1 = a blast's lamp on the game's scene is drawn on everything in its reach, however few lamps the game's settings allow (Lights.cs, Set). 0 = as until then.
+        public static float LampPixel = 1f;
+        // (p267) LampTrue 1: a blast's lamp on the game's own scene as strong as its light is there, in the numbers the game shows its scene by (Lights.cs SetTrue); 0: as until then.
+        public static float LampTrue = 1f;
+        /// <summary>And by night its light counted so many times.</summary>
+        public static float LampNight = 2.5f;
         public static float GlowNear = 0.45f;               // view.comp uGlowNear (p102b, p102c): smoke whose heat over its soot (a thousand kelvin over the air's) is over this is marched finely; 0.45 = only what glows (p102e: with its march 0.2 cost 40 to 60% more than one point a step where 0.45 cost 0 to 15%, and drew no better, ksp/build/run_s188)
         public static float GlowFine = 0f;                  // view.comp uGlowFine (p102c): 1 = such smoke marched in quarter steps, each shaded in full, as dense smoke is (what steps a sixth as long draw, at 2.3 to 2.7 times the cost in a crash's warm smoke, ksp/build/run_s186); 0 = not
         public static float GlowEdges = 2f;                 // view.comp uGlowEdges (p102e): 1 = where smoke is read with one look, its own light marched from one plane of cell centres to the next and summed exactly between them (the sieve p102d left on a thin flame, ksp/build/run_s187); 2 = and no piece over a third of a cell (a lone burning cell 2% dim, not 5%: ksp/build/sim_glowedges2.py); 0 = as p102d
@@ -764,6 +809,22 @@ namespace SmokeLab
         // ground cast them all. 0: as until now. GroundKeepCheck 1 (tests): each such look made whole as well, at once, and
         // the two compared in the log ("ground kept (p256)").
         public static float GroundKeep = 1f, GroundLooks = 1f, GroundKeepCheck = 0f;
+        // ---- (0.14.4, session 612) a blast with no air round it, or next to none (Airless.cs)
+        public static float Airless = 1f;              // 1: such a blast is the airless engine's; 0: the older particles', as until then (a control)
+        public static float AirlessDug = 130f;         // kilograms of loose ground a megajoule throws up on the Mun (Shape: a 10 t craft at 100 m/s, 50 MJ, some four tonnes)
+        public static float AirlessFire = 2.4e6f;      // the flash's own light, cd/m2: a propellant's fire at 2,900 K, half as bright as a glowing body so hot
+        public static float FlameTurns = 0.9f;        // (session 615) how much of a tumbling engine's turning its flame goes along with (0: none, as until then: SiteExhaust.cs, Whirled)
+        public static float AirlessFog = 0.8f;        // (session 615) the vapour's own cloud: its greatest speed against the coarser frost's, 160 m/s and more (0: none, all of it a heart and fingers as until then)
+        public static float AirlessFront = 1f;         // (session 616) the dust the gas drives before it along the ground, against what Shape reckons (0: none)
+        public static float GasSound = 1f;             // (session 616) 1: a blast where there is no air is heard as its gas sweeps past the camera (GasSound.cs); 0: the game's bang at the flash, as until then
+        public static float AirlessLamp = 1f;          // how much of its light falls on the game's scene (a lamp of the game's; 0: none)
+        public static float AirlessBlur = 0.3f;        // how far what flies together parts in speed all the same, m/s: its fingers' finest threads blur away by it
+        public static float AirlessIris = 1.3f;        // how many stops the camera closes at the most for a white cloud that fills the view (0: not at all)
+        public static float AirlessClear = 0.9f;       // from within the cloud: out to this share of the way to its middle what flies past is seen thinner (0: as it is)
+        public static float AirlessPixels = 0.6f;      // the most pixels its picture has, millions
+        public static float AirlessSteps = 16f;        // steps along a ray at the high level
+        public static float AirlessComb = 6f;         // the grain of its picture combed out along the lines through its middle, over so many pixels to either side (aircomb.comp; 0: the march's bare picture)
+        public static float AirlessShadow = 1f;        // how much of the scene's own shadows' depth its shadow has
         // (0.14.4, tests) FakeOtherFlames 1: every engine's flame taken for one Waterfall draws (OtherFlames), as on a part with its
         // ModuleWaterfallFX: the air draws no flame of its own for any, its light on the smoke staying. Waterfall is not in the test game.
         public static float FakeOtherFlames = 0f;
@@ -773,10 +834,23 @@ namespace SmokeLab
         public static float FakeHis = 0f, FakeHisEdge = 0.55f, FakeHisThrough = 0.15f;
         public static float HisProbe = 0f;             // (tests, 0.14.4) 1: once a second, the log tells what the clouds' dimming did (Lighting.ProbeHis)
         public static float WeatherOff = 0f;           // (tests, 0.14.4) 1: Natural Weather's clouds not read for the air's smoke behind them (a control)
+        public static float CloudRound = 1f;           // (session 613) 1: and the clouds' own light all round the smoke where the weather mod has measured it (Keystone's Weather.Round); 0: the weather's share of a clear sky's alone
+        public static float CloudColumns = 1f;         // (session 613) 1: and where the weather mod has measured the sun through its clouds on the craft's way, by that (Overhead.At, Keystone's Weather.Measured)
+        public static float CloudLight = 1f;           // (0.14.4) 1: the smoke's light, its shadow and its haze as the weather's clouds leave them (Overhead.cs); 0: a clear day's, as until then
         // (0.14.4) AirHaze: how much of the air between the camera and far smoke is drawn over it (AirBetween.cs: 1 a clear day's,
         // 0 none, as until now). CostMap (tests) 1: the near pass writes what its pixels cost (the log's "march cost a pixel")
         // where it writes where its smoke lies: the general program, no haze and nothing hidden by laid clouds.
+        // (0.14.4) 1: the smoke, laid on after a film has developed the picture (TUFX, driven by Natural Light), is shown at the exposure that film
+        // has opened or closed the picture to (Overhead.FilmOpened); 0: always at the day's, as until then (the control).
+        public static float FilmEye = 1f;
+        // (0.14.4) FlameNight: how many times brighter by night than by day an engine's flame is shown to light the smoke (Window.NightOpen;
+        // 1: as by day, as until then). FlameFar: a flame outside a window lights its smoke as long as its light there is so many hundredths
+        // of a day's sun (a tenth of that by night); 0: not at all, as until then.
+        public static float FlameNight = 48f, FlameFar = 1f;
         public static float AirHaze = 1f, CostMap = 0f;
+        public static float Furnace = 0f, FurnaceGround = 1f;   // (tests, a development build) the smoke in an even light from all round: Window.PrepareLight
+        public static float CloudShown = 1f;                    // smoke lit by clouds shown as they are drawn, not as their light is (0: as their light is): Overhead.At
+        public static float AirVeil = 1f;             // (session 613) how much of the weather's own veil (rain, snow, fog, dust: Natural Light's) lies before the smoke, as it does before all else; 0: none, as until then
         // (p233, 2026-12-18) How sooty propellant burns. The owner, 12-18: "smoke is way too black, normal rocket fuel is
         // never that black" (session 521's pad crash: its smoke's middle 23 of 255, a tenth of it under 5).
         // FireSoot: grams of soot a kilogram of fuel burning in a window makes at Sooty 1 (Window: Sim.SootYield; 60 as until
@@ -1011,6 +1085,10 @@ namespace SmokeLab
         // lattice spacings wide at its start a jet must be to be summed from its integral. JetCheck 1: each sum from the
         // integral checked against the full sum, the worst said in the picture's log line (as dear as JetFast 0).
         public static float JetFast = 1f, JetFastCells = 6f, JetCheck = 0f;
+        // (session 614) JetSumsAll 1: a jet's sums in every frame, as until then; 0: only for a step taken in it (FluidSim.SumsNow).
+        public static float JetSumsAll = 0f;
+        // (session 614) SetAll 1: every value, volume and picture handed to a pass each time it runs, as until then; 0: only what is new (Kernel.Slot).
+        public static float SetAll = 0f;
         // 1 = a jet in flight worked out as a jet in a stream going its own way (p94, Window.SetSources): handed over at
         // its own speed over the air, narrower and further back the faster the rocket flies, its gas made at that speed
         // (research/01_plume_physics.md 4.4b). 0 = as a still jet's, the flight speed taken off afterwards, as until
@@ -1293,8 +1371,38 @@ namespace SmokeLab
         // dim and tan in its shade (session 591); 3 closes the core (592). SeaFlakesPer 16: finer grain, the flakes less like
         // balls (592).
         public static float SeaFlakes = 1f, SeaFlakesPer = 16f, SeaFlakesSS = 2f, SeaFlakesBudget = 8.5e6f, SeaFlakesFaces = 3f, SeaFlakesMost = 1f,
-                            SeaFlakesLeast = 0.7f, SeaFlakesSpread = 0.6f, SeaFlakesAlong = 0.03f, SeaFlakesDrawn = 0.03f, SeaFlakesThick = 3f,
+                            SeaFlakesLeast = 0.7f, SeaFlakesSpread = 0.6f, SeaFlakesAlong = 0.03f, SeaFlakesDrawn = 0.06f, SeaFlakesThick = 3f,
                             SeaFlakesWide = 30f, SeaFlakesHigh = 55f, SeaFlakesSeaAlbedo = 0.06f;
+        // (session 615, 2026-12-28) SeaTuft 1: a flake is a torn tuft of spray, SeaTuftGrain samples its finest grain, SeaTuftShare of its radius its grain where that is more, SeaTuftLong times as long as
+        // wide along the way of a fast one; lit as the face of the water about it. 0: a round lump with a face of its own (popcorn). (SeaFlakesDrawn 0.03 until then.)
+        public static float SeaTuft = 1f, SeaTuftGrain = 2.2f, SeaTuftShare = 0.16f, SeaTuftLong = 3f;
+        // (session 615) SeaStrand: a parcel strung out along its throw by this much of the speed it left at for its time since, no more than SeaStrandMost m; its water no thinner than SeaStrandThin
+        // kg/m3 where it is alone. 0: round. SeaJoin: s a crash's splash waits for more of the same wreck to go up beside it, thrown then as one (0: each its own, the eight last kept).
+        // SeaPartsFor: kg of TNT from which a splash has all its parcels (0: every one has).
+        public static float SeaStrand = 0.06f, SeaStrandMost = 8f, SeaStrandThin = 8f, SeaJoin = 0.1f, SeaPartsFor = 300f;
+        // (session 624) SeaStrike: what a piece of a wreck brings with it as it strikes the sea, this share of its motion's energy as so much TNT (4.2 MJ a kilogram): a battleship's shells, 1.2 t at
+        // some 450 m/s, throw columns 45 to 60 m high (a rule of thumb, no measured figure was found), as the Navy's figures give for a seventh of their energy as TNT. 0: none, as until then: a
+        // piece with nothing in it to burn threw no water here, and the particles laid theirs: smooth white lumps, in blocks of dots, lying on the sea all round a crash. SeaStrikeLeast: kg of TNT
+        // under which one that falls where no window stands has none made for it.
+        public static float SeaStrike = 0.15f, SeaStrikeLeast = 0.03f;
+        // (2026-12-29) SeaFray: a strand's drops part across its way by this much of the speed it left at, times the time since (0: a strand keeps its width: icicles by the time it comes down); SeaVeil: how much of a
+        // flake of what has parted is water (its faces kept, so that much wider: its price goes as one over it).
+        public static float SeaFray = 0.008f, SeaVeil = 0.6f;
+        // (2026-12-29) SeaSoft: how far a splash's water is a veil in the end (0: never), coming from SeaSoftFrom to SeaSoftFull of the time water thrown as high as the splash stands takes to its top
+        // (sqrt(2 h / g), h = 30 W^1/3 m); SeaSoftWide, SeaSoftLong: how far that is spread, of that height, across and along the way up (a normal's deviation).
+        // 1.2 such times later all of it is, spread SeaRainWide and SeaRainLong: rain.
+        public static float SeaSoft = 0.8f, SeaSoftFrom = 0.35f, SeaSoftFull = 1.1f, SeaSoftWide = 0.004f, SeaSoftLong = 0.014f, SeaRainWide = 0.01f, SeaRainLong = 0.04f;
+        // (2026-12-29) What a blast at sea's flying drops shed as mist falls out of the air by its load: of drops of every size at once x g/kg over SeaMistHang is x / (1 + x t / SeaMistFall)
+        // after t s (as dust falls, react.comp): SeaMistFall g/kg times seconds; 0 = it hangs until it dries.
+        public static float SeaMistFall = 400f, SeaMistHang = 0.05f;
+        // (2026-12-29) The drops wet the air they fall through towards its saturation and cool it by what dries into it: SeaPartsWet m/s times the light their faces stop, m2 a m3 of air, of what
+        // is missing a second (Ranz and Marshall's drops of 1 to 4 mm falling at their own speed: 0.8 to 1.05). Without, the dry air of a fair day dried all the mist in seconds, and the air
+        // under a falling column, which real spray makes cold and heavy, stayed as light as the rest.
+        public static float SeaPartsWet = 0.85f;
+        // (2026-12-29) What comes down on the sea faster than SeaPartsSkirtFrom m/s splashes up again: SeaPartsSkirt of its water (all of that 15 m/s over it), at up to SeaPartsSkirtUp of its
+        // speed, in drops SeaPartsSkirtDrop m across. The mist of its splash is thrown up to SeaPartsMistUp of the height its speed would take it back to, SeaPartsMistMost m at most. Of a
+        // parcel broken too fine to fall SeaPartsFine is mist (1, 0, 0 and 0: as until then).
+        public static float SeaPartsSkirt = 0.04f, SeaPartsSkirtFrom = 6f, SeaPartsSkirtUp = 0.5f, SeaPartsSkirtDrop = 0.002f, SeaPartsFine = 0.01f, SeaPartsMistUp = 0.25f, SeaPartsMistMost = 12f;
         // (p254, for tests) SeaFlakesProbe 1: at a blast's 0.5, 1, 2, 3, 4, 6 and 8 s its flakes' samples are read back (slow) and
         // logged, how many are covered and their light (Flight.ProbeFlakes).
         public static float SeaFlakesProbe = 0f;
@@ -1390,6 +1498,11 @@ namespace SmokeLab
         // (Off since session 566: all its saving was in the windows on the ground, whose smoke it changed, p244e; on again
         // when the air's mixing no longer goes by the length of its steps.)
         public static float UnseenPace = 0f, UnseenWiden = 1.3f;
+        // (session 613, 2026-12-28) A window with nothing feeding it is stepped no oftener than its smoke, going at twelve metres a second,
+        // takes to go so many of the picture's pixels at the box's nearest point, nor seldomer than its longest step, and no more than one
+        // such window a frame. Nobody can see so little. A climbing rocket's launch cloud, a kilometre down and more, was stepped sixty times
+        // a second in each of its three windows, and with the trail drawn as one body that was most of what a climb cost. 0 = off.
+        public static float FarPace = 0.4f;
         // (p244c, 2026-12-19) A nest is stepped at its pace only once nothing has fed it for so many seconds (Window.Quiet: a
         // source, a burning fragment's or lump's laying, a take from a window being fed). A blast's own sources last a
         // fifth of a second; its fireball, laid by then, goes on growing and burning for twenty, and paced from 0.2 s on
@@ -1643,6 +1756,13 @@ namespace SmokeLab
         // 1: the room a fallen building's dust is reckoned from is no more than the ground it really stood on allows
         // (Lab.Blast, Razing.Area): a tank 44 m long and 6 wide is not a hall 44 m square. 0: as until 2026-12-02.
         public static float CollapseShare = 1f;
+        // ((0.14.4), 2026-12-29) What comes down from a height z lands with that fall in it, and lands later the higher it stood: the breaking,
+        // and with it the dust, grows as the square of the time and is at its most when the top comes down. CollapseRise: the share of a
+        // collapse's time by which its dust and the air it presses out have come to their full (0: at once, as until then: the launch pad's own
+        // mound, wrecked by the blast over it, laid an even round bank of dust 78 m across beside the fireball from one frame to the next).
+        // CollapseRag: how far its dust goes out in tongues, of its radius (0: a circle). And where something burns there the sheet
+        // leaves the wind alone: it held the lowest eight metres round a pad's fireball at a walk for two seconds.
+        public static float CollapseRise = 0.6f, CollapseRag = 0.5f;
         // Steelwork coming down (a tank, a tower, a pole, a dish: Razing.Steel) grinds nothing: what its fall raises
         // from the ground, this share of a concrete building's dust. 1 = as until 2026-12-02.
         public static float SteelDust = 0.1f;
@@ -1807,6 +1927,9 @@ namespace SmokeLab
         // 20 C, holds some 8 g/m3, and a dense mist near the hole has several times that in drops). 0: each droplet as if alone in
         // clean air, as p153.
         public static float LeakSat = 1f;
+        // ((0.14.4)) WakeIn: how fast the wake of a craft a torn tank pours into draws in the air beside it, against the wake's own speed:
+        // 0.1 for a jet's edge, about twice that measured in the wakes of bluff bodies (Tubes.FeedLeak)
+        public static float WakeIn = 0.2f;
         // (p154, 2026-12-06) ArmoryNukes 1: a BD Armory nuclear explosion (and any the explosions mod makes: Air.LayNuke) is this
         // engine's: its cloud and stem are simulated in a chain of windows of its own (Flight.Nuke, AssignNuke), and the old engine
         // keeps only its flash (the lamp, the blast wave's ring, the Wilson cloud: what is not the air's slow motion); 0 = the old
@@ -2155,6 +2278,24 @@ namespace SmokeLab
         // the trail windows let go sooner under it (session 475, p219b).
         public static float ClimbTubes = 1f, ClimbTubeR0 = 7f, ClimbTubeK = 2f, ClimbTubeLife = 300f, ClimbTubeCell = 32f, ClimbTubeRamp = 0f;
         public static float ClimbTubeCool = 120f, ClimbTubeThin = 1000f;
+        // (session 613, 2026-12-28) 1 = the flown craft's trail is one body from where it leaves the standing window (ClimbTrail.cs,
+        // body.comp): no follower, no outer or trail windows climb with it, and no tube. 0 = as until then. It takes over from
+        // BodyFrom m/s on (a craft that hovers or creeps up has its smoke about it: windows), where another mod draws the flames.
+        // BodyThin: no trail in air thinner than so many Pa. Its shape, all in radii: BodySkin how far the largest lumps push its face
+        // out, BodyBill how large they are, BodyFall the power by which smaller ones are lower, BodyLeast the least one drawn
+        // (pixels); BodyWander and BodySwell how far its middle strays and how much it swells, over some BodyWave radii; BodySoft and
+        // BodySoftOld how soft its face is, young and minutes old. Its width by age, out of the physics (ClimbTrail.Width): BodyPush
+        // how much air a jet's wake draws in for its speed, BodyLift a line of warm air's, BodyEddy the air's own eddies (m2/s).
+        // BodyShear: how much the wind changes with height, m/s.
+        public static float ClimbBody = 1f, BodyFrom = 25f, BodyThin = 60f, BodySkin = 0.95f, BodyBill = 1.2f, BodyFall = 0.65f, BodyLeast = 2f, BodyStand = 0.85f;
+        public static float BodyWander = 0.40f, BodySwell = 0.16f, BodyWave = 4f, BodySoft = 0.05f, BodySoftOld = 0.35f;
+        // (session 614) BodyHold 1: what is some seconds old of it worked out whole in every fourth frame and carried on between. BodyTile: the
+        // tiles its pieces are sorted into for the picture, pixels (64, or 32 as until then).
+        public static float BodyHold = 1f, BodyTile = 64f;
+        // BodyGlow: how much of the light its engines' flame throws reaches the smoke's outside.
+        public static float BodyPush = 0.10f, BodyLift = 0.30f, BodyEddy = 0.25f, BodyShear = 2.5f, BodyGlow = 1f;
+        // (session 615) BodyFires: how much of a blast's fire's light the trail takes beside it (SceneLights.Fires); 0 = none, as until 2026-12-28.
+        public static float BodyFires = 1f;
         // (p219, 2026-12-18) 1 = the climb's tube takes the trail over from the trail windows as they had it (Tubes.TakeFrom): each
         // awake trail window, every ClimbTubeTakeEvery seconds while it is neither fading in nor being retired, has its light's
         // optical volume read back (AsyncGPUReadback, the level whose cells are the window's own) and each climb node inside it,
@@ -2188,6 +2329,9 @@ namespace SmokeLab
         public static float TubeSamples = 6f;
         // (p143) The most segments a pixel looks at, nearest first (each tile's list is cut there too).
         public static float TubeMost = 48f;
+        // (0.14.4) TubesWhole 1: with the windows' smoke drawn by dots, the missiles' trails and the streams out of torn tanks are drawn by themselves with a line through every pixel and laid into it after (tubelay.comp); 0: with
+        // that smoke's lines, one for each two by two pixels a frame. TubeFires: how much of the light of engines' flames and of blasts' fires near them falls on them (0: none, as until then: grey beside the flame).
+        public static float TubesWhole = 1f, TubeFires = 1f;
         // (p220) A trail's nodes passed over (the segments either side of them joined) while the stretch from the last node kept
         // runs no more than so many pixels on the picture: a far trail, or one seen end on, then fits a tile's list (TubeMost)
         // instead of losing its farther part there. 0: every node drawn.
@@ -2229,6 +2373,8 @@ namespace SmokeLab
         public static float TubeWiden = 1.5f;
         public static float TubeFill = 1f;
         public static float TubeEdge = 2.2f;
+        // ((0.14.4)) TubeRim: how much of the face's radius its smoke thins out over (never less than a pixel and a fifth of the picture): a dense stream's outline was a cut, in steps of a pixel.
+        public static float TubeRim = 0.08f;
         public static float TubeEdgeFrom = 8f;
         public static float TubeEdgeTo = 40f;
         public static float TubeEdgeOld = 3.5f;
@@ -2280,6 +2426,20 @@ namespace SmokeLab
         // been, as wide and as high as the building: a source of one shape filled to one load is that shape. Off until
         // it is laid as what falls sheds it, ragged and thin.)
         public static float CollapseShroud = 0f;
+        // (session 613, Flight.InNest) A blast is taken by the nest that stands there already, a launch pad's, where one of its outer windows
+        // has room for its fireball (BlastNestRoom times its width, each way) in cells no more than so many times those of the window it
+        // would get; 0 = always a window of its own, which throws the finer ones there away, as until 2026-12-28. The finer ones the ball
+        // would come to go over to that window within GoOver seconds (Flight.GoOver, Window.Going): at once. ((session 615) .45 until 2026-12-28.
+        // A finer window is drawn wherever it is, and this one no longer holds what burns: for a third of a second its empty air stood
+        // before the middle of the ball, which came out hollow at first and then with square sides, ksp/build/reel/nb456.jpg. The launch's
+        // smoke in cells twice as large from one frame to the next is not seen beside the flash, db12_smoke.jpg.)
+        public static float BlastInNest = 1.35f, BlastNestRoom = 1.8f, GoOver = 0.02f;
+        // (session 615) 1 = a fireball's window comes before other nests' outer windows (Flight.ComesFirst), and no follower is begun for a wreck in it; 0 = as until 2026-12-28.
+        public static float BlastFirst = 1f;
+        // (session 615) 1 = what a craft's trail throws down through the top of the launch's window is laid into it there (ClimbTrail.Pour); 0 = as until 2026-12-28: it ran down into nothing.
+        public static float TrailPours = 1f;
+        // And a window with room for a ball takes it only with its middle so many times the ball's width inside its sides (Flight.Within; 0 = anywhere in it).
+        public static float BlastFits = 0.55f;
         // 1: the pressure solve's sweeps are relaxed by Chebyshev's schedule, two before and three after on each level and
         // five on the coarsest, whose densities are the harmonic mean of the finer level's (FluidSim.VCycle); 0: three and
         // three and twenty-four at 0.857 and the plain mean, as until 2026-11-30.
@@ -2416,6 +2576,38 @@ namespace SmokeLab
         // time, and the spares made the window's own, as until session 384. NestShare's ten or so takes a frame cost a
         // millisecond of the graphics card's each frame the nests met, whole-window passes over windows they meet in a tenth of.
         public static float BoxTakes = 1f;
+        // (session 613, 2026-12-28) 1 = the passes that carry and burn a window's smoke (cons, advect_scalar, holdsum, react: two thirds of a step's time on the
+        // card, over every one of its smoke cells) do nothing in the blocks of eight cells a side that hold nothing, are near nothing and make nothing
+        // (busy.comp, busywide.comp, idle.glsl, FluidSim.FindBusy); 0 = they work on every cell, as until now. What counts as something: so much smoke (BusySmoke,
+        // g/kg of soot; three times it of white and drops, ten of dust), so many kelvins (BusyHeat) or so much damp (BusyDamp, g/kg) off the air's own. In air
+        // near its dew point, whose lifting alone makes cloud, a block whose air goes up or down counts as well.
+        // (session 614, 2026-12-28) BusyTight 1 = and in those blocks only the cubes of four cells a side that lie within the air's way in the step of a cube of two cells that holds
+        // something (a blast's map marked two fifths of its window's cells, eight cells round everything, though its air went a third of a cell a step: a fifth now); 0 = whole blocks and all round them.
+        // ReactBare 1 = the burning's pass is done, after the mixing, with cool air that holds nothing to burn or to fall.
+        public static float Busy = 1f, BusySmoke = 1e-5f, BusyHeat = 0.2f, BusyDamp = 0.04f, BusyTight = 1f, ReactBare = 1f;
+        // (session 614) KeepWay 1 = the carrying's second stage takes the paths the first one traced (advect_scalar.comp uWay); 0 = traces them again.
+        // PackedP 1 = the pressure is solved four cells of a row at a time (mg4.glsl), the same answer; 0 = a cell at a time.
+        public static float KeepWay = 1f, PackedP = 1f;
+        // (session 613, 2026-12-28) 1 = the smoke's picture is drawn by dots: one line of sight for each two by two pixels a frame, through another of the four each
+        // frame, the pixels kept and carried along with their own smoke between (Dots.cs); 0 = every pixel every frame, as until then. DotLines: the most lines a
+        // kept pixel is the mean of; DotWiden: how far past what this frame's lines round it saw it may stand, in shares of their spread; DotSpread: what lines
+        // spread from beside count for where nothing kept can be used; DotCalm: how far fine detail is let go where the lines keep finding something else than was kept; DotStepK: their march's step in smoke cells (StepK's);
+        // DotPix: how wide the march takes a line for, in the picture's pixels (no step is shorter than 1.25 of that, smoke cells under .6 of it give way to coarser ones). DotShift 1: the smoke between two states of its air is drawn as far on as its wind has carried it, air over
+        // DotFastest m/s (a jet, which is fed on) as if that fast; and the windows are then stepped and lit DotRate times a second at the most (0: as often as the level's stepRate says).
+        // DotRamp 1: what such a step changed of the light, all over a place, comes in evenly over the pictures until the next (dotkeep.comp); DotFlash 1: but a flash, as much as the light there itself, at once. DotOuter: a window of
+        // cells twice as large is stepped 2 to this power times as seldom (0: as often), its smoke going half as many of them in the same time.
+        // DotTrust 1: kept samples give way where they foretell the new lines much worse than the lines beside do.
+        // (a test, development builds) DotsBoth 1 = each frame's smoke drawn both ways, the middle half of the screen by dots on the left, whole on the right
+        public static float DotsBoth = 0f;
+        /// <summary>(session 614, 2026-12-28) The picture pass as a compute program over real 3-D textures (Volumes.cs), where the card can: the same picture in a third of
+        /// its time. 0: drawn from the atlases as until then.</summary>
+        public static float PicCard = 1f;
+        // (session 614, 2026-12-28) The smoke's picture has no more lines than give a cell of the finest smoke in view PicCells pixels (0: the screen's own, as until then), no fewer than PicLeast nor than one in PicLarge of the
+        // screen's; PicRound pixels to the radius of a craft's own dense trail, whose billows are drawn finer than any cell (Flight.FineLines).
+        public static float PicCells = 5f, PicLeast = 540f, PicLarge = 2.7f, PicRound = 40f;
+        public static float PicDots = 1f, DotLines = 4f, DotWiden = 0.35f, DotSpread = 0.35f, DotCalm = 1f, DotStepK = 1.5f, DotPix = 1f, DotShift = 1f, DotFastest = 60f, DotRate = 30f, DotRamp = 1f, DotOuter = 0.5f, DotTrust = 1f, DotFlash = 1f;
+        // (a test) 1 = the map is made, the passes work on every cell all the same, and the log says what the blocks they would have left alone came to hold
+        public static float BusyCheck = 0f;
         // (session 387) A window takes from the others (TakeFrom, and NestShare's takes) only in the frame before its step, or
         // when it is new or newly drawn in front of another (Flight.TakesNow). 0 = every frame its finer one changed, as before.
         public static float TakeOnTurn = 1f;
@@ -2460,6 +2652,14 @@ namespace SmokeLab
         // window, where the seams were made (session 504), the same to 2 % and no seam seen; a launch (507) the same; no
         // cost. On by default from 2026-12-18.
         public static float SeamHeld = 1f;
+        // (session 624) 1 = through such a seam only the cells that lie wholly on the other window's side are held as taken; the
+        // layer at the seam, whose faces are partly one window's and partly the other's, is this window's own to work out
+        // (seamheld.glsl). 0 = held too, as until then: the wind's jump across the seam counted there as the gas's swelling, in
+        // both windows, and nothing ever closed it. A rocket crashed into the sea with its great fire bursting on the seam half
+        // way between two 2 m windows: 72 a second along that plane, winds of 70 m/s away from it on both sides for 11 s and
+        // more, and the soot, dust and spray there made anew again and again: 1,470 t of soot at 25 s, where such a crash
+        // holds 4 kg.
+        public static float SeamWhole = 1f;
         // (p212b, session 438) 1 = a blow's dust (Flight.Thud) whose middle lies outside every window that takes sources, but
         // within its cloud's reach of one, is that window's, its middle moved inside it by as much (MovedInto), rather than
         // given a small nest of its own (SmallAt) that meets that window's air: two windows fewer and no faces of still air
@@ -2493,6 +2693,18 @@ namespace SmokeLab
         // joined 2 m windows' mean westward wind 0.18 to 0.005 m/s, the ground wind the crash alone's, the books within 1 to
         // 2%, no cost; held until the window's next takes, out of holdsum's sums, SharePrune only through a finer window).
         public static float CopySwell = 1f;
+        // (session 616) 1 = a window filled from the others as it was made (Flight.TakeOthers: the coarsest first, the finest last, those too that go
+        // for it) does not take them again at that frame's end (ShareNests, "starts from"), and one that wakes takes them in the order they are drawn in. 0 = as until
+        // 2026-12-28: taken again in the list's order, the finest gone by then. A shuttle's fireball went over from its blast's 3 m window to a new one of 5 m,
+        // and the launch's 4 m outer window's older copy of the ball was laid over it, up to that window's top: a ball with a level edge at 248 m
+        // for two seconds (ksp/build/reel/mv4_left.jpg, mb1_boxes.jpg).
+        public static float FillOnce = 1f;
+
+        /// <summary>
+        /// ((0.14.4), 2026-12-29) How far a blast's burst goes out in lobes, of its radius (0 = a ball, as until then). A tank tears open along its seams, and
+        /// its gas comes out more this way than that. Made in a ball, every fireball was for its first tenth of a second a disc as round and smooth as a lamp.
+        /// </summary>
+        public static float BurstRag = 0.4f;
         // (p207, session 409) 1 = a window taking another frame's window's air (TakeAcross, across.comp) takes its heat as it
         // stands where every window keeps its air's state with height (OneAir): each cell's heat is then its excess over the
         // air at its own height, the same in both. 0 = as since session 384: put over this window's own air by the difference
@@ -2610,6 +2822,8 @@ namespace SmokeLab
         // smooth smoke along a fragment's thin trail. Written 2026-11-30, not flown.
         public static float SoftGive = 1f;
         public static float SolidSoot = 0.2f;               // a solid-propellant blast's soot, as a share of the plan's figure for it (Lab.Blast; 1 = as until 2026-11-30: dark grey)
+        // (0.14.4) ThumpSkirt: the dust of a blow on the ground with nothing burning goes out as a low sheet, its rim at so many times two and a half sevenths of the blow's speed (4 to 20 m/s); 0: a ball of it that hangs, as until 2026-12-28.
+        public static float ThumpSkirt = 1f;
         public static float ThumpHolds = 0f;                // 1: a dust burst sets the wind inside its ball to its stirring alone, as until 2026-11-25 (forces.comp)
         // Cells beyond a face at which a window inside an outer one reads that window's wind, for what comes in through
         // the face (forces.comp). 3 is the outer window's first face of its own, one of its cells out: what arrives at
@@ -2680,6 +2894,18 @@ namespace SmokeLab
         // eddies_onewindow.jpg). Offline (ksp/build/eddy_look.py) a crash cloud's eddies were all under 4 m/s and a pad
         // fire's soot lay 7% where they were over 10: the cap is for rocket jets.
         public static float SgsBlur = 4f, SgsCap = 8f;
+        // ((0.14.4), 2026-12-28; grid.glsl sgsVel) 1: the made-up eddies' noise stands over the ground, not in the window that follows a craft
+        // (0: as until then). (Tried the same night and taken out: where the wind crosses an eddy in less than its life, a noise of its
+        // own every step, for the dust that streams out from under a jet is combed into hairs by one that stands. The hairs stayed as
+        // they were, 4.7 against 5.6, and the billows of a launch on sand came out less round.)
+        public static float SgsStay = 1f;
+        // ((0.14.4), 2026-12-28; cone.glsl) 1: what the ground sends up counts as open to a cloud's faces that look down on it; 0, as until
+        // then: a face's view that ended on the ground was counted closed, and the lower half of a cloud's shaded side was near black.
+        public static float GroundSees = 1f;
+        // ((0.14.4), 2026-12-28; composite.comp, Window.Unfilm) 0: the smoke's darks are shown as light, not pressed down by a film
+        // curve's foot, which nothing of the game's own is shown with; 1, as until then: dust and soot in the shade stood three times
+        // and more as dark as ground and rockets of their colour beside them. (The airless blasts keep it: they were made by it.)
+        public static float FilmToe = 0f;
         public static float Moist = 1f;                     // 0 = no condensation or evaporation: water stays as it was put in
         public static float Tracer = 0f;                    // g/kg of plain white smoke added to every source: it is carried and never evaporates
 

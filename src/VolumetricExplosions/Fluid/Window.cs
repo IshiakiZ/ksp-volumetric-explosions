@@ -35,6 +35,7 @@ namespace SmokeLab
         public float Humidity = 0.65f;
         public float Quiet;                                 // seconds since anything last fed it
         public float Age;                                   // seconds since it was made
+        float landFrom, landLast = -10f;                     // ((0.14.4)) when a jet began to land here on open ground, and when one last did (Tune.OpenRun)
         float ventSaid = -1f;                               // (p164) when its trench ends were last said in the log (test harness)
         public bool Settling;                               // a new follower's window, its light not settled: never drawn in another's place by depth (Flight.Draw, view.comp uDeepOk)
         public bool Parted;                                 // p83: copied from an outer window the follower shared with the standing window (Flight.PartOuters)
@@ -45,8 +46,30 @@ namespace SmokeLab
         public bool PadMix;                                 // (p164c) the standing window or one of its outer windows, with Tune.PadMix: mixed as a blast's are
         public NukeBurst NukeOf;                            // (p154) one of a nuclear explosion's windows (Flight.AssignNuke): its air's state goes with height (UpdateFrame)
         public float FadeIn;                                // seconds over which the picture goes over to it from the coarser window around it (0 = at once)
+        /// <summary>
+        /// (session 613, Flight.GoOver) Being retired by going over to the coarser window around it, which holds its smoke and no longer takes it from
+        /// here: the picture passes to that one from this one's faces inwards over RetireSpan, the way it comes to a new one, and until then this one
+        /// is stepped and lit as ever. (One only retired is neither: it stands still as it was, and is gone from one frame to the next.)
+        /// </summary>
+        public bool Going;
+        /// <summary>(session 613) No coarser window stands round one that goes: its smoke thins where it stands.</summary>
+        public bool Thins;
+        /// <summary>
+        /// (session 615, Flight.ComesFirst) How fine its cells count as where windows of different nests meet (Flight.ByFineness: which of them is drawn, and
+        /// which takes the other's smoke), m; 0 = as they are. A large blast's window counts as finer than the outer windows of another nest that its fireball
+        /// comes to: those are drawn from what they were handed, have no sources of their own, and never hear of it.
+        /// </summary>
+        public float Before;
+        public float Counts { get { return Before > 0f ? Before : Sim.H; } }
         /// <summary>How far the picture has gone over to this window, 0 to 1.</summary>
-        public float Presence { get { return FadeIn > 0f ? Mathf.Clamp01(Age / FadeIn) : 1f; } }
+        public float Presence
+        {
+            get
+            {
+                float come = FadeIn > 0f ? Mathf.Clamp01(Age / FadeIn) : 1f;
+                return Going && !Thins && Retire >= 0f && RetireSpan > 0f ? Mathf.Min(come, Mathf.Clamp01(Retire / RetireSpan)) : come;
+            }
+        }
         public int Fed;                                     // sources this frame
         public bool Due = true;                             // stepped and lit this frame (outer windows take turns)
         public int Level;                                   // 0 for a window with sources; an outer window is one more than what it holds
@@ -79,6 +102,7 @@ namespace SmokeLab
         public int Pass;                                    // which pass of the picture drew it last: 1 the near one, 2 the far one, 0 neither
         public bool LeftAlone;                              // (p210, the tests' log) in the near pass, its box left alone by the far pass then
         public int HeldBy;                                  // (p211) and by which of that pass's windows, a bit a window by its place there (View.FaceHeld)
+        public int Filled = -10;                            // (session 616, Tune.FillOnce) the frame it was filled from the other windows in as it was made (Flight.TakeOthers)
         public int AwakeFrames;                             // (NestShare) frames on end it has been awake: 1 in the frame it is made or wakes
         /// <summary>
         /// The longest step it takes at once, seconds. A fifteenth of a second for cells of 2 m and twice that for
@@ -86,7 +110,26 @@ namespace SmokeLab
         /// coarser cells take the same three cells' worth, so a window that waits its turn, or a slow frame, does not
         /// leave its smoke behind the clock. Never less than it was: a small window's cells are finer than 2 m.
         /// </summary>
-        public float LongestStep { get { return Mathf.Max((1 << Level) / 15f, Sim.H / 30f); } }
+        public float LongestStep { get { return Mathf.Max((1 << Level) / 15f, Sim.H / 30f) * (FarOff ? 1.5f : 1f); } }
+        /// <summary>(session 613, Tune.FarPace) How long its smoke, going at a launch cloud's speed, takes to go so small a part of a pixel in the
+        /// picture, at the box's nearest point, that nobody sees it (seconds); and that being longer than a step need be: it is stepped at that pace
+        /// then, or its longest step's if that is shorter (Flight's windows' state).</summary>
+        /// <summary>(Dots.cs) Its air's clock, as it was drawn (Sim.Time + Since), at the last picture it was in; under nought: in none yet.</summary>
+        public float PicTime = -1f;
+        /// <summary>(session 613, Dots.cs) How long its last step was, s.</summary>
+        public float Took;
+        /// <summary>(session 613, Dots.cs) How much later than its state its smoke is drawn: the time since its last step, s.</summary>
+        public float Since { get { return Mathf.Clamp(Owed, 0f, Retire >= 0f || Asleep ? 0.1f : 0.25f); } }
+        public float Pace;
+        public bool FarOff;
+        /// <summary>Far off, by some kilometres, and nothing of its nest in the camera's view or near it: neither stepped nor drawn (Flight.Look).</summary>
+        public bool OutOfSight { get { return FarOff && !SeenView && Pace > 0.12f; } }
+        /// <summary>How far a place in the game's world is from this window's box, m (0 inside it).</summary>
+        public float Away(Vector3 world)
+        {
+            Vector3 c = ToWin(world), s = Size;
+            return new Vector3(Mathf.Max(0f, Mathf.Max(-c.x, c.x - s.x)), Mathf.Max(0f, Mathf.Max(-c.y, c.y - s.y)), Mathf.Max(0f, Mathf.Max(-c.z, c.z - s.z))).magnitude;
+        }
 
         readonly double lat, lon, alt;                      // the frame's origin: a point on the ground
         Vector3d originW, ex, ey, ez;                       // this frame's place and axes in the game's world
@@ -115,6 +158,41 @@ namespace SmokeLab
 
         /// <summary>The steady wind new windows start with, m/s along the frame's axes (x, z across the ground).</summary>
         public static Vector3 Wind;
+
+        // ---- (session 614) the way the wind has gone, a place every half second for some eight minutes
+        // What hangs in the air is where the wind of all its seconds has carried it. A trail's smoke stood at the wind of now times its age: the weather's wind is said
+        // once a second, and at each word the end of a trail some minutes old went aside by its age times what had changed.
+        const int BlownN = 1024;
+        static readonly Vector3[] blown = new Vector3[BlownN];
+        static long blownAt; static double blownUt = -1.0; static Vector3 blownNow;
+        static int Place(long k) { int i = (int)(k % BlownN); return i < 0 ? i + BlownN : i; }     // (a new game's clock begins at nought)
+        /// <summary>Once a frame, the wind said (Flight.SetWind).</summary>
+        public static void Blow(double ut)
+        {
+            double dt = ut - blownUt;
+            if (blownUt < 0.0 || dt < -0.01 || dt > 120.0)
+            {
+                // (a flight begins, or the clock has leapt: as if it had blown so all along)
+                blownNow = Vector3.zero; blownUt = ut; blownAt = (long)Math.Floor(2.0 * ut);
+                for (int i = 0; i < BlownN; i++) blown[Place(blownAt - i)] = Wind * (float)(0.5 * (blownAt - i) - ut);
+                return;
+            }
+            if (dt <= 0.0) return;
+            Vector3 was = blownNow; blownNow += Wind * (float)dt;
+            for (long to = (long)Math.Floor(2.0 * ut); blownAt < to; ) { blownAt++; blown[Place(blownAt)] = Vector3.Lerp(was, blownNow, (float)((0.5 * blownAt - blownUt) / dt)); }
+            blownUt = ut;
+        }
+        /// <summary>How far the wind has carried what has hung in it for so many seconds, m (the windows' axes, as Wind).</summary>
+        public static Vector3 Carried(float age)
+        {
+            if (blownUt < 0.0 || age <= 0f) return Wind * Mathf.Max(age, 0f);
+            double at = 2.0 * (blownUt - age); long k = (long)Math.Floor(at), first = blownAt - (BlownN - 2);
+            if (k < first) return blownNow - blown[Place(first)] + Wind * (float)(0.5 * (first - at));
+            Vector3 a = blown[Place(k)];
+            if (k >= blownAt) { float f = (float)((at - blownAt) / Math.Max(2.0 * blownUt - blownAt, 1e-6)); return blownNow - Vector3.Lerp(blown[Place(blownAt)], blownNow, f); }
+            Vector3 b = blown[Place(k + 1)]; float g = (float)(at - k);
+            return new Vector3(blownNow.x - a.x - (b.x - a.x) * g, blownNow.y - a.y - (b.y - a.y) * g, blownNow.z - a.z - (b.z - a.z) * g);
+        }
 
         public Vector3 Size { get { return new Vector3(Sim.Nx, Sim.Ny, Sim.Nz) * Sim.H; } }
         /// <summary>Height above sea level of the window's middle, metres.</summary>
@@ -146,6 +224,7 @@ namespace SmokeLab
         {
             Body = body;
             this.lat = lat; this.lon = lon; this.alt = alt;
+            CardLost.Doing("a window of " + nx + " x " + ny + " x " + nz + " cells of " + h.ToString("0.#") + " m");
             Sim = new FluidSim(k, nx, ny, nz, h, 2);
             Sim.Origin = origin; Sim.Ground = origin.y <= 0f;
             // one chemistry for flames and blasts alike (the prototype's explosion set)
@@ -157,16 +236,39 @@ namespace SmokeLab
             UpdateFrame();
         }
 
+        /// <summary>A frame's origin and axes in the game's world now.</summary>
+        static void Axes(CelestialBody body, double lat, double lon, double alt, out Vector3d o, out Vector3d x, out Vector3d y, out Vector3d z)
+        {
+            o = body.GetWorldSurfacePosition(lat, lon, alt);
+            y = (o - body.position).normalized;
+            Vector3d axis = body.bodyTransform.up;
+            x = Vector3d.Cross(axis, y);
+            if (x.sqrMagnitude < 1e-6) { Vector3d other = body.bodyTransform.right; x = Vector3d.Cross(other, y); }
+            x = x.normalized;
+            z = Vector3d.Cross(x, y).normalized;
+        }
+
+        /// <summary>
+        /// (2026-12-29) Where another window's frame begins in this one's, by their places on the body alone (this one may be gone, its
+        /// place in the world no longer kept up). False where their axes stand more than a hundredth apart, as beside a pole.
+        /// </summary>
+        public bool FrameOf(Window o, out Vector3 at)
+        {
+            Vector3d a, x, y, z, b, u, v, t;
+            Axes(Body, lat, lon, alt, out a, out x, out y, out z);
+            Axes(Body, o.lat, o.lon, o.alt, out b, out u, out v, out t);
+            Vector3d d = b - a;
+            at = new Vector3((float)Vector3d.Dot(d, x), (float)Vector3d.Dot(d, y), (float)Vector3d.Dot(d, z));
+            return Vector3d.Dot(x, u) > 0.99995 && Vector3d.Dot(y, v) > 0.99995;
+        }
+
+        /// <summary>(2026-12-29) s for which the mist a blast at sea's drops shed in it still falls out of its air (SprayParts.Lay sets it, Tune.SeaMistFall).</summary>
+        public float MistLeft;
+
         /// <summary>Where the frame is in the game's world now (the world's origin moves with the vessel being flown).</summary>
         public void UpdateFrame()
         {
-            originW = Body.GetWorldSurfacePosition(lat, lon, alt);
-            ey = (originW - Body.position).normalized;
-            Vector3d axis = Body.bodyTransform.up;
-            ex = Vector3d.Cross(axis, ey);
-            if (ex.sqrMagnitude < 1e-6) { Vector3d other = Body.bodyTransform.right; ex = Vector3d.Cross(other, ey); }
-            ex = ex.normalized;
-            ez = Vector3d.Cross(ex, ey).normalized;
+            Axes(Body, lat, lon, alt, out originW, out ex, out ey, out ez);
 
             double h = Altitude;
             double pk = Body.GetPressure(h), T = Math.Max(Body.GetTemperature(h), 60.0);
@@ -176,6 +278,7 @@ namespace SmokeLab
             Sim.Grav = (float)FlightGlobals.getGeeForceAtPosition(originW, Body).magnitude;
             double tc = T - 273.15, es = 610.94 * Math.Exp(17.625 * tc / (tc + 243.04));
             double qs = 622.0 * es / Math.Max(Sim.Pres - 0.378 * es, 1.0);                       // saturation, g of vapour per kg of air
+            Sim.Humid = Humidity;
             Sim.QvAmb = (float)(Humidity * Math.Exp(-Math.Max(Sim.Origin.y + 0.5 * Sim.Ny * Sim.H, 0.0) / HumidFall) * Math.Min(qs, 60.0));
             Light.GroundY = Sim.FloorY - Sim.Origin.y;
             // (p154) A nuclear cloud's window, kilometres high: the air's state with height in it (react.comp), from the game's
@@ -249,6 +352,7 @@ namespace SmokeLab
         }
         /// <summary>The window's low corner in the game's world.</summary>
         public Vector3d CornerWorld { get { Vector3 o = Sim.Origin; return originW + ex * o.x + ey * o.y + ez * o.z; } }
+        internal Vector3d InWorld(Vector3 f) { return FrameToWorld(f); }
         Vector3d FrameToWorld(Vector3 f) { return originW + ex * f.x + ey * f.y + ez * f.z; }
         public Vector3 DirToWin(Vector3 v)
         {
@@ -1437,6 +1541,12 @@ namespace SmokeLab
             return p;
         }
 
+        /// <summary>(session 624) Whether the ground under a point of the window is the sea's surface.</summary>
+        bool SeaUnder(float wx, float wz)
+        {
+            return wetCol != null && wetCol[Mathf.Clamp((int)(wx / Sim.H), 0, Sim.Nx - 1) + Sim.Nx * Mathf.Clamp((int)(wz / Sim.H), 0, Sim.Nz - 1)];
+        }
+
         float GroundTop(float wx, float wz, float radius)
         {
             float floor = Sim.FloorY - Sim.Origin.y;
@@ -1636,19 +1746,48 @@ namespace SmokeLab
             return ne;
         }
 
+        /// <summary>
+        /// ((0.14.4), 2026-12-28, Tune.WindDust) What the wind lifts off the ground under this window, where that is sand or dust
+        /// (react.comp, uRaise): by its pull on the ground (the wind's speed at half a cell over it, in the way a wind falls off towards
+        /// ground two millimetres rough), White's rule for the sand it sets going and so much fine dust to the kilogram of sand gone a
+        /// metre. It takes a wind of 0.22 m/s by its pull on Kerbin, and the more the thinner the air and the heavier the world. A
+        /// crash's outflow, the draught into the foot of its column, an engine thirty metres over a desert: all of it one rule.
+        /// The weather's own wind raises nothing here (it would fill the window to its walls): only what blows half as hard again.
+        /// </summary>
+        Vector4 Loosened()
+        {
+            // ((session 624) and off the sea its spray, by the same rule: x under 0, Tune.SeaSpume)
+            float loose = !(Tune.LooseGround > 0.5f && Tune.WindDust > 0f) || OnPad || Paved && !AtSea ? 0f : AtSea ? 100f * Tune.SeaSpume : SmokeFlight.HostLoose.x;
+            if (loose <= 0f) return Vector4.zero;
+            float pull = 0.4f / Mathf.Log(Mathf.Max(0.5f * Sim.H, 0.1f) / 0.002f), g = Mathf.Max(Sim.Grav, 0.5f);
+            float least = 0.22f * Mathf.Sqrt(g / 9.81f * 1.2f / Mathf.Max(Sim.RhoAmb, 1e-3f)) / pull;
+            float weather = new Vector2(Sim.WindAmb.x, Sim.WindAmb.z).magnitude;
+            if (AtSea) least = Tune.SeaSpumeFrom;
+            return new Vector4((AtSea ? -1000f : 1000f) * Tune.WindDust * (loose / 100f) * 2.61f / g * pull * pull * pull / (Sim.H / Sim.R), Mathf.Max(least, 1.5f * weather + 1f), Tune.WindDustMost * Mathf.Max(Sim.Thin, 1f), 0.35f);
+        }
+
         /// <summary>(p246) The blast whose burst this window's coming step lays as its own, and the seconds of it laid (Flight adds them to
         /// its books when the window steps).</summary>
         public Blast BurstOf;
         public float BurstSecs;
 
+        static readonly List<Blast> claims = new List<Blast>();
+        static bool Bursting(Blast b) { return b.Age <= b.BurstTime + 0.1f; }
+        static readonly Comparison<Blast> ByClaim = (x, y) =>
+        {
+            bool a = Bursting(x), b = Bursting(y);
+            if (a != b) return a ? -1 : 1;
+            int c = y.Mass.CompareTo(x.Mass);
+            return c != 0 ? c : y.Age.CompareTo(x.Age);
+        };
         public void SetSources(List<Jet> jets, List<Blast> blasts, float dt, List<Thump> thumps = null, List<NukeBurst> nukes = null, List<Spout> spouts = null)
         {
             BurstOf = null; BurstSecs = 0f;
-            Sim.Emitters.Clear(); Light.Plumes.Clear();
-            for (int i = 0; i < emitters.Count; i++) { emitters[i].Fan = 0f; emitters[i].Grad = 0f; }   // (p166: only a trench end's jet is a fan; p169e: a sea blast's fountain alone grows its push along it)
+            Sim.Emitters.Clear(); Sim.StirYoung = 0f; Light.Plumes.Clear();
+            for (int i = 0; i < emitters.Count; i++) { emitters[i].Fan = 0f; emitters[i].Grad = 0f; emitters[i].Rag = 0f; }   // (p166: only a trench end's jet is a fan; p169e: a sea blast's fountain alone grows its push along it)
             Sim.SgsGain = Tune.SgsGain; Sim.Moist = Tune.Moist; FluidSim.Budget = Tune.Budget > 0.5f; FluidSim.RoundSmoke = Tune.SmokeRound > 0.5f; FluidSim.RoundShare = Tune.RoundShare > 0.5f; FluidSim.RoundWind = Tune.WindRound > 0.5f; FluidSim.HoldBack = Tune.HoldBack > 0.5f; FluidSim.HoldSigned = Tune.HoldSigned > 0.5f; FluidSim.HoldOpen = Tune.HoldOpen > 0.5f; FluidSim.MadeRoom = Tune.MadeRoom > 0.5f; FluidSim.MacEdge = Tune.MacEdge > 0.5f; FluidSim.VCycles = Mathf.Max(1, Mathf.RoundToInt(Tune.VCycles));
             FluidSim.Pieces = Math.Max(1, (int)Math.Round(Tune.TracePieces)); FluidSim.Mac = Tune.Mac > 0.5f;
-            FluidSim.SgsBlur = Math.Max(0, (int)Math.Round(Tune.SgsBlur)); FluidSim.SgsCap = Tune.SgsCap; FluidSim.JoinFade = Tune.SgsJoinFade;
+            FluidSim.SgsBlur = Math.Max(0, (int)Math.Round(Tune.SgsBlur)); FluidSim.SgsCap = Tune.SgsCap; FluidSim.SgsStay = Tune.SgsStay > 0.5f; FluidSim.JoinFade = Tune.SgsJoinFade;
             Sim.Seg = Tune.OwnGas; Sim.Cons = Tune.Conserve > 0.5f; Sim.SootOx = Tune.SootOx; Sim.Cool = Tune.Cool; Sim.CoolNet = Tune.CoolNet;
             Sim.SegAir = Tune.FlameAir; Sim.Rad = Tune.FlameRad; Sim.SootOxOwn = Tune.SootOxFlame; Sim.Clump = Tune.SootSheets;
             Light.HazeCut = Tune.HazeCut; Sim.OutFar = Tune.OutFar; Sim.Impose = Tune.Impose > 0.5f; Sim.TopLid = Tune.TopLid > 0.5f || (NukeOf != null && Tune.NukeLid > 0.5f); Sim.Ghost = Tune.Ghost > 0.5f; Sim.Visc = Tune.Visc; Sim.GhostV = Tune.GhostV > 0.5f; Sim.FarFaces = Tune.FarFaces > 0.5f;
@@ -1656,8 +1795,11 @@ namespace SmokeLab
             Sim.Inlet = Tune.InletLoss > 0.5f; Sim.Fresh = Tune.FreshAir > 0.5f; Sim.ByMass = Tune.WindByMass > 0.5f; Sim.MassMix = Tune.WindMixByMass > 0.5f; Sim.ImposeSide = Tune.ImposeSide > 0.5f; Sim.ImposeUp = Tune.ImposeUp > 0.5f && !(NukeOf != null && Tune.NukeImposeUp < 0.5f); Sim.TopStill = NukeOf != null && Tune.NukeTopStill > 0.5f; Sim.ImposeSoft = Tune.ImposeSoft; Sim.OutPres = Tune.OuterPressure; Sim.OutTotal = Tune.FaceTotal > 0.5f; Sim.JetRamp = Tune.JetRamp > 0.5f;
             Sim.MixTime = Fire && Tune.FireMixTime > 0f ? Tune.FireMixTime : Tune.MixTime;
             Sim.SolidFill = Tune.SolidFill > 0.5f; Sim.PoolLie = Tune.PoolLie > 0.5f;
-            Sim.DustFall = Tune.DustFall; Sim.DustHang = Tune.DustHang;
+            Sim.DustFall = Tune.DustFall * Sim.Thin; Sim.DustHang = Tune.DustHang * Sim.Thin;
+            Sim.Raise = Loosened();
             Sim.DropFall = SeaRain ? Mathf.Max(Tune.SeaDropFall, 0f) : 0f; Sim.DropHang = Mathf.Max(Tune.SeaDropHang, 0f);       // (p169e)
+            // (2026-12-29: and what a blast at sea's flying drops shed, by its own figures, while it hangs and for a minute after)
+            if (MistLeft > 0f) { MistLeft -= dt; if (!SeaRain) { Sim.DropFall = Mathf.Max(Tune.SeaMistFall, 0f); Sim.DropHang = Mathf.Max(Tune.SeaMistHang, 0f); } }
             Sim.SprayGrey = new Vector4(0f, SeaRain ? Mathf.Clamp01(Tune.SeaSootWash) : 0f, 0f, 0f);       // (p169e, since session 298: SetSpray sets x, z and w)
             Sim.SprayBillow = new Vector4(0f, 0f, 1f, 0.08f);                                                // (since session 300: SetSpray sets it)
             Sim.SpraySpread = new Vector4(0f, 0f, 1f, 0f);                                                   // (since session 301: SetSpray sets it)
@@ -1682,11 +1824,22 @@ namespace SmokeLab
             float sootKg = 0f, allKg = 0f;
             foreach (var b in blasts) if (Burns(b)) { sootKg += b.Sooty * b.Mass; allKg += b.Mass; }
             Sim.SootYield = Tune.FireSoot * (allKg > 0f ? sootKg / allKg : 1f);
+            // (p271, Tune.LumpsYoung: how often the lumps start afresh, by the age of the fire that has burnt here longest)
+            Sim.TcSpan = FluidSim.TcPeriod; Sim.BlastNest = ForBlast;
+            if (Tune.LumpsYoung > 0f)
+            {
+                float oldest = -1f;
+                foreach (var b in blasts) if (b.Age < 30f && Burns(b)) oldest = Mathf.Max(oldest, b.Age);
+                if (oldest >= 0f) Sim.TcSpan = Mathf.Clamp(Tune.LumpsYoung * oldest, 0.12f, FluidSim.TcPeriod);
+                for (var o = Sim.Outer; o != null && o.BlastNest; o = o.Outer) { o.TcAsked = Sim.TcSpan; o.TcAskedAt = Time.time; }
+            }
             // (p137b, Tune.OwnBurnt and FireballStir: in a blast's windows, its fireball's gas as a stirred, sooty ball's,
             // for an explosive's blast, Bang over a half, in its first half minute; the largest such fireball the window holds)
             float ballR = 0f;
             foreach (var b in blasts)
-                if (b.Bang > 0.5f && b.Age < b.BurstTime + 30f && (Burns(b) || (ForBlast && Inside(ToWin(b.World), 0f))))
+                // ((0.14.4) and for a fire that has burnt all it brought with it, in air that holds no oxygen: Blast.OwnAir. It goes by the
+                // gas's density too, so in thin air such a ball is out in a second: kept behind its own soot it stood hot for five on Duna.)
+                if ((b.Bang > 0.5f || b.OwnAir) && b.Age < b.BurstTime + 30f && (Burns(b) || (ForBlast && Inside(ToWin(b.World), 0f))))
                     ballR = Mathf.Max(ballR, 0.5f * b.FireballDiameter);
             // (p154) A nuclear explosion's windows: its fireball's air glows and loses its heat as a stirred black sphere does, as
             // an explosive's fireball's (above), for its first minute; and clear air in them loses none of itself (Tune.NukeCool:
@@ -1699,13 +1852,19 @@ namespace SmokeLab
             }
             Sim.OwnBurnt = ballR > 0f ? Mathf.Clamp01(Tune.OwnBurnt) : 0f;
             Sim.BallR = ballR > 0f && Tune.FireballStir > 0f ? ballR / Tune.FireballStir : 0f;
-            foreach (var b in blasts)
+            // ((session 613) Three places for pool fires, and up to five while there are bursts: those first, and of each the largest first. In
+            // the order they came, the pool fires of a rocket's first small parts to go held all three, and nothing was laid of its tanks' burst.)
+            claims.Clear(); int bursts = 0;
+            foreach (var b in blasts) if (b.Owner == this || Lent(b)) { claims.Add(b); if (Bursting(b)) bursts++; }
+            if (claims.Count > 1) claims.Sort(ByClaim);
+            int places = Mathf.Clamp(bursts, 3, 5);
+            foreach (var b in claims)
             {
                 // ((NestShare, session 384) and a blast of a window of another frame that this one is drawn in front of where
                 // they meet (Lent): its burst and its pool fire where they reach into this one, at the place its own window lays
                 // them. That window takes this one's smoke where this one is drawn (Flight), and what it laid there itself
                 // with it.)
-                if ((b.Owner != this && !Lent(b)) || ne >= 3) continue;
+                if (ne >= places) continue;
                 Window o = b.Owner;                                   // (the window that lays it as its own)
                 // (p246, Tune.BurstShare) The burst laid for the part of this window's coming step that falls within it: the step
                 // ends at the blast's age now and is as long as the window is owed (at most its longest step), and the burst's gas
@@ -1722,7 +1881,7 @@ namespace SmokeLab
                     // ground at a pool's own rate and burns where air reaches it; the flame and its black smoke feed
                     // the foot of the column for a minute, as after every pad explosion with kerosene on board.
                     float left = 1f - (b.Age - b.BurstTime) / Blast.PoolTime;
-                    if (Tune.PoolFire <= 0f || b.Solid || b.Sooty < 0.15f || b.Bang > 0.5f || !Sim.Ground || left <= 0f) continue;      // (hydrogen, monopropellant and explosive leave no pool burning)
+                    if (Tune.PoolFire <= 0f || b.Solid || b.Sooty < 0.15f || b.Bang > 0.5f || b.OwnAir || !Sim.Ground || left <= 0f) continue;      // (hydrogen, monopropellant and explosive leave no pool burning)
                     Vector3 g = o.ToWin(b.World);
                     float Rp = Mathf.Max(Tune.PoolFire * b.PoolRadius, 1.5f * h), th = Mathf.Max(h, 3f);
                     // (on the highest ground within some metres, as a jet lands on the deck round a pad's flame pit and not in it:
@@ -1783,8 +1942,9 @@ namespace SmokeLab
                 e.Volume = b.GasVolume / b.BurstTime / (4f / 3f * Mathf.PI * R * R * R * 0.75f);
                 // (an explosive carries most of its oxygen in it: half as much of its gas is left to burn in the air, and its
                 // fireball is over that much sooner)
-                e.T = Tune.BlastT; e.Fuel = (b.Solid ? 0.6f * Tune.BlastFuel : Tune.BlastFuel) * (1f - 0.5f * b.Bang); e.Prod = 1f - e.Fuel; e.Vapor = 120f;
-                e.Soot = (b.Solid ? 1f : 4f) * b.Sooty; e.White = b.Solid ? 150f : 0f; e.Water = 0f; e.Dust = 0f;
+                // ((0.14.4), Blast.OwnAir: in air without oxygen what has not found its other half by now never burns: it is smoke)
+                e.T = Tune.BlastT; e.Fuel = b.OwnAir ? 0f : (b.Solid ? 0.6f * Tune.BlastFuel : Tune.BlastFuel) * (1f - 0.5f * b.Bang); e.Prod = 1f - e.Fuel; e.Vapor = 120f;
+                e.Soot = (b.Solid ? 1f : b.OwnAir ? 12f : 4f) * b.Sooty; e.White = b.Solid ? 150f : 0f; e.Water = 0f; e.Dust = 0f;
                 // (p201b, Tune.BatteryWhite: a battery's flash vents its electrolyte, which condenses to a white haze, as a solid
                 // motor's alumina is: its smoke laid as a solid blast's is, white with its little soot, by the share that is so.
                 // As a liquid blast's, all soot (four times its figure, 0.19), it rose as a thin dark grey column where a
@@ -1810,8 +1970,15 @@ namespace SmokeLab
                 // (by the lumps' own size against the cell, R / 2.25 over h: by the source's radius in cells it was still two
                 // thirds at the lowest level, where a source is made three cells in radius whatever its size)
                 e.VNoise = 40f * Mathf.Sqrt(R / 9f) * Mathf.Clamp01((R / (2.25f * h) - 1.5f) / 2.5f); e.SNoise = 0.5f; e.NFreq = 2.25f / R; e.NRate = 8f * Mathf.Sqrt(9f / R);
+                // (for the whole window: so not where another fire burns in it already, which each tank that went up late turned white all over for its tenth of a second)
+                bool first = true;
+                foreach (var q in blasts) if (q != b && q.Age > q.BurstTime + 0.1f && q.Age < 30f && q.Mass > 0.02f * b.Mass) { first = false; break; }
+                if (first) Sim.StirYoung = Mathf.Max(Sim.StirYoung, 12f * Mathf.Sqrt(R / 9f));
                 // ((p246) its rate of making and of setting the gas in its ball to its own by its share of the step in the burst)
                 if (burstShare < 1f) { e.Volume *= burstShare; e.Rate *= burstShare; }
+                // ((0.14.4), Tune.BurstRag: thrown out in lobes, each blast's own, and no more gas for it; not where the ball is a few smoke cells across, half the air's, whose lobes would be single cells)
+                e.Rag = Tune.BurstRag * Mathf.Clamp01((2f * R / h - 2.5f) / 2f); e.Seed = Mathf.Repeat((float)((b.Lat * 7919.0 + b.Lon * 104729.0) % 64.0) + 0.731f * b.Mass, 64f);
+                e.Volume /= 1f + 0.5f * e.Rag * e.Rag;
                 if (o == this && BurstOf == null) { BurstOf = b; BurstSecs = burstShare * span; }
                 Sim.Emitters.Add(e);
                 // (p221, Tune.BlastHold: and the air round it that holds the wreck's momentum, with all the gas made so far, goes
@@ -1822,7 +1989,7 @@ namespace SmokeLab
                     var hb = emitters[ne++];
                     hb.Pos = c; hb.Dir = Vector3.up; hb.Radius = Rh; hb.Length = 0f; hb.Speed = 0f; hb.Spread = 7f; hb.Rate = 90f; hb.Volume = 0f;
                     hb.Carry = carry; hb.T = 0f; hb.Fuel = 0f; hb.Prod = 0f; hb.Vapor = 0f; hb.Soot = 0f; hb.White = 0f; hb.Water = 0f; hb.Dust = 0f;
-                    hb.VNoise = 0f; hb.SNoise = 0f; hb.NFreq = 0.3f; hb.NRate = 2f; hb.Made = 0f; hb.Fan = 0f; hb.Grad = 0f;
+                    hb.VNoise = 0f; hb.SNoise = 0f; hb.NFreq = 0.3f; hb.NRate = 2f; hb.Made = 0f; hb.Fan = 0f; hb.Grad = 0f; hb.Rag = 0f;
                     Sim.Emitters.Add(hb);
                 }
             }
@@ -1878,12 +2045,18 @@ namespace SmokeLab
                         // (of which what is open: the building's foot left out, a quarter of the disc at the least)
                         float open = Mathf.Max(part - t.Foot * t.Foot * thick, 0.25f * part);
                         float rim = Mathf.Clamp(t.Air / (t.Lasts * 2f * open / R), 4f, 60f);     // the source is 2 rim / R of its volume a second
+                        // ((0.14.4), Tune.CollapseRise: the air pressed out goes with the speed of what falls, the dust with its square)
+                        float rise = Mathf.Clamp(Tune.CollapseRise, 0f, 0.95f), gone = rise > 0f ? Mathf.Clamp01(t.Age / (rise * Mathf.Max(t.Lasts, 0.1f))) : 1f;
+                        float drives = rim * gone / (1f - 0.5f * rise), lays = gone * gone / (1f - rise * 2f / 3f);
+                        // (and where a fire stands there its own wind is left as it is: the sheet adds its dust and its air to it)
+                        bool lit = false;
+                        if (rise > 0f) foreach (var b in blasts) if (b.Owner == this && b.Age < b.BurstTime + b.BurnTime && (b.World - t.World).magnitude < b.FireballDiameter + R) lit = true;
                         // (It lies at the building's own foot, which the burst's place is: the lowest of its colliders as it
                         // stood. The lowest ground the window's rays found round the place was, for mission control, a roof
                         // 18 m up, until the building had sunk: its dust began as a table in the air. ksp/build/run_s105.)
                         float foot = Mathf.Max(Mathf.Floor(Mathf.Max(ToWin(t.World).y, 0f) / h) * h, Sim.FloorY - Sim.Origin.y);
-                        e.Pos = new Vector3(c.x, Mathf.Min(gy, foot), c.z); e.Dir = Vector3.up; e.Radius = R; e.Length = -thick; e.Speed = rim; e.Spread = 0f; e.Rate = 40f;
-                        e.Volume = 2f * rim / R;
+                        e.Pos = new Vector3(c.x, Mathf.Min(gy, foot), c.z); e.Dir = Vector3.up; e.Radius = R; e.Length = -thick; e.Speed = lit ? -2e6f : drives; e.Spread = 0f; e.Rate = 40f;
+                        e.Volume = 2f * drives / R;
                         e.T = 0f; e.Fuel = 0f; e.Prod = 0f; e.Vapor = 0f; e.Soot = 0f; e.White = 0f; e.Water = 0f;
                         // (the dust goes with the air: so much to the cubic metre driven out, whatever of the building's air
                         // the rim's greatest speed lets out in the time)
@@ -1900,8 +2073,9 @@ namespace SmokeLab
                             // the assembly building were laid 1.6 and 1.3 times what they were given, ksp/build/run_s124)
                             e.Dust = 1000f * t.Dust / (Sim.RhoAmb * part * Mathf.Max(t.Lasts, 0.1f));
                         }
+                        e.Dust *= lays;
                         // (stirred at a third of its speed, in lumps as thick as the jet: its front breaks into lobes)
-                        e.VNoise = 0.35f * rim; e.SNoise = 0.8f; e.NFreq = 1f / thick; e.NRate = 6f;
+                        e.VNoise = 0.35f * rim; e.SNoise = 0.8f; e.NFreq = 1f / thick; e.NRate = Tune.CollapseRag > 0f ? 2f : 6f; e.Rag = Tune.CollapseRag;
                         Sim.Emitters.Add(e);
                         // And what falls leaves dust in the air it falls through: the walls break up all the way down,
                         // and their fine dust hangs where it was shed, round the building as high as it stood, long
@@ -1920,6 +2094,26 @@ namespace SmokeLab
                             veil.VNoise = 6f; veil.SNoise = 0.9f; veil.NFreq = 4f / Mathf.Max(t.Foot, 4f * h); veil.NRate = 3f;
                             Sim.Emitters.Add(veil);
                         }
+                        continue;
+                    }
+                    // ((0.14.4), Tune.ThumpSkirt) A blow's dust goes out along the ground. What comes down drives the air and the dust
+                    // under it out to the sides, through the gap it closes, and nothing drives them up: a low sheet, tongues at its
+                    // front, that rolls up as the air stops it. Until 2026-12-28 a ball of it stood over the place in one frame, smooth
+                    // as glass, higher than the engines it came from, and hung there: a rocket that fell back on its pad at 13 m/s and
+                    // stood on what was left stood in a grey dome for four seconds. (Not where something burns there: it holds the
+                    // wind over its room, and a fire's own drives that air.)
+                    bool burning = false;
+                    foreach (var b in blasts) if (b.Owner == this && b.Age < b.BurstTime + 0.3f && (b.World - t.World).magnitude < 2.0 * t.Reach) burning = true;
+                    if (!t.Lasting && Tune.ThumpSkirt > 0f && !burning)
+                    {
+                        float low = Mathf.Clamp(0.3f * R, 1.5f * h, 3f * h), rim = Mathf.Clamp(2.7f * Tune.ThumpSkirt * t.Speed, 4f, 20f) * Mathf.Min(1f, R0 / R);
+                        float room = 0.6f * Mathf.PI * R * R * low;                     // the sheet's volume at full strength
+                        e.Pos = new Vector3(c.x, gy, c.z); e.Dir = Vector3.up; e.Radius = R; e.Length = -low; e.Speed = rim; e.Spread = -1f; e.Rate = 40f;
+                        e.Volume = 2f * rim / R;
+                        e.T = 0f; e.Fuel = 0f; e.Prod = 0f; e.Vapor = 0f; e.Soot = 0f; e.White = 0f; e.Water = 0f;
+                        e.Dust = 1000f * t.Dust / (Sim.RhoAmb * room * Mathf.Max(t.Lasts, 0.1f));
+                        e.VNoise = 0.4f * rim; e.SNoise = 0.8f; e.NFreq = 1f / low; e.NRate = 6f; e.Rag = Tune.OpenRag;
+                        Sim.Emitters.Add(e);
                         continue;
                     }
                     // (the ball's air driven out so that its edge leaves at Speed; what is laid is its own dust and what that
@@ -2016,7 +2210,7 @@ namespace SmokeLab
             // ((p247) burnt out in the plume's afterburning by a rate that goes as the square of the pressure: Exhaust.SootLeft)
             float high = Exhaust.SootLeft(Sim.Pres);
             float handSum = 0f, handFlow = 0f;
-            HandOver = 0f;
+            HandOver = 0f; JetsIn = 0;
             foreach (var j in jets)
             {
                 var k = j.Kind;
@@ -2030,6 +2224,9 @@ namespace SmokeLab
                     Vector3 G0 = P + d * sg;
                     sg = Mathf.Max(P.y - GroundTop(G0.x, G0.z, 2f * h), 0f) / -d.y;
                 }
+                // ((session 624), Tune.SeaContact: or down onto the open sea)
+                bool onSea = false;
+                if (Tune.SeaContact > 0f && !OnPad && !float.IsInfinity(sg)) { Vector3 G1 = P + d * sg; onSea = SeaUnder(G1.x, G1.z); }
                 // hand-over: slow enough for the grid, and wide enough for it to resolve
                 // (p94, Tune.JetCoflow: in flight the air streams past the rocket at its speed along the jet, flyV. The jet
                 // draws air in by how much faster it is than that stream, so it mixes less, stays narrower and reaches
@@ -2060,16 +2257,16 @@ namespace SmokeLab
                     tex = Mathf.Clamp(heat / D, 0f, 1900f);
                     // A jet that lands takes with it what it lands on: a launch pad's water (most of the exhaust is
                     // quenched by it to a saturated fog) or bare ground's dust.
-                    if (splash && wet)
+                    if (splash && (wet || onSea))
                     {
-                        float gone;
-                        float fog = Quench(heat, 0.001f * k.Vapor, (Tune.PadWater * SmokeFlight.HostSteam), D, out gone);
-                        tex = Mathf.Lerp(tex, fog, Tune.PadContact);
-                        boiled = gone * Tune.PadContact;
+                        float gone, pour = onSea ? Tune.SeaPour : Tune.PadWater * SmokeFlight.HostSteam, meets = onSea ? Tune.SeaContact : Tune.PadContact;
+                        float fog = Quench(heat, 0.001f * k.Vapor, pour, D, out gone);
+                        tex = Mathf.Lerp(tex, fog, meets);
+                        boiled = gone * meets;
                         vapor = k.Vapor + 1000f * boiled;
-                        water = 1000f * Tune.PadCarried * ((Tune.PadWater * SmokeFlight.HostSteam) - gone) * Tune.PadContact;
+                        water = 1000f * Tune.PadCarried * (pour - gone) * meets;
                     }
-                    else if (splash && !OnPad && !(Paved && Tune.Paved > 0.5f)) dust = Tune.GroundDust;
+                    else if (splash && !OnPad && !(Paved && Tune.Paved > 0.5f)) dust = Tune.LooseGround > 0.5f ? Mathf.Max(Tune.GroundDust, SmokeFlight.HostLoose.y) : Tune.GroundDust;
                     rho = Sim.RhoAmb * Sim.TAmb / (Sim.TAmb + tex);
                     if (coflow)
                     {
@@ -2116,8 +2313,27 @@ namespace SmokeLab
                     pl.T0 = k.FlameT0; pl.T1 = k.FlameT1; pl.Kappa = k.FlameKappa; pl.Speed = 0.15f * j.Ve;
                     pl.Shock = 0f; pl.Contrast = 0f;
                     pl.Smoky = k.White > 0f;
-                    pl.Elsewhere = j.Elsewhere;
+                    pl.Elsewhere = j.Elsewhere; pl.Beyond = false;
                     Light.Plumes.Add(pl);
+                }
+                else if (np < 8 && !j.Tail && Tune.FlameFar > 0f)
+                {
+                    // ((0.14.4) A flame that has left the window still lights its smoke: until now the cloud on the pad lost its light
+                    // from one step to the next as the rocket rose out of the window, by night all it had. Its light alone, as far
+                    // as it comes to anything here: so much of a day's sun, or by night, with the camera open, a tenth of that.)
+                    float len = Mathf.Max(Mathf.Min(k.FlameLength * dE, sg), 0.5f), open = Light.FlameOpen;
+                    Vector3 fire = P + d * (0.3f * len), size = Size;
+                    Vector3 near = new Vector3(Mathf.Clamp(fire.x, 0f, size.x), Mathf.Clamp(fire.y, 0f, size.y), Mathf.Clamp(fire.z, 0f, size.z));
+                    float least = Tune.FlameFar * (open > 2f ? 100f : 1000f);
+                    if (SceneLights.Candela(k, rE, len) * open > least * (fire - near).sqrMagnitude)
+                    {
+                        var pl = plumes[np++];
+                        pl.Pos = P; pl.Dir = d; pl.R0 = rE; pl.Length = len; pl.Spread = k.FlameSpread;
+                        pl.T0 = k.FlameT0; pl.T1 = k.FlameT1; pl.Kappa = k.FlameKappa; pl.Speed = 0.15f * j.Ve;
+                        pl.Shock = 0f; pl.Contrast = 0f;
+                        pl.Smoky = false; pl.Elsewhere = j.Elsewhere; pl.Beyond = true;
+                        Light.Plumes.Add(pl);
+                    }
                 }
                 if (ne >= 8 || !Feeds || (j.Tail && splash)) continue;
                 var em = emitters[ne];
@@ -2166,9 +2382,24 @@ namespace SmokeLab
                     // lumpy, and that is what billows up as a launch cloud does (Tune.RimSpeed, proto/pad_look.py).
                     Vector3 G = P + d * sg;
                     float Q = j.Mdot * (D + boiled) / rho * (1f - colShare);     // m3/s of mixed gas, the steam included (less the column's, p142b)
-                    float Rs = Mathf.Max(Mathf.Sqrt(Q / (2f * Mathf.PI * 0.8f * Tune.DiscAspect * Tune.RimSpeed)), 2f * h);
-                    float th = Mathf.Max(Tune.DiscAspect * Rs, 2f * h);
+                    // ((0.14.4), Tune.OpenAspect, OpenSpeed: on open ground there is nothing to break the sheet up: it goes out
+                    // low and fast. A pad's drum there, 26 m round and 35 high in Duna's air, stood on the dune as a box.)
+                    bool open = !OnPad && Tune.OpenAspect > 0f;
+                    float aspect = open ? Tune.OpenAspect : Tune.DiscAspect, rim = open ? Mathf.Min(Tune.OpenSpeed, uCap) : Tune.RimSpeed;
+                    float Rs = Mathf.Max(Mathf.Sqrt(Q / (2f * Mathf.PI * 0.8f * aspect * rim)), 2f * h);
+                    float th = Mathf.Max(aspect * Rs, 2f * h);
                     float us = Q / (2f * Mathf.PI * 0.8f * th * Rs);     // (the disc's profile carries about 0.8 of its thickness)
+                    // ((0.14.4), 2026-12-28, Tune.OpenRun: a sheet that has only just begun has not run out that far yet. Laid whole at
+                    // once, 40 m round in Duna's thin air, it stood there from one frame to the next, a soft box as wide as the
+                    // window. It goes out from under the jet at so much of the landed gas's own speed, and no faster than one sees it go:
+                    // in thin air, mixed with little, the gas has a thousand metres a second.)
+                    if (open && Tune.OpenRun > 0f)
+                    {
+                        if (Age - landLast > 0.5f || Age < landFrom) landFrom = Age;
+                        landLast = Age;
+                        float run = Mathf.Max(rj, 2f * h) + Mathf.Min(Tune.OpenRun * exV / D, Tune.OpenRunMost) * (Age - landFrom);
+                        if (run < Rs) { Rs = run; th = Mathf.Max(aspect * Rs, 2f * h); Q = us * (2f * Mathf.PI * 0.8f * th * Rs); }
+                    }
                     // A pad with a flame trench lets the gas out at the trench's ends: one jet along the ground from each.
                     if (Tune.PadVents > 0.5f && OnPad)
                     {
@@ -2234,7 +2465,7 @@ namespace SmokeLab
                                 ev.Soot = Mathf.Lerp(k.Soot, k.SootHigh * Tune.SootHighMul, high) / Dg;
                                 bool made = madeV && Sim.MakeJet(ev, share * gust), under = made && Under(ev);
                                 if (under) Sim.VolumeOnly(ev);
-                                Sim.Emitters.Add(ev); ne++; LaidJet(j);
+                                Sim.Emitters.Add(ev); ne++; LaidJet(j); JetsIn++;
                                 bool held = false;
                                 if (hold && made && !under && ne < 8)
                                 {
@@ -2264,12 +2495,20 @@ namespace SmokeLab
                     em.Pos = G; em.Dir = Vector3.up; em.Radius = Rs; em.Length = -th; em.Spread = 0f; em.Speed = us;
                     em.Volume = 2f * us / Rs; em.Rate = 50f;
                     em.VNoise = Tune.DiscNoise * us; em.SNoise = 0.3f; em.NFreq = 0.5f / Rs; em.NRate = Mathf.Max(0.5f * us / Rs, 2f);
+                    // (the open sheet's lumps are as large as it is thick, three cells at the least, and half of its dust is in them: with
+                    // the pad's, of the whole disc's size, it ran out as one smooth ring, knitted cell by cell)
+                    if (open && Tune.OpenLumps > 0f)
+                    {
+                        float lump = Mathf.Max(1.6f * th, 4f * h);
+                        em.VNoise = Tune.OpenLumps * us; em.SNoise = 0.85f; em.NFreq = 1f / lump; em.NRate = Tune.OpenTurn * us / lump;
+                        em.Rag = Tune.OpenRag;
+                    }
                     if (Tune.JetMade > 0.5f && Sim.MakeJet(em, Q) && Under(em)) Sim.VolumeOnly(em);
                 }
                 // (the dust all in the disc: all the exhaust lands, but only the disc's gas is laid where it lands, p142b)
                 em.T = tex; em.Fuel = 0f; em.Prod = 0f; em.Vapor = vapor / Dg; em.White = k.White / Dg + Tune.Tracer; em.Water = water / Dg; em.Dust = dust / Dg / (1f - colShare);
                 em.Soot = Mathf.Lerp(k.Soot, k.SootHigh * Tune.SootHighMul, high) / Dg;
-                Sim.Emitters.Add(em); ne++; LaidJet(j);
+                Sim.Emitters.Add(em); ne++; LaidJet(j); JetsIn++;
                 // (p142b) The column a moving jet comes down in, from the end of its flame to two cells over the ground, where it
                 // lands in the grid as any jet does: as wide as the jet is half way down it (widening from the nozzle to the
                 // hand-over), going at u, with no dust (what it raises is the disc's).
@@ -2337,6 +2576,34 @@ namespace SmokeLab
             if (ne > 0) Quiet = 0f; else Quiet += dt;
         }
 
+        /// <summary>How many of the engines' jets this window's coming step lays.</summary>
+        public int JetsIn;
+        /// <summary>(session 615, ClimbTrail.Pour) A trail's smoke coming down into this window through its top, as wide as r, at V m/s, so many K over the air's warmth, of
+        /// that density, with so much soot, white smoke and vapour in it (g/kg): laid as a jet's hand-over is.</summary>
+        public void PourIn(Vector3 at, Vector3 way, float r, float V, float len, float warm, float rho, Vector3 holds)
+        {
+            if (Fed >= 7 || !Feeds || way.y > -0.3f || !Inside(at + way * (0.5f * len), 0f)) return;
+            r = Mathf.Max(r, 1.5f * Sim.H); V = Mathf.Min(V, 2.2f * Sim.H * 60f);
+            float full = Tune.JetFull > 0.5f ? 1f : 0f, uf = V * (1f + 0.145f * full) * Tune.JetSpeed, wave = Tune.JetNoiseWave * r;
+            var em = emitters[Fed];
+            em.On = true; em.Carry = Vector3.zero; em.Fan = 0f; em.Grad = 0f; em.Rag = 0f;
+            em.Pos = at; em.Dir = way; em.Radius = r * (1f + 0.16f * full) * Tune.JetWide; em.Length = len; em.Spread = 0.08f;
+            em.Speed = uf; em.Volume = uf / len; em.Rate = 60f; em.Made = 0f;
+            if (Tune.JetMade > 0.5f && Sim.MakeJet(em, V * Mathf.PI * r * r) && Under(em)) Sim.VolumeOnly(em);
+            em.VNoise = Tune.JetNoise * V; em.SNoise = 0.3f; em.NFreq = 1f / wave; em.NRate = V / wave;
+            em.T = warm; em.Fuel = 0f; em.Prod = 0f; em.Soot = holds.x; em.White = holds.y; em.Vapor = holds.z; em.Water = 0f; em.Dust = 0f;
+            Sim.Emitters.Add(em); Fed++; Quiet = 0f; PouredAt = Planetarium.GetUniversalTime();
+            if (VolumetricExplosions.Lab.Chatty && Age - pourSaid >= 0.5f)
+            {
+                pourSaid = Age;
+                Debug.Log("[SmokeLab] a trail pours into the " + Sim.H.ToString("0.#") + " m window through its top: " + r.ToString("F1") + " m wide, " + V.ToString("F0") + " m/s, " + warm.ToString("F0") + " K, "
+                          + holds.y.ToString("F1") + " g/kg of white smoke, " + holds.x.ToString("F3") + " of soot; " + (V * Mathf.PI * r * r * rho * holds.y * 0.001f).ToString("F0") + " kg/s of the white");
+            }
+        }
+        float pourSaid = -1f;
+        /// <summary>When it was last poured into, and how far the trail that does it is shown down into it for that (0 to 1, ClimbTrail.Lowered).</summary>
+        public double PouredAt = -1e9; public float Poured;
+
         public void Step(float dt, int substeps = 1)
         {
             SteppedNow = true;
@@ -2368,8 +2635,11 @@ namespace SmokeLab
         /// <summary>The sun and sky for this place and hour, then the lighting: a few sweeps a frame, warm-started.</summary>
         public void Relight(Vector3d sunWorld, int sweeps) { PrepareLight(sunWorld); SolveLight(sweeps); }
 
-        /// <summary>The camera curve of composite.comp, solved for the light that gives a displayed value.</summary>
-        static float Unfilm(float y)
+        /// <summary>The camera curve of composite.comp, solved for the light that gives a displayed value ((0.14.4) as Tune.FilmToe has it).</summary>
+        internal static float Unfilm(float y) { return Tune.FilmToe < 0.5f && y < 0.33401725f ? Mathf.Max(y, 0f) / 1.50284092f : Unfilmed(y); }
+
+        /// <summary>The same for the curve with its foot, which the airless blasts are shown by (Airless).</summary>
+        internal static float Unfilmed(float y)
         {
             y = Mathf.Clamp01(y);
             float a = 2.51f - 2.43f * y, b = 0.03f - 0.59f * y, c = -0.14f * y;
@@ -2389,7 +2659,10 @@ namespace SmokeLab
         /// to none at -fadeEnd, the full kept in its scaledSunLight). So the share is r f sinE / (1 + r f sinE), r the sun's part
         /// over the ambient's with the sun overhead (3.56 there) and f that fade.
         /// </summary>
-        internal static float GroundSunScale(float sinEl)
+        /// <param name="through">((0.14.4)) How much of the sun the weather's clouds let through (Overhead). A weather mod dims the
+        /// game's sun only while the scene's cameras draw, and the lamp is read here after that as often as not: a cloud of smoke
+        /// in the rain laid a sunny noon's black shadow. The lesser of the two is taken, so that it is never dimmed twice.</param>
+        internal static float GroundSunScale(float sinEl, float through = 1f)
         {
             var sun = Sun.Instance;
             Light lit = sun != null ? sun.sunLight : null;
@@ -2402,6 +2675,7 @@ namespace SmokeLab
             Light full = fullSunField != null ? fullSunField.GetValue(sun) as Light : null;
             float i0 = full != null ? Mathf.Max(full.intensity, lit.intensity) : lit.intensity;
             float f = lit.enabled && i0 > 1e-4f ? Mathf.Clamp01(lit.intensity / i0) : 0f;
+            f = Mathf.Min(f, through);
             Color c = lit.color, a = RenderSettings.ambientLight;
             float lumSun = 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b, lumAmb = 0.2126f * a.r + 0.7152f * a.g + 0.0722f * a.b;
             float r = Tune.ShadowSunGain > 0f ? Tune.ShadowSunGain * lumSun * i0 / Mathf.Max(lumAmb, 1e-3f) : 3.56f;
@@ -2424,10 +2698,13 @@ namespace SmokeLab
         /// game's sun leaves level ground (GroundSunScale), with Tune.ShadowSun; amb as until now without.</summary>
         /// <remarks>((0.14.4) 1, no shadow laid on anything, with the mod's own "Smoke's shadow" switched off: until then only the
         /// older engine heeded that switch, as a player found.)</remarks>
-        internal static float ShadowFloor(float amb, float sinEl)
+        internal static float ShadowFloor(float amb, float sinEl, float through = 1f)
         {
             if (!VolumetricExplosions.Settings.Shadows) return 1f;
-            return Tune.ShadowSun > 0.5f ? 1f - (1f - amb) * GroundSunScale(sinEl) : amb;
+            float floor = Tune.ShadowSun > 0.5f ? 1f - (1f - amb) * GroundSunScale(sinEl, through) : amb;
+            // ((0.14.4)) It takes light from the scene as the camera's curve sees it, and was judged by the curve with its foot, which
+            // made it deeper in dark ground: the same shadow without that foot (grass, sand and concrete to a few hundredths).
+            return Tune.FilmToe < 0.5f ? Mathf.Pow(floor, 1.45f) : floor;
         }
 
         /// <summary>
@@ -2436,12 +2713,56 @@ namespace SmokeLab
         /// </summary>
         internal static void SunAndSky(float sinEl, float pres, out Vector3 sunE, out Vector3 skyZen, out Vector3 skyHor)
         {
+            Vector3 far;
+            SunAndSky(sinEl, pres, Overhead.Shade.Open, out sunE, out skyZen, out skyHor, out far);
+        }
+
+        /// <summary>
+        /// The same under the weather's clouds (Overhead). What a cloud takes from the sun is not lost: a share of the whole day's
+        /// light comes down through it, from all over the sky. By the rule Natural Light lights the scene by (its UnderCloud), so that
+        /// smoke and rocket keep the same light: the sky's own light by as much as the clouds leave of it, and the sun's light that they
+        /// stop let through by the share they let through. As far as the sky is closed it is grey, of the colour of the whole
+        /// day's light, sun's and sky's together, and three times as bright overhead as at the horizon (the CIE's overcast sky,
+        /// L = Lz (1 + 2 mu) / 3; in the smoke's own form, skyHor + (skyZen - skyHor) mu^0.42, the pair that sends as much light onto
+        /// level ground and has as bright a mean: 0.936 and 0.026 of Lz). <paramref name="skyFar"/>: how bright far, hazy air stands
+        /// at the horizon (AirBetween): the clear sky's there, or two fifths of the closed one's overhead.
+        /// </summary>
+        internal static void SunAndSky(float sinEl, float pres, Overhead.Shade under, out Vector3 sunE, out Vector3 skyZen, out Vector3 skyHor, out Vector3 skyFar, CelestialBody body = null)
+        {
             float el = Mathf.Asin(Mathf.Clamp(sinEl, -1f, 1f)) * Mathf.Rad2Deg;
             float airMass = 1f / (Mathf.Max(sinEl, 0f) + 0.50572f * Mathf.Pow(Mathf.Max(el, 0f) + 6.07995f, -1.6364f)) * pres / 101325f;
             float up = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-1.5f, 1.5f, el));
             sunE = new Vector3(SunE0.x * Mathf.Exp(-AirExt.x * airMass), SunE0.y * Mathf.Exp(-AirExt.y * airMass), SunE0.z * Mathf.Exp(-AirExt.z * airMass)) * up;
-            float sky = Mathf.Max(Mathf.Pow(Mathf.Clamp01((sinEl + 0.12f) / 0.74f), 0.8f), 0.0005f) * Mathf.Clamp01(pres / 101325f);
-            skyZen = SkyZen0 * sky; skyHor = SkyHor0 * sky;
+            float sky = Mathf.Max(Mathf.Pow(Mathf.Clamp01((sinEl + 0.12f) / 0.74f), 0.8f), 0.0005f);
+            WorldSky(body, pres, out skyZen, out skyHor);
+            skyZen *= sky; skyHor *= sky; skyFar = skyHor;
+            Vector3 clearZen = skyZen, clearHor = skyHor, clearFar = skyFar;
+            if (!under.IsOpen)
+            {
+                float level = Mathf.Max(sinEl, 0f);
+                Vector3 fromSun = sunE * level, fromSky = Mathf.PI * skyHor + (2f * Mathf.PI / 2.42f) * (skyZen - skyHor);
+                Vector3 now = fromSky * Mathf.Min(1f, under.Sky) + fromSun * ((1f - under.Sun) * Mathf.Clamp01(under.Sky / (1f + 3f * level)));
+                // (and the eye opened for cloud in the light itself, never to more than the clear day's light: as Natural Light does it)
+                float was = Lum(fromSun + fromSky), is_ = Lum(now + fromSun * under.Sun);
+                now *= Mathf.Min(under.Eye, was / Mathf.Max(is_, 1e-6f));
+                Vector3 by = new Vector3(now.x / Mathf.Max(fromSky.x, 1e-6f), now.y / Mathf.Max(fromSky.y, 1e-6f), now.z / Mathf.Max(fromSky.z, 1e-6f));
+                Vector3 closed = (fromSun + fromSky) * (Lum(now) / Mathf.Max(was, 1e-6f) / (Mathf.PI * 7f / 9f));
+                sunE *= under.Sun;
+                skyZen = Vector3.Lerp(Vector3.Scale(skyZen, by), 0.936f * closed, under.Grey);
+                skyHor = Vector3.Lerp(Vector3.Scale(skyHor, by), 0.026f * closed, under.Grey);
+                skyFar = Vector3.Lerp(Vector3.Scale(skyFar, by), 0.4f * closed, under.Grey);
+                // (and where the weather mod has measured its clouds' own light all round: the clear sky by as much of it as shows between them, and theirs, which
+                // is a sunlit wall's or a dark base's as it is there. As much opened for the eye as the light above would be)
+                if (under.Round > 0f)
+                {
+                    float open = Mathf.Min(under.Eye, was / Mathf.Max(is_, 1e-6f)), white = open * Lum(SunE0) / Mathf.PI;
+                    Vector3 level2 = white * new Vector3(under.Level.r, under.Level.g, under.Level.b), above2 = white * new Vector3(under.Above.r, under.Above.g, under.Above.b);
+                    // (from level and from above, as the smoke's own sky goes over from the one to the other, with as much light on level ground)
+                    skyHor = Vector3.Lerp(skyHor, clearHor * (open * under.Level.a) + level2, under.Round);
+                    skyZen = Vector3.Lerp(skyZen, clearZen * (open * under.Above.a) + level2 + 0.605f * (above2 - level2), under.Round);
+                    skyFar = Vector3.Lerp(skyFar, clearFar * (open * under.Level.a) + level2, under.Round);
+                }
+            }
             // At night the game lights its own scene with an ambient light no real night has. The smoke gets the same,
             // as a floor under the sky's light, so that it is as visible as the ground and the rocket beside it:
             // the game's ambient colour taken back through the camera curve to the luminance that displays as it.
@@ -2449,7 +2770,74 @@ namespace SmokeLab
             float toScene = 1f / (0.6f / (1.2f * Mathf.Pow(2f, 14.6f)));
             var floorL = new Vector3(Unfilm(amb.r), Unfilm(amb.g), Unfilm(amb.b)) * toScene
                          * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-6f, 6f, el)));       // by day the sky model is the light
-            skyZen = Vector3.Max(skyZen, floorL); skyHor = Vector3.Max(skyHor, floorL);
+            skyZen = Vector3.Max(skyZen, floorL); skyHor = Vector3.Max(skyHor, floorL); skyFar = Vector3.Max(skyFar, floorL);
+        }
+
+        static float Lum(Vector3 c) { return 0.2126f * c.x + 0.7152f * c.y + 0.0722f * c.z; }
+
+        /// <summary>The light that comes up from below at a place whose ground would send up so much: by as much of it as shows between the clouds under the place, and theirs (Overhead.Shade.Below).</summary>
+        internal static Vector3 FromBelow(Overhead.Shade under, Vector3 ground)
+        {
+            if (under.Round <= 0f) return ground;
+            return Vector3.Lerp(ground, ground * under.Below.a + Lum(SunE0) / Mathf.PI * new Vector3(under.Below.r, under.Below.g, under.Below.b), under.Round);
+        }
+
+        /// <summary>
+        /// The sky's light overhead and at the horizon, under a high sun, on this world at this pressure. The figures are Kerbin's (a
+        /// clear day's on Earth). ((0.14.4), Tune.WorldSky) Until then every world had them, scaled by its pressure in Kerbin's:
+        /// over Duna next to none, so that a cloud of red dust there had pitch black sides and what light it had was blue. Now
+        /// each has its own, by the two things the game itself says of a world's air: the three wavelengths it draws the sky
+        /// from (what air scatters goes as their inverse fourth power: that is the colour overhead) and the light it gives the
+        /// scene under that sky (that is the colour at the horizon and how much there is), both beside Kerbin's; and thinning
+        /// with height from that world's own sea level. So a planet pack's worlds have theirs, and Kerbin keeps its figures.
+        /// </summary>
+        static void WorldSky(CelestialBody body, float pres, out Vector3 zen, out Vector3 hor)
+        {
+            zen = SkyZen0; hor = SkyHor0;
+            float full = 101325f;
+            if (Tune.WorldSky > 0.5f && body != null && body.atmosphere)
+            {
+                if (skyBody != body)
+                {
+                    skyBody = body; skyBodyZen = SkyZen0; skyBodyHor = SkyHor0;
+                    Color amb = body.atmosphericAmbientColor;
+                    Vector3 lit = new Vector3(Mathf.Pow(Mathf.Max(amb.r, 0f), 2.2f), Mathf.Pow(Mathf.Max(amb.g, 0f), 2.2f), Mathf.Pow(Mathf.Max(amb.b, 0f), 2.2f));
+                    if (Lum(lit) > 0.002f)
+                    {
+                        float much = Mathf.Clamp(Lum(lit) / Lum(AmbKerbin), 0.3f, 1.5f);
+                        skyBodyHor = Beside(SkyHor0, lit, AmbKerbin) * much;
+                        Vector3 w = Vector3.zero;
+                        try { AtmosphereFromGround air = body.afg; if (air != null) w = new Vector3(air.waveLength.r, air.waveLength.g, air.waveLength.b); } catch (Exception) { }
+                        skyBodyZen = (w.x > 0.1f && w.y > 0.1f && w.z > 0.1f ? Beside(SkyZen0, Scatters(w), Scatters(WaveKerbin)) : Beside(SkyZen0, lit, AmbKerbin)) * much;
+                    }
+                    skyBodySea = Mathf.Clamp((float)(body.atmospherePressureSeaLevel * 1000.0), 100f, 101325f);
+                }
+                zen = skyBodyZen; hor = skyBodyHor; full = skyBodySea;
+            }
+            float air1 = Mathf.Clamp01(pres / full);
+            zen *= air1; hor *= air1;
+        }
+        static CelestialBody skyBody; static Vector3 skyBodyZen, skyBodyHor; static float skyBodySea = 101325f;
+        // (Kerbin's own two: the light its air gives the scene, 0.243 0.251 0.255 on the screen, as light, and its sky's wavelengths)
+        static readonly Vector3 AmbKerbin = new Vector3(0.0445f, 0.0478f, 0.0495f), WaveKerbin = new Vector3(0.650f, 0.570f, 0.475f);
+        static Vector3 Scatters(Vector3 w) { return new Vector3(Mathf.Pow(w.x, -4f), Mathf.Pow(w.y, -4f), Mathf.Pow(w.z, -4f)); }
+        /// <summary>Kerbin's figure in another world's colour, as bright as it was.</summary>
+        static Vector3 Beside(Vector3 figure, Vector3 its, Vector3 kerbins)
+        {
+            var c = new Vector3(figure.x * its.x / kerbins.x, figure.y * its.y / kerbins.y, figure.z * its.z / kerbins.z);
+            return c * (Lum(figure) / Mathf.Max(Lum(c), 1e-6f));
+        }
+        /// <summary>(For the development build.) What a world's sky gives, as it is worked out.</summary>
+        public static string SkySaid(string of)
+        {
+            var o = new System.Text.StringBuilder();
+            foreach (CelestialBody b in FlightGlobals.Bodies)
+            {
+                if (b == null || !b.atmosphere) continue;
+                Vector3 z, h; WorldSky(b, (float)(b.atmospherePressureSeaLevel * 1000.0), out z, out h);
+                o.Append(b.bodyName + ": overhead " + z.x.ToString("F0") + " " + z.y.ToString("F0") + " " + z.z.ToString("F0") + ", horizon " + h.x.ToString("F0") + " " + h.y.ToString("F0") + " " + h.z.ToString("F0") + "; ");
+            }
+            return o.ToString();
         }
 
         /// <summary>(p169e, since session 301) The mean over this window's floor of a foam disc's cover, the disc of that radius
@@ -2468,6 +2856,19 @@ namespace SmokeLab
             return sum / 64f;
         }
 
+        /// <summary>
+        /// ((0.14.4), Tune.FlameNight) How far a camera is opened for a launch by night against one by day: what the flames' light is
+        /// shown brighter by, on the smoke and by this mod's own lamps. The smoke's exposure is a day's (Ev100 14.6), at which a
+        /// flame's light on the cloud beside it by night was as faint as by day, dark grey beside a blazing flame, while the ground
+        /// round it, lit by lamps made for the night (Natural Light's, Engine Flames'), was bright. Photographs of launches by night
+        /// are taken at some EV 10: 4 to 5 stops more open. By the sun's height as those lamps go: all of it with the sun 3.6
+        /// degrees under the horizon, none from 11 degrees over it.
+        /// </summary>
+        internal static float NightOpen(float sinEl)
+        {
+            return Mathf.Pow(Mathf.Max(Tune.FlameNight, 1f), 1f - Mathf.Clamp01(4f * sinEl + 0.25f));
+        }
+
         /// <summary>First half: the sun and sky, the optical volume, the sun's depth through this window alone.</summary>
         public void PrepareLight(Vector3d sunWorld)
         {
@@ -2476,11 +2877,21 @@ namespace SmokeLab
             // Tune.SeaGround) nor is the sea, dark blue-green: grass's had a blast's white disc on the sea drawn beige
             // (session 296) and lit the undersides of its spray and surge twice as much from below as the sea does
             Light.Ground = OnPad ? new Vector3(0.30f, 0.30f, 0.27f)
-                         : AtSea && Tune.SeaGround > 0.5f ? new Vector3(0.04f, 0.07f, 0.08f) : new Vector3(0.13f, 0.15f, 0.09f);
+                         : AtSea && Tune.SeaGround > 0.5f ? new Vector3(0.04f, 0.07f, 0.08f)
+                         : Tune.LooseGround > 0.5f && SmokeFlight.HostGround.x > 0f ? SmokeFlight.HostGround : new Vector3(0.13f, 0.15f, 0.09f);     // ((0.14.4) bare ground its own)
             // (since session 301, Flight.SeaFoamGround) and a blast's foam whitens the sea under it
             if (AtSea && FoamShare > 0f) Light.Ground = Vector3.Lerp(Light.Ground, FoamWhite * Vector3.one, Mathf.Clamp01(FoamShare));
-            SunAndSky(s.y, Sim.Pres, out Light.SunE, out Light.SkyZen, out Light.SkyHor);
+            // ((0.14.4) under the weather's clouds as they stand over the middle of the window)
+            Vector3 mid = Sim.Origin + 0.5f * Size, far;
+            Overhead.Shade under = Overhead.At(Body, FrameToWorld(new Vector3(mid.x, Mathf.Max(mid.y, 0f), mid.z)), sunWorld);
+            SunAndSky(s.y, Sim.Pres, under, out Light.SunE, out Light.SkyZen, out Light.SkyHor, out far, Body);
+#if DEV
+            // (a test: the smoke in a room whose walls all shine alike, so many times a white thing in the sun, over a ground as white: smoke that takes no light up must come out as bright as the walls, neither more nor less)
+            if (Tune.Furnace > 0f) { Light.SunE = Vector3.zero; Light.SkyZen = Light.SkyHor = Vector3.one * (Tune.Furnace * Lum(SunE0) / Mathf.PI); Light.Ground = Vector3.one * Tune.FurnaceGround; }
+#endif
             Light.SunSin = s.y;                         // (p239: the scene's shadow goes by the sun's true height)
+            Light.SunShare = under.Sun;
+            Light.FlameOpen = NightOpen(s.y);
             s.y = Mathf.Max(s.y, 0.03f);
             Light.SunDir = s.normalized;
             Light.Time = Sim.Time;

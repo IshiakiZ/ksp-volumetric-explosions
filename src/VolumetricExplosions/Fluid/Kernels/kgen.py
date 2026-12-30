@@ -7,6 +7,7 @@ moddable game can be counted on to have:
 
     target "glsl_frag"  OpenGL 3.3 fragment shader over atlases   (Minecraft, any OpenGL engine, WebGL2 with small edits)
     target "hlsl_frag"  Direct3D 11 pixel shader over atlases     (Unity built-in pipeline: Kerbal Space Program)
+    target "hlsl_cs"    Direct3D 11 compute shader over 3-D textures (session 614: Unity's own compute programs, tools/unityshaders/compute.py, Fluid/Volumes.cs)
 
 An atlas lays the Z slices of an X*Y*Z grid side by side, `tiles` per row. Trilinear sampling is two hardware-bilinear
 taps (one per neighbouring slice), with the texture's edge behaviour (clamp / zero border / repeat) done in the helper.
@@ -14,6 +15,7 @@ taps (one per neighbouring slice), with the texture's edge behaviour (clamp / ze
 import os, re, json, math
 from kpre import resolve_conditionals, expand_repeats
 
+CLAMPED = {"view.comp"}           # kernels whose compute programs read every volume clamped (its windows fade out before their faces: the same picture, a sixth the faster)
 SHARE_SAMPLERS = {"view.comp"}     # kernels whose volumes all read through one sampler (Direct3D allows 16 samplers a shader)
 
 SHADER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shaders")
@@ -118,23 +120,22 @@ float kmod(float a, float b) { return a - b * floor(a / b); }
 // (Which row and column of the atlas a slice lies in: in floats. The slice's number is small and not negative here, and
 //  (z + 0.5) / w is never within 1/2w of a whole number, so the floor is exact; whole-number division, which this was,
 //  is the slowest thing a graphics card does, and every lookup did four of them.)
+// (session 613, 2026-12-28: and by one over the slices a row, worked out from values that hold still for a whole pass, which a card does once
+//  for all; every smooth look asked the texture for its size twice as well, as many questions to the card's texture units as looks.)
 int2 kAtlas(int3 c, int4 dim) {
-    float row = floor((float(c.z) + 0.5) / float(dim.w));
+    float row = floor((float(c.z) + 0.5) * (1.0 / float(dim.w)));
     return int2(int(float(c.z) - row * float(dim.w)) * dim.x + c.x, int(row) * dim.y + c.y);
 }
 float4 fetch3(Texture2D t, int4 dim, int3 c) { return t.Load(int3(kAtlas(clamp(c, int3(0, 0, 0), dim.xyz - 1), dim), 0)); }
-float4 kSlice(Texture2D t, SamplerState s, float4 d, float2 xy, float z) {
-    float2 q = clamp(xy, float2(0.5, 0.5), d.xy - 0.5);
-    float row = floor((z + 0.5) / d.w);
-    float2 o = float2((z - row * d.w) * d.x, row * d.y);
-    float w, h; t.GetDimensions(w, h);
-    return t.SampleLevel(s, (o + q) / float2(w, h), 0.0);
+float4 kSlice(Texture2D t, SamplerState s, float4 d, float3 r, float2 q, float z) {
+    float row = floor((z + 0.5) * r.z);
+    return t.SampleLevel(s, float2((z - row * d.w) * d.x + q.x, row * d.y + q.y) * r.xy, 0.0);
 }
 float4 tex3(Texture2D t, SamplerState s, int4 dim, int wrap, float3 uvw) {
     float4 d = float4(dim);
-    float3 n = d.xyz;
+    float3 n = d.xyz, r = 1.0 / float3(d.x * d.w, d.y * ceil(d.z / d.w), d.w);
+    if (wrap == 2) uvw = frac(uvw);
     float3 p = uvw * n;
-    if (wrap == 2) p -= floor(p / n) * n;
     float zc = p.z - 0.5, z0 = floor(zc), fz = zc - z0, z1 = z0 + 1.0;
     float w0 = 1.0 - fz, w1 = fz;
     if (wrap == 1) {
@@ -147,9 +148,27 @@ float4 tex3(Texture2D t, SamplerState s, int4 dim, int wrap, float3 uvw) {
         if (z1 >= n.z) z1 -= n.z;
     }
     z0 = clamp(z0, 0.0, n.z - 1.0); z1 = clamp(z1, 0.0, n.z - 1.0);
-    return w0 * kSlice(t, s, d, p.xy, z0) + w1 * kSlice(t, s, d, p.xy, z1);
+    float2 q = clamp(p.xy, float2(0.5, 0.5), d.xy - 0.5);
+    return w0 * kSlice(t, s, d, r, q, z0) + w1 * kSlice(t, s, d, r, q, z1);
 }
 """
+
+
+# (session 614) The same for a compute program over real 3-D textures (Volumes.cs): a look is one look. Outside a volume that is nothing
+# there, the look fades over the last half cell as the atlas' does (Unity has no sampler with a border).
+CARD_PRELUDE = HLSL_PRELUDE[:HLSL_PRELUDE.index("// ---- atlas helpers")] + """// ---- volumes (dim.xyz = grid size) ----
+SamplerState kClamp : register(s0); SamplerState kRepeat : register(s1);
+float4 fetch3(Texture3D<float4> t, int4 dim, int3 c) { return t.Load(int4(clamp(c, int3(0, 0, 0), dim.xyz - 1), 0)); }
+float4 tex3(Texture3D<float4> t, int4 dim, int wrap, float3 uvw) {
+    if (wrap == 2) return t.SampleLevel(kRepeat, uvw, 0.0);
+    float4 v = t.SampleLevel(kClamp, uvw, 0.0);
+#ifndef KCLAMPED
+    if (wrap == 1) { float3 n = float3(dim.xyz), p = uvw * n, e = saturate(min(p, n - p) + 0.5); v *= e.x * e.y * e.z; }
+#endif
+    return v;
+}
+"""
+CARD_KIND = {"rgba16f": "float4", "rgba32f": "float4", "r16f": "float", "r32f": "float", "r8": "unorm float", "rgba8": "unorm float4", "rg16f": "float2", "rg32f": "float2"}
 
 
 BAKES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bakes")
@@ -245,7 +264,8 @@ def generate(name, defines=None, target="glsl_frag", wrap=None):
         src, made = bake_uniforms(src, bvals)
     share = name in SHARE_SAMPLERS
     src = re.sub(r"^\s*layout\s*\(\s*local_size[^)]*\)\s*in\s*;\s*$", "", src, flags=re.M)
-    hlsl = target == "hlsl_frag"
+    card = target == "hlsl_cs"
+    hlsl = target == "hlsl_frag" or card
     # --- outputs (and read-write images, which become an input of the same name plus an output)
     outs, rw, flat = {}, [], []
     def img(m):
@@ -272,7 +292,9 @@ def generate(name, defines=None, target="glsl_frag", wrap=None):
     by_name = {nm: b for b, (nm, _) in outs.items()}
     # --- calls
     def w(n): return f"{n}_wrap"            # edge behaviour is a uniform, set from the texture when it is bound
-    if hlsl:
+    if card:
+        t3 = lambda a: f"tex3({a[0]}, {a[0]}_dim, {w(a[0])}, {a[1]})" if a[0] in tex3d else f"{a[0]}.SampleLevel(sampler{a[0]}, {a[1]}, 0.0)"
+    elif hlsl:
         smp = lambda n: "sampler" + (tex3d[0] if share else n)
         t3 = lambda a: f"tex3({a[0]}, {smp(a[0])}, {a[0]}_dim, {w(a[0])}, {a[1]})" if a[0] in tex3d else f"{a[0]}.SampleLevel(sampler{a[0]}, {a[1]}, 0.0)"
     else:
@@ -312,7 +334,7 @@ def generate(name, defines=None, target="glsl_frag", wrap=None):
         # (the next level behind an "if" of its own: Direct3D makes both lookups of a "?:", wanted or not)
         V, I = ("float4", "int") if hlsl else ("vec4", "int")
         sm = "sampler" + (tex3d[0] if share else n)          # (a kernel whose volumes all read through one sampler: that one)
-        s3 = (lambda t: f"tex3({t}, {sm}, {t}_dim, {w(n)}, uvw)") if hlsl else (lambda t: f"tex3({t}, {t}_dim, {w(n)}, uvw)")
+        s3 = (lambda t: f"tex3({t}, {sm}, {t}_dim, {w(n)}, uvw)") if hlsl and not card else (lambda t: f"tex3({t}, {t}_dim, {w(n)}, uvw)")
         lv = [n] + [f"{n}_m{i}" for i in range(1, MIPS)]
         body = f"{V} tex3lod_{n}({'float3' if hlsl else 'vec3'} uvw, float lod) {{\n    lod = clamp(lod, 0.0, {MIPS - 1}.0);\n    {I} l = int(lod);\n    float f = lod - float(l);\n    {V} a, b;\n"
         for i in range(MIPS):
@@ -334,9 +356,24 @@ def generate(name, defines=None, target="glsl_frag", wrap=None):
                 + "".join(f"    kOut{b} = vec4(0.0);\n" for b in order) + "    kMain();\n}\n")
         return head + src + tail, info
     # ---------------- HLSL ----------------
-    src, params = hlsl_uniforms(src)
+    src, params = hlsl_uniforms(src, card)
     info["params"] = params
     src = to_hlsl(src)
+    if card:
+        head = ("#define KCLAMPED\n" if name in CLAMPED else "") + CARD_PRELUDE + "Texture2D<float4> kParams;\nfloat4 kPar(int row, int i) { return kParams.Load(int3(i, row, 0)); }\n"
+        head += "".join(f"Texture3D<float4> {n}; {hdecl('float4', n + '_dim_f')} {hdecl('float', n + '_wrap_f')}\n#define {n}_dim (int4({n}_dim_f))\n#define {n}_wrap (int({n}_wrap_f))\n" for n in tex3d)
+        head += "".join(f"Texture3D<float4> {n}_m{i}; {hdecl('float4', n + '_m' + str(i) + '_dim_f')}\n#define {n}_m{i}_dim (int4({n}_m{i}_dim_f))\n" for n in lodded for i in range(1, MIPS))
+        said_baked()
+        head += "".join(f"Texture2D<float4> {n}; SamplerState sampler{n};\n" for n in tex2d)
+        kind = "RWTexture2D" if flat else "RWTexture3D"
+        head += "".join(f"{kind}<{CARD_KIND[outs[b][1]]}> kTo{b} : register(u{i});\n" for i, b in enumerate(order))
+        head += "float4 uOutDim_f;\n#define uOutDim (int4(uOutDim_f))\nstatic uint3 kCell;\n" + "".join(f"static float4 kOut{b};\n" for b in order) + "".join(lodfn(n) for n in lodded)
+        part = lambda b: {"float4": "", "unorm float4": "", "float2": ".xy"}.get(CARD_KIND[outs[b][1]], ".x")
+        tail = ("\n[numthreads(8, 8, %d)] void cs(uint3 id : SV_DispatchThreadID) {\n" % (1 if flat else 8)
+                + ("    if (any(id.xy >= uint2(uOutDim.xy))) return;\n    kCell = uint3(id.xy, 0);\n" if flat else "    if (any(id >= uint3(uOutDim.xyz))) return;\n    kCell = id;\n")
+                + "".join(f"    kOut{b} = float4(0.0, 0.0, 0.0, 0.0);\n" for b in order) + "    kMain();\n"
+                + "".join(f"    kTo{b}[{'id.xy' if flat else 'id'}] = kOut{b}{part(b)};\n" for b in order) + "}\n")
+        return head + src + tail, info
     head = HLSL_PRELUDE + "Texture2D kParams;\nfloat4 kPar(int row, int i) { return kParams.Load(int3(i, row, 0)); }\n"
     head += "".join(f"Texture2D {n}; {'' if share and n != tex3d[0] else 'SamplerState sampler' + n + ';'} {hdecl('float4', n + '_dim_f')} {hdecl('float', n + '_wrap_f')}\n#define {n}_dim (int4({n}_dim_f))\n#define {n}_wrap (int({n}_wrap_f))\n" for n in tex3d)
     head += "".join(f"Texture2D {n}_m{i}; {hdecl('float4', n + '_m' + str(i) + '_dim_f')}\n#define {n}_m{i}_dim (int4({n}_m{i}_dim_f))\n" for n in lodded for i in range(1, MIPS))
@@ -412,7 +449,8 @@ def replace_index(src, name, fn):
     return "".join(out)
 
 
-def hlsl_uniforms(src):
+def hlsl_uniforms(src, card=False):
+    """card: every value of two or three numbers declared as four. Unity's ComputeShader.SetVector hands over four, and leaves a shorter one as it was."""
     used = []
     def arr(m):
         used.append((m.group(2), m.group(1)))
@@ -425,8 +463,13 @@ def hlsl_uniforms(src):
     def intu(m):
         ft = {"int": "float", "ivec2": "float2", "ivec3": "float3", "ivec4": "float4"}[m.group(1)]
         it = {"int": "int", "ivec2": "int2", "ivec3": "int3", "ivec4": "int4"}[m.group(1)]
+        if card and ft in ("float2", "float3"):
+            return "".join(f"float4 {n.strip()}_f;\n#define {n.strip()} ({it}({n.strip()}_f{'.xy' if ft == 'float2' else '.xyz'}))\n" for n in m.group(2).split(","))
         return "".join(f"{ft} {n.strip()}_f;\n#define {n.strip()} ({it}({n.strip()}_f))\n" for n in m.group(2).split(","))
     src = re.sub(r"^[ \t]*uniform\s+(int|ivec[234])\s+([^;\[]+);[^\n]*$", intu, src, flags=re.M)
+    if card:
+        short = lambda m: "".join(f"float4 {n.strip()};\n#define {n.strip()} ({n.strip()}{'.xy' if m.group(1) == 'vec2' else '.xyz'})\n" for n in m.group(2).split(","))
+        src = re.sub(r"^[ \t]*uniform\s+(vec[23])\s+([^;\[]+);[^\n]*$", short, src, flags=re.M)
     return src, [n for n, _ in used]
 
 
@@ -464,7 +507,7 @@ def to_hlsl(src):
     src = re.sub(r"^uniform\s+", "", src, flags=re.M)
     src = re.sub(r"\buint\s+rng\s*;", "static uint rng;", src)
     # (p118b: and a kernel's own globals, named g and a capital at the start of a line, as view.comp's gBlockMost)
-    src = re.sub(r"^((?:float|int|uint|bool)[234]?\s+g[A-Z]\w*\s*(?:=[^;\n]*)?;)", r"static \1", src, flags=re.M)
+    src = re.sub(r"^((?:float|int|uint|bool|vec|ivec)[234]?\s+g[A-Z]\w*\s*(?:=[^;\n]*)?;)", r"static \1", src, flags=re.M)
     return src
 
 
@@ -496,8 +539,13 @@ LIGHT_KERNELS = [
     ("pllight.comp", {}, LIGHT), ("difgather.comp", {}, LIGHT), ("difjacobi.comp", {}, {}), ("difjacobi.comp", {"RESID": 1}, {}), ("difcoarse.comp", {"MODE": 0}, {}), ("difcoarse.comp", {"MODE": 1}, {}),
     ("difrestrict.comp", {}, {}), ("difprolong.comp", {}, {}), ("difcarry.comp", {"MODE": 0}, {}), ("difcarry.comp", {"MODE": 1}, {}),
     ("difsurf.comp", {"MODE": 0}, {}), ("difsurf.comp", {"MODE": 1}, {}), ("difsurf.comp", {"MODE": 2}, {}),
-    ("difsurf.comp", {"MODE": 3}, {}), ("render.comp", {"MSMODE": 2, "LSZ": 1}, LIGHT), ("develop.comp", {"LSZ": 1}, {}), ("underlay.comp", {"LSZ": 1}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 0}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 0}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 2}, {}), ("composite.comp", {"LSZ": 1}, {}), ("hisdim.comp", {"LSZ": 1}, {}), ("histake.comp", {"LSZ": 1}, {}), ("glare.comp", {"LSZ": 1, "MODE": 0}, {}), ("glare.comp", {"LSZ": 1, "MODE": 1}, {}), ("shift4.comp", {}, {}), ("view.comp", {"LSZ": 1}, {}), ("sunshade.comp", {"LSZ": 1}, {}),
+    ("difsurf.comp", {"MODE": 3}, {}), ("render.comp", {"MSMODE": 2, "LSZ": 1}, LIGHT), ("develop.comp", {"LSZ": 1}, {}), ("underlay.comp", {"LSZ": 1}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 0}, {}), ("seafoam.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 0}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 1}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 2}, {}), ("seaflake.comp", {"LSZ": 1, "MODE": 3}, {}), ("composite.comp", {"LSZ": 1}, {}), ("hisdim.comp", {"LSZ": 1}, {}), ("histake.comp", {"LSZ": 1}, {}), ("glare.comp", {"LSZ": 1, "MODE": 0}, {}), ("glare.comp", {"LSZ": 1, "MODE": 1}, {}), ("shift4.comp", {}, {}), ("view.comp", {"LSZ": 1}, {}), ("sunshade.comp", {"LSZ": 1}, {}),
     ("trailprep.comp", {"LSZ": 1}, {}), ("trails.comp", {"LSZ": 1}, {}),       # (p143: the missile trails, Tubes.cs)
+    ("bodyrow.comp", {"LSZ": 1}, {}),
+    ("dotdepth.comp", {"LSZ": 1}, {}), ("dottold.comp", {"LSZ": 1}, {}), ("dotkeep.comp", {"LSZ": 1}, {}), ("dotlaid.comp", {"LSZ": 1}, {}), ("tubelay.comp", {"LSZ": 1}, {}),      # (session 613: the smoke's picture by dots, Dots.cs)
+    ("body.comp", {"LSZ": 1}, {}),                                             # (session 613: a climbing rocket's trail as one body, ClimbTrail.cs)
+    # (session 612: a blast with no air round it, Airless.cs)
+    ("airjets.comp", {"LSZ": 1}, {}), ("airsoft.comp", {"LSZ": 1}, {}), ("airlight.comp", {"LSZ": 1}, {}), ("airless.comp", {"LSZ": 1}, {}), ("aircomb.comp", {"LSZ": 1}, {}),
     # (p177: the picture pass again for two to five windows, view_nwin2 to view_nwin5: a pass draws with the smallest that holds its windows, View.cs)
     ("view.comp", {"LSZ": 1, "NWIN": 2}, {}), ("view.comp", {"LSZ": 1, "NWIN": 3}, {}), ("view.comp", {"LSZ": 1, "NWIN": 4}, {}), ("view.comp", {"LSZ": 1, "NWIN": 5}, {}),
 ]
@@ -597,10 +645,14 @@ SIM_KERNELS = [
     ("advect_scalar.comp", {"STAGE": 1, "SGS": 1}, {"uA": "border", "uB": "border", "uAhat": "border", "uBhat": "border", "uCurl": "repeat"}),
     ("advect_scalar.comp", {"STAGE": 1, "SGS": 1, "HOLD": 1}, {"uA": "border", "uB": "border", "uAhat": "border", "uBhat": "border", "uCurl": "repeat"}),
     ("holdsum.comp", {}, {}),         # (p159, Tune.HoldBack)
+    ("busy.comp", {}, {"uA": "border", "uB": "border"}), ("busywide.comp", {"MODE": 0}, {}), ("busywide.comp", {"MODE": 1}, {}),      # (session 613, Tune.Busy)
     ("react.comp", {}, {}), ("cons.comp", {"SGS": 1}, {"uCurl": "repeat"}), ("coarsen.comp", {}, {}), ("forces.comp", {}, {}), ("divergence.comp", {}, {}),      # (cons with SGS: p193's gather traces as the carrying does)
     ("mg_smooth.comp", {}, {}), ("mg_residual.comp", {"MODE": 0}, {}), ("mg_residual.comp", {"MODE": 1}, {}),
-    ("mg_restrict_beta.comp", {}, {}), ("mg_prolong.comp", {}, {}), ("project.comp", {}, {}), ("sgs.comp", {}, {}), ("sgs_smooth.comp", {}, {}), ("budget.comp", {}, {}), ("budget_src.comp", {}, {}), ("budget_land.comp", {}, {}), ("mix.comp", {}, {}), ("advect_tc.comp", {}, {}), ("shift.comp", {}, {}), ("overlay.comp", {"PAIR": 0}, {}), ("overlay.comp", {"PAIR": 1}, {}),
-    ("restrict2.comp", {"KIND": 0}, {}), ("restrict2.comp", {"KIND": 1}, {}), ("adopt.comp", {"PAIR": 0}, {}), ("adopt.comp", {"PAIR": 1}, {}), ("brands.comp", {}, {}),
+    ("mg_restrict_beta.comp", {}, {}), ("mg_prolong.comp", {}, {}),
+    # (session 614, Tune.PackedP: the same four cells to a texel)
+    ("mg4_pack.comp", {}, {}), ("mg4_smooth.comp", {}, {}), ("mg4_smooth.comp", {"ADD": 1}, {}), ("mg4_prolong.comp", {"ADD": 1}, {}), ("mg4_residual.comp", {}, {}), ("mg4_restrict_beta.comp", {}, {}), ("mg4_unpack.comp", {}, {}), ("divergence.comp", {"PACK": 1}, {}),
+    ("project.comp", {}, {}), ("sgs.comp", {}, {}), ("sgs_smooth.comp", {}, {}), ("budget.comp", {}, {}), ("budget_src.comp", {}, {}), ("budget_land.comp", {}, {}), ("mix.comp", {}, {}), ("advect_tc.comp", {}, {}), ("shift.comp", {}, {}), ("overlay.comp", {"PAIR": 0}, {}), ("overlay.comp", {"PAIR": 1}, {}),
+    ("restrict2.comp", {"KIND": 0}, {}), ("restrict2.comp", {"KIND": 1}, {}), ("adopt.comp", {"PAIR": 0}, {}), ("adopt.comp", {"PAIR": 1}, {}), ("brands.comp", {}, {}), ("piececopy.comp", {}, {}),
     ("across.comp", {"KIND": 0}, {}), ("across.comp", {"KIND": 1}, {}),       # (Tune.NestShare, session 384: two nests where they meet)
     ("boxcopy.comp", {"PAIR": 0}, {}), ("boxcopy.comp", {"PAIR": 1}, {}),     # (Tune.BoxTakes, session 384: a take's box put back)
     ("vort.comp", {"MODE": 0}, {}), ("vort.comp", {"MODE": 1}, {}),

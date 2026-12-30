@@ -94,8 +94,8 @@ namespace SmokeLab
         /// A named set of the numbers that decide cost. The windows stay about the same size in metres; what changes is
         /// how finely they are cut, how big the picture pass is and how many windows are stepped a frame. (The light is solved
         /// again every frame at every level: LightEvery 1.)
-        ///   high    64 cells of 2 m (smoke cells of 1 m): a fast desktop graphics card
-        ///   medium  48 cells of 2.5 m, picture at half size
+        ///   high    64 cells of 2 m (smoke cells of 1 m): a desktop graphics card of the middle class or better (since session 614; a fast one before)
+        ///   medium  48 cells of 2.5 m, picture at half size: an older desktop graphics card
         ///   low     32 cells of 3.5 m, picture at half size: a laptop's graphics card
         ///   lowest  24 cells of 5 m, one outer window each, picture at four tenths, one outer or trail window stepped a
         ///           frame: a laptop's built-in graphics
@@ -114,10 +114,10 @@ namespace SmokeLab
                 // on a frame it was lit as on one it was not, and at 30 steps a second the lowest moved on every other
                 // frame: "low FPS, jittery, flickery in colour, with shadows". Fewer sweeps a frame instead: they start
                 // from the frame before.)
-                case "lowest": Nx = Ny = Nz = 24; Cell = 5f; RenderScale = 0.4f; Sweeps = 1; LightEvery = 1; SiteLevels = 1; ChaseLevels = 1; Sor = 1.7f; TrailWindows = 1; StepRate = 66f; StepsAFrame = 1; SlowestMs = 85f; break;
-                case "low": Nx = Ny = Nz = 32; Cell = 3.5f; RenderScale = 0.5f; Sweeps = 2; LightEvery = 1; SiteLevels = 2; ChaseLevels = 2; Sor = 1.7f; TrailWindows = 2; StepRate = 66f; StepsAFrame = 2; SlowestMs = 30f; break;
-                case "medium": Nx = Ny = Nz = 48; Cell = 2.5f; RenderScale = 0.5f; Sweeps = 3; LightEvery = 1; SiteLevels = 2; ChaseLevels = 2; Sor = 1.7f; TrailWindows = 4; StepRate = 66f; StepsAFrame = 2; SlowestMs = 14f; break;
-                case "high": Nx = Ny = Nz = 64; Cell = 2f; RenderScale = 1f; Sweeps = 6; LightEvery = 1; SiteLevels = 2; ChaseLevels = 2; Sor = 1.7f; TrailWindows = 6; StepRate = 66f; StepsAFrame = 3; SlowestMs = 5.2f; break;
+                case "lowest": Nx = Ny = Nz = 24; Cell = 5f; RenderScale = 0.4f; Sweeps = 1; LightEvery = 1; SiteLevels = 1; ChaseLevels = 1; Sor = 1.7f; TrailWindows = 1; StepRate = 66f; StepsAFrame = 1; SlowestMs = 90f; break;
+                case "low": Nx = Ny = Nz = 32; Cell = 3.5f; RenderScale = 0.5f; Sweeps = 2; LightEvery = 1; SiteLevels = 2; ChaseLevels = 2; Sor = 1.7f; TrailWindows = 2; StepRate = 66f; StepsAFrame = 2; SlowestMs = 58f; break;
+                case "medium": Nx = Ny = Nz = 48; Cell = 2.5f; RenderScale = 0.5f; Sweeps = 3; LightEvery = 1; SiteLevels = 2; ChaseLevels = 2; Sor = 1.7f; TrailWindows = 4; StepRate = 66f; StepsAFrame = 2; SlowestMs = 18f; break;
+                case "high": Nx = Ny = Nz = 64; Cell = 2f; RenderScale = 1f; Sweeps = 6; LightEvery = 1; SiteLevels = 2; ChaseLevels = 2; Sor = 1.7f; TrailWindows = 6; StepRate = 66f; StepsAFrame = 3; SlowestMs = 11.5f; break;
                 default: return false;
             }
             Quality = q.Trim().ToLowerInvariant();
@@ -183,6 +183,7 @@ namespace SmokeLab
         public static void Early()
         {
             SmokeView.NoiseAhead();         // (p141: the picture pass's lump noise, on another thread while the menu is up)
+            ClimbTrail.Ahead();             // (session 613: and the lumps of a climbing rocket's trail)
             if (Kernels == null) Kernels = new Kernels(Path.Combine(Dir, "kernels-windows.bundle"));
             var sw = System.Diagnostics.Stopwatch.StartNew();
             Kernels.Warm();
@@ -201,6 +202,11 @@ namespace SmokeLab
         /// <summary>How many times the card has been timed, and the latest figure (for the log, and for deciding whether to time it again).</summary>
         public static int CardTimed;
         public static float CardLastMs = -1f;
+        /// <summary>
+        /// Whether any timing was carried through to its end. One cut short (the menu left within its first second) has seen the
+        /// card at its idle clock only: this one, that takes 4 ms, read 16 and flew at the low level for as long as the game ran.
+        /// </summary>
+        public static bool CardSettled;
 
         /// <summary>Time the card once more, all at once (0.6 to 2 s of this thread: for a flight's start only) and keep the best figure.</summary>
         public static void TimeCard(string when)
@@ -235,6 +241,7 @@ namespace SmokeLab
             CardLastMs = t.Best;
             MeasureNote = t.Note;
             CardTimed++;
+            if (t.Done) CardSettled = true;
             if (CardMs <= 0f || CardLastMs < CardMs) CardMs = CardLastMs;
             Debug.Log("[SmokeLab] this graphics card (" + SystemInfo.graphicsDeviceName + ") took " + CardLastMs.ToString("F1") + " ms over the test step " + when
                       + " (the best so far " + CardMs.ToString("F1") + "; measured in " + took + "; its steps went " + MeasureNote + ")");
@@ -291,7 +298,7 @@ namespace SmokeLab
 
             public CardTiming(Kernels k, int slow)
             {
-                sim = new FluidSim(k, 32, 32, 32, 3.5f, 2);
+                sim = new FluidSim(k, 32, 32, 32, 3.5f, 2) { Whole = true };      // (its air is empty: since the smoke's passes look only where something is, they would do nothing)
                 repeat = 32 * Mathf.Max(1, slow);
             }
 
@@ -340,6 +347,9 @@ namespace SmokeLab
         public static Settings S;
         public readonly List<Window> Windows = new List<Window>();
         public Window Site, Chase;                          // the standing window the vessel is (or was last) in; the follower
+        /// <summary>(session 613) The window a blast has that took the standing one's place (InNest): the craft's smoke is laid there while its engines are in it.</summary>
+        Window stood;
+        Window Standing { get { if (stood != null && (Site != null || stood.Retire >= 0f || !Windows.Contains(stood))) stood = null; return Site ?? stood; } }
         readonly Dictionary<Window, Window> outer = new Dictionary<Window, Window>();      // a window's outer window (cells twice the size)
         public readonly List<Jet> Jets = new List<Jet>();
         public readonly List<Blast> Blasts = new List<Blast>();
@@ -349,6 +359,14 @@ namespace SmokeLab
         public readonly List<NukeBurst> Nukes = new List<NukeBurst>();        // (p154) nuclear explosions whose clouds are this engine's
         /// <summary>(p143) BD Armory's missiles' and rockets' trails out of the windows: chains of tubes, laid and drawn here (Tubes.cs).</summary>
         public readonly Tubes Tubes = new Tubes();
+        /// <summary>(session 612) The blasts with no air round them (Airless.cs).</summary>
+        public readonly Airless Airless = new Airless();
+        /// <summary>(session 616) What is heard of them, as their gas sweeps past the camera (GasSound.cs).</summary>
+        public readonly GasSound Gas = new GasSound();
+        /// <summary>(session 613) The flown craft's trail as one body (ClimbTrail.cs).</summary>
+        public readonly ClimbTrail Climb = new ClimbTrail();
+        /// <summary>(session 613) The picture drawn by dots, one line of sight for each two by two pixels a frame (Tune.PicDots).</summary>
+        public SmokeDots Dots = new SmokeDots();
         public float StepMs, LightMs, DrawMs;               // CPU-side time of each part, smoothed (the GPU's share shows in the frame time)
         public float SourcesMs, JetMs;                      // the windows' sources set (SetSources), and the made jets' weight sums in it (p93)
         readonly System.Diagnostics.Stopwatch srcWatch = new System.Diagnostics.Stopwatch();
@@ -400,6 +418,34 @@ namespace SmokeLab
         /// drawn here and no engine's light is thrown on the scene from here (the cores light the smoke all the same).</summary>
         public static float HostFlamesAt = -100f;
         static bool HostFlames { get { return Time.time - HostFlamesAt < 1f; } }
+        // (session 613) where those flames begin, on what they ride, and how long each is, as last said: a trail's smoke shows where its flame ends
+        // ((0.14.4) which way each goes, how wide its nozzle is and its light, cd by colour, for the trails near it: Tubes.Fired)
+        struct Fire { public Transform On; public Vector3 At, Way, Going, Cd; public float Long, Wide; }
+        static readonly List<Fire> hostFires = new List<Fire>();
+        static int firesSaid;
+        internal static void HostFire(Transform on, Vector3d at, float flameLong, Vector3 way = default(Vector3), float wide = 0f, Vector3 cd = default(Vector3), Vector3 going = default(Vector3))
+        {
+            if (Time.frameCount != firesSaid) { hostFires.Clear(); firesSaid = Time.frameCount; }
+            if (on != null && flameLong > 0f && hostFires.Count < 64) hostFires.Add(new Fire { On = on, At = on.InverseTransformPoint((Vector3)at), Long = flameLong, Way = on.InverseTransformDirection(way), Going = on.InverseTransformDirection(going), Wide = wide, Cd = cd });
+        }
+        /// <summary>((0.14.4)) The engines' flames that light smoke now, from the camera: those another part of the mods draws, or, if it draws none, the jets' own; open: how much brighter than by day they are shown.</summary>
+        internal static void FlamesNow(Vector3d cam, float open, List<Tubes.Lamp> to)
+        {
+            if (HostFlames)
+            {
+                foreach (var f in hostFires)
+                    if (f.On != null && f.Cd != Vector3.zero) to.Add(new Tubes.Lamp { At = f.On.TransformPoint(f.At) + f.On.TransformDirection(f.Going) * VolumetricExplosions.Riders.Since - (Vector3)cam, Way = f.On.TransformDirection(f.Way), Long = f.Long, R = f.Wide + 0.045f * f.Long, Cd = f.Cd * open });
+                return;
+            }
+            foreach (var j in SceneLights.Flames) to.Add(new Tubes.Lamp { At = (Vector3)(j.At - cam), Way = (Vector3)j.Up, Long = j.R, R = j.Ways.x + 0.045f * j.R, Cd = j.Cd * open });
+        }
+        /// <summary>How long the flame is that another part of the mods draws within so many metres of a place, m; 0: none said there.</summary>
+        internal static float FlameAt(Vector3d at, float within)
+        {
+            float most = 0f;
+            if (HostFlames) foreach (var f in hostFires) if (f.On != null && f.Long > most && (f.On.TransformPoint(f.At) - (Vector3)at).sqrMagnitude < within * within) most = f.Long;
+            return most;
+        }
         /// <summary>(0.14.4) Whether the air draws engines' flames at all: this test setting and the player's (Settings.AirFlames).</summary>
         bool AirFlames { get { return S.DrawFlame && VolumetricExplosions.Settings.AirFlames; } }
         /// <summary>The wind ten metres up where things are happening, the game's axes, m/s, if the host says one.</summary>
@@ -409,6 +455,11 @@ namespace SmokeLab
         public static float HostHumidity = -1f;
         /// <summary>The colour of dust off the ground where things are happening (the host knows the ground): every window's dust is drawn so.</summary>
         public static Vector3 HostDustTint = new Vector3(0.97f, 0.92f, 0.84f);
+        /// <summary>((0.14.4)) How loose the ground is where things are happening (the host knows the ground): g of fine dust a blast's wind lifts off a square
+        /// metre of it (x), and a jet for each kilogram of its gas (y); 0, 0: as any soil's (Tune.BlastDust, Tune.GroundDust).</summary>
+        public static Vector2 HostLoose = Vector2.zero;
+        /// <summary>((0.14.4), Tune.LooseGround) How much of the light on it the bare ground there sends back up, by colour (nought: as the windows have it).</summary>
+        public static Vector3 HostGround = Vector3.zero;
         static readonly List<Jet> noJets = new List<Jet>();
 
         void Awake()
@@ -422,8 +473,10 @@ namespace SmokeLab
                 if (S == null || stamp != settingsStamp || S == own && ownFor != HostQuality && !S.QualitySaid) { S = own = Settings.Load(SettingsPath); ownFor = HostQuality; }
                 settingsStamp = stamp;
                 SmokeView.NoiseAhead();     // (p141: begun at the main menu; here only if it was not)
+                ClimbTrail.Ahead();
                 if (Kernels == null) Kernels = new Kernels(Path.Combine(Dir, "kernels-windows.bundle"));
                 var sw = System.Diagnostics.Stopwatch.StartNew();
+                CardLost.Doing("the programs made ready");
                 Kernels.Warm();
                 if (sw.ElapsedMilliseconds > 5) Debug.Log("[SmokeLab] kernels made ready in " + sw.ElapsedMilliseconds + " ms");
             }
@@ -452,6 +505,9 @@ namespace SmokeLab
             Atlas.FreeSpare();
             if (lights != null) lights.Release();
             Tubes.Release();
+            Climb.Release();
+            Dots.Release();
+            Airless.Release(); Gas.Release();
             if (hook != null) Destroy(hook);
             if (Instance == this) Instance = null;
         }
@@ -477,6 +533,7 @@ namespace SmokeLab
                         b.Bang = (b.Bang * b.Mass + bang * kg) / (b.Mass + kg);
                         b.Pale = (b.Pale * b.Mass + pale * kg) / (b.Mass + kg);         // (p201b: a battery's white haze, by its share)
                         b.Mass += kg; b.Solid = b.Solid && solid; b.Dirt += dirt;
+                        b.In((float)(body.GetPressure(body.GetAltitude(w)) * 1000.0), body.atmosphereContainsOxygen);
                         b.AddShells(shells);
                         return true;
                     }
@@ -491,15 +548,18 @@ namespace SmokeLab
                             b.AddShells(shells);
                             return true;
                         }
-                    float d = 3.86f * Mathf.Pow(kg, 0.32f);
+                    var like = new Blast { Mass = kg, Bang = bang };
+                    like.In((float)(body.GetPressure(body.GetAltitude(w)) * 1000.0), body.atmosphereContainsOxygen);
+                    float d = like.FireballDiameter;
                     bool room = false;
                     foreach (var x in Windows)
-                        if (x.Feeds && x.Body == body && x.Distance(w) <= 0f && x.Size.y >= 2.2f * d && x.Size.x >= 2.2f * d && x.Size.z >= 2.2f * d) { room = true; break; }
+                        if (x.Feeds && !x.Going && x.Body == body && x.Distance(w) <= 0f && x.Size.y >= 2.2f * d && x.Size.x >= 2.2f * d && x.Size.z >= 2.2f * d) { room = true; break; }
                     if (!room) return false;
                 }
                 Blasts.Add(new Blast { Body = body, Lat = body.GetLatitude(w, false), Lon = body.GetLongitude(w, false), Alt = body.GetAltitude(w), Mass = kg, Solid = solid, Drift = drift, Sooty = sooty,
                                        Bang = bang, Dirt = dirt, Pale = Mathf.Clamp01(pale) });
                 Blasts[Blasts.Count - 1].AddShells(shells);
+                Blasts[Blasts.Count - 1].In((float)(body.GetPressure(body.GetAltitude(w)) * 1000.0), body.atmosphereContainsOxygen);
                 return true;
             }
             catch (Exception e) { Debug.LogError("[SmokeLab] " + e); return false; }
@@ -586,14 +646,23 @@ namespace SmokeLab
                 Vector3d w = s.World;
                 if (!s.Body.atmosphere || s.Body.GetPressure(s.Body.GetAltitude(w)) < 1.0) return false;
                 float tall = s.High != null && s.High.Length > 0 ? s.High[0] : s.Reach;
+                // ((session 624), Tune.SeaStrike) a piece that only strikes the water: lost in a far greater splash there, and where no window stands none made for a little one
+                if (s.Bare)
+                    foreach (var o in Spouts) if (!o.Land && o.Body == s.Body && o.Tnt > 8f * s.Tnt && o.Age < o.Lasts && (o.World - w).magnitude < o.Reach) return true;
                 Window at = Home(s.Body, w);
+                if (at == null && !coming && s.Bare && s.Tnt < Tune.SeaStrikeLeast) return true;
                 // (BigAt's cells are 2.6 x 2 x its reach over the cells it has up: a reach of 0.163 times the column's height makes
                 // the window 0.85 of that high, its outer window carrying on what climbs out of its top and runs out past its sides)
                 if (at == null && !coming)
-                    at = s.Reach <= 12f && tall <= 0.2f * S.Ny * S.Cell ? SmallAt(s.Body, w)
+                    at = s.Bare || s.Reach <= 12f && tall <= 0.2f * S.Ny * S.Cell ? SmallAt(s.Body, w)
                        : BigAt(s.Body, w, Mathf.Max(Mathf.Clamp(Tune.SeaWindowTall, 0.1f, 0.3f) * tall, 0.5f * s.Reach));
                 if (at == null && !coming) return false;
-                if (Spouts.Count >= 8) DropSpout(0);
+                if (Joined(s)) return true;
+                if (Spouts.Count >= 8)
+                {
+                    foreach (var o in Spouts) if (o.Tnt < s.Tnt) { DropLeast(); break; }
+                    if (Spouts.Count >= 8) return true;                     // (less than any of the eight there: not thrown)
+                }
                 Spouts.Add(s);
                 return true;
             }
@@ -636,11 +705,41 @@ namespace SmokeLab
                 s.Parts = SprayParts.Make(s, w);
                 if (s.Parts == null) return;
                 b.EarthThrown = true;
-                if (Spouts.Count >= 8) DropSpout(0);
+                if (Spouts.Count >= 8) DropLeast();
                 Spouts.Add(s);
                 Debug.Log("[SmokeLab] an explosive's earth, in the " + w.Sim.H.ToString("0.#") + " m window #" + w.Serial + ": " + s.Parts.Said);
             }
             catch (Exception e) { Debug.LogError("[SmokeLab] " + e); }
+        }
+
+        /// <summary>
+        /// (session 615, Tune.SeaJoin) More of a wreck gone up beside a splash not yet thrown: one splash of both, their TNT added, its place and depth their middle by it, its reach as
+        /// their waters' together. A rocket that went into the sea made eleven in a quarter of a second, each with 32,768 parcels of its own in the same water; and eight were
+        /// kept, so that the first and largest vanished as the last came.
+        /// </summary>
+        bool Joined(Spout s)
+        {
+            if (!(Tune.SeaJoin > 0f) || s.Land) return false;
+            foreach (var o in Spouts)
+            {
+                if (o.Land || o.Age >= 0f || !(o.Hold > 0f) || o.Body != s.Body || (o.World - s.World).magnitude > Mathf.Max(o.Reach, s.Reach)) continue;
+                float all = Mathf.Max(o.Tnt + s.Tnt, 1e-4f), k = s.Tnt / all;
+                if (s.Tnt > o.Tnt) { o.Ways = s.Ways; o.Long = s.Long; o.High = s.High; o.Grey = s.Grey; o.Speed = s.Speed; }
+                o.Lat += (s.Lat - o.Lat) * k; o.Lon += (s.Lon - o.Lon) * k; o.Alt += (s.Alt - o.Alt) * k;
+                o.Depth = Mathf.Lerp(o.Depth, s.Depth, k); o.Shock = Mathf.Lerp(o.Shock, s.Shock, k);
+                o.Reach = Mathf.Pow(o.Reach * o.Reach * o.Reach + s.Reach * s.Reach * s.Reach, 1f / 3f);
+                o.Top = Mathf.Max(o.Top, s.Top); o.Under |= s.Under; o.Water += s.Water; o.Soot += s.Soot; o.Tnt = all;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>The least of the splashes and craters let go for a new one (the oldest until session 615, which was a crash's own largest).</summary>
+        void DropLeast()
+        {
+            int least = 0;
+            for (int i = 1; i < Spouts.Count; i++) if (Spouts[i].Tnt < Spouts[least].Tnt) least = i;
+            DropSpout(least);
         }
 
         /// <summary>(p173) A blast at sea let go: its parcels of drops too (SprayParts.cs), with the windows' drops they laid.</summary>
@@ -724,9 +823,20 @@ namespace SmokeLab
         /// <summary>(p235) The newest foam field on this world that has been stepped, or null.</summary>
         SeaFoam FoamField()
         {
+            // (the largest: the newest until session 624, which a piece falling after a crash would be)
+            SeaFoam most = null;
             for (int i = Foams.Count - 1; i >= 0; i--)
-                if (Foams[i] != null && !Foams[i].Done && Foams[i].T > 0f && Foams[i].Body == FlightGlobals.currentMainBody) return Foams[i];
-            return null;
+                if (Foams[i] != null && !Foams[i].Done && Foams[i].T > 0f && Foams[i].Body == FlightGlobals.currentMainBody && (most == null || Foams[i].Side > most.Side)) most = Foams[i];
+            return most;
+        }
+
+        /// <summary>(session 624) The smallest of the foams let go for a new one (the oldest until then, which was a crash's own once its pieces had foams too).</summary>
+        void DropFoam()
+        {
+            int least = 0;
+            for (int i = 1; i < Foams.Count; i++) if (Foams[i].Side < Foams[least].Side) least = i;
+            foreach (var s in Spouts) if (s.Parts != null && s.Parts.Foam == Foams[least]) s.Parts.Foam = null;
+            Foams[least].Release(); Foams.RemoveAt(least);
         }
 
         /// <summary>(p235) The window a foam field is lit as: the finest standing over it, else any of its world's that is lit.</summary>
@@ -801,7 +911,7 @@ namespace SmokeLab
             Window oldest = null; int count = 0;
             foreach (var w in Windows)
                 if (w != Site && w != Chase && !IsOuter(w) && w.Sim.Nx < S.Nx && w.Retire < 0f) { count++; if (oldest == null || w.Quiet > oldest.Quiet) oldest = w; }
-            if (count >= 3 && oldest != null) { oldest.Retire = 2f; oldest.RetireSpan = 2f; }
+            if (count >= 3 && oldest != null) GoOver(oldest, 2f);
             var own = new Window(Kernels, body, ground, S.Nx / 2, S.Ny / 2, S.Nz / 2, cell > 0f ? cell : 0.5f * S.Cell);
             own.Paved = Built(body, p, 0.25f * S.Ny * S.Cell);                                   // (p142b)
             if (Tune.BlastSink > 0.5f && S.Terrain) { own.ScanGround(true); own.UpdateFrame(); }
@@ -881,6 +991,7 @@ namespace SmokeLab
                 if (x != m && x.Body == m.Body && !x.SameFrame(m) && (skip == null || !skip.Contains(x)) && Meets(m, x)) srcs.Add(x);
             srcs.Sort((x, y) => y.Sim.H.CompareTo(x.Sim.H));
             foreach (var x in srcs) m.Adopt(x);
+            m.Filled = Time.frameCount;
             if (srcs.Count > 0)
             {
                 // (said, so that a flight shows whether the case came up: two crashes are never alike, and a picture's
@@ -1497,7 +1608,7 @@ namespace SmokeLab
                 Window oldest = null; int count = 0;
                 foreach (var w in Windows)
                     if (w != Site && w != Chase && !IsOuter(w) && w.Sim.Nx < S.Nx && w.Retire < 0f) { count++; if (oldest == null || w.Quiet > oldest.Quiet) oldest = w; }
-                if (count >= 3 && oldest != null) { oldest.Retire = 2f; oldest.RetireSpan = 2f; }
+                if (count >= 3 && oldest != null) GoOver(oldest, 2f);
                 var own = new Window(Kernels, body, groundPt, S.Nx / 2, S.Ny / 2, S.Nz / 2, h);
                 if (raised)
                 {
@@ -1575,7 +1686,9 @@ namespace SmokeLab
             Vector3d up = (com - v.mainBody.position).normalized;
             RaycastHit hit;
             Vector3 from = v.CoM + (Vector3)up * 2f, down = -(Vector3)up;
-            if (Physics.Raycast(from, down, out hit, 4000f, 1 << 15)) return (Vector3d)hit.point;
+            // ((session 615, 2026-12-28) over the sea, the sea: the ray goes through it. A rocket coming down at sea had its window placed over the sea bed, 561 m under it: open below,
+            // so that its fireball hung through the water's face, and no window at all for the water it threw up)
+            if (Physics.Raycast(from, down, out hit, 4000f, 1 << 15)) return OnSea(v.mainBody, (Vector3d)hit.point, v.latitude, v.longitude);
             double ground = Math.Max(v.terrainAltitude, 0.0);
             return v.mainBody.GetWorldSurfacePosition(v.latitude, v.longitude, ground);
         }
@@ -1769,19 +1882,22 @@ namespace SmokeLab
         /// switched off (the particle systems' renderers only: the sound plays, and explosions of parts with no
         /// propellant, which get no simulated blast, are left as they are).
         /// </summary>
+        readonly Dictionary<FXObject, int> stockDone = new Dictionary<FXObject, int>();
         void HideStockBlasts()
         {
             if (!S.HideStockExplosions || stockBlasts == null) return;
             bool any = false;
-            foreach (var b in Blasts) if (b.Age < 1.5f) any = true;
-            if (!any) return;
+            foreach (var b in Blasts) if (b.Age < 1.5f) { any = true; break; }
+            if (!any) { if (stockDone.Count > 0) stockDone.Clear(); return; }
             if (monger == null) monger = FindObjectOfType<FXMonger>();
             if (monger == null) return;
             var list = stockBlasts.GetValue(monger) as List<FXObject>;
             if (list == null) return;
             foreach (var fx in list)
             {
-                if (fx == null || fx.effectObj == null) continue;
+                // ((session 614) hidden in five frames running: it stays so. Each part's effect asked after in every frame of a blast's first second and a half was the dearest thing in some)
+                int times;
+                if (fx == null || stockDone.TryGetValue(fx, out times) && times >= 5 || fx.effectObj == null) continue;
                 Vector3d p = fx.effectObj.transform.position;
                 foreach (var b in Blasts)
                 {
@@ -1792,6 +1908,7 @@ namespace SmokeLab
                         var r = ps.GetComponent<ParticleSystemRenderer>();
                         if (r != null && r.enabled) r.enabled = false;
                     }
+                    stockDone.TryGetValue(fx, out times); stockDone[fx] = times + 1;
                     break;
                 }
             }
@@ -1865,21 +1982,162 @@ namespace SmokeLab
             return c.x >= 0f && c.y >= 0f && c.z >= 0f && c.x <= s.x && c.y <= s.y && c.z <= s.z;
         }
 
+        /// <summary>
+        /// (session 613, 2026-12-28, Tune.BlastInNest) Whether a blast is taken by a coarser window of the nest that stands there already. One of its
+        /// own, with cells for its fireball, took the place of every finer one where it stood: a rocket blown up over the launch pad had the pad's 2, 4
+        /// and 8 m windows thrown away for its own of 4.5 and 9 m, and within three frames the launch's cloud was blurred and the dust rolling out
+        /// round the pad was gone (ksp/build/seams/a_haze.jpg). But the nest's own 4 m window had room for that ball. So where an
+        /// outer window of a nest on the ground has room for the ball to grow and lift (Tune.BlastNestRoom of its width each way, the ball's own width
+        /// inside its sides and over it) in cells no more than BlastInNest times those it would get, that one is the blast's window from here on, as if
+        /// made for it, with all it holds; nothing is made or thrown away. The finer windows inside it that the ball would come to go over to it
+        /// (GoOver): one ball in two windows, each with nothing for a pressure at its open faces, was two half balls, each blowing up by itself, with
+        /// a brim squeezed out where they met (ksp/build/seams/cd_1.jpg). Those it does not reach stay.
+        /// </summary>
+        bool InNest(Blast b, Vector3d p, float d, float h, float coarser = 1f)
+        {
+            Window owner = null;
+            foreach (var o in Windows)
+            {
+                if (o.Feeds || !o.Sim.Ground || o.Retire >= 0f || o.NukeOf != null || o.Body != b.Body || fires.ContainsKey(o) || !IsOuter(o)) continue;
+                if (o.Sim.H > Tune.BlastInNest * coarser * h || owner != null && o.Sim.H >= owner.Sim.H) continue;
+                Vector3 c = o.ToWin(p), s = o.Size;
+                if (Mathf.Min(s.x, Mathf.Min(s.y, s.z)) < Tune.BlastNestRoom * d) continue;
+                if (c.x < 0.75f * d || c.z < 0.75f * d || c.x > s.x - 0.75f * d || c.z > s.z - 0.75f * d || c.y > s.y - d || c.y < -2f * o.Sim.H) continue;
+                owner = o;
+            }
+            if (owner == null) return false;
+            var go = new List<Window>();
+            foreach (var f in Windows)
+            {
+                if (f == owner || f.Sim.H >= owner.Sim.H || f.Going || !f.SameFrame(owner) || !Around(owner, f)) continue;
+                // (the ball at its widest and as far again up, and the ring of dust it lifts)
+                Vector3 c = f.ToWin(p), s = f.Size; float r = 0.7f * d;
+                if (c.x > -r && c.z > -r && c.x < s.x + r && c.z < s.z + r && c.y > -1.7f * d && c.y < s.y + r) go.Add(f);
+            }
+            var said = new StringBuilder();
+            foreach (var f in go)
+            {
+                if (f.OnPad) owner.OnPad = true;                 // (a blast on the launch pad stands on concrete too; p142b and on the runway)
+                if (f.Paved) owner.Paved = true;
+                foreach (var x in Blasts) if (x.Owner == f) GoesOn(x, owner);
+                said.Append(said.Length > 0 ? ", " : "").Append(f.Sim.H.ToString("0.#")).Append(" m");
+                bool standing = f == Site;
+                GoOver(f, Tune.GoOver);
+                if (standing) stood = owner;
+            }
+            owner.Feeds = true; owner.Quiet = 0f; owner.Asleep = false;
+            b.Owner = owner;
+            OutOfTheWay(owner, p, d); ComesFirst(owner, p, d);
+            MarkBlast(owner);
+            int level = 0;
+            Window up = owner;
+            for (int i = 0; i < 5 && up != null; i++) { up.Level = level++; Window o2; up = outer.TryGetValue(up, out o2) ? o2 : null; }
+            happened += "blast in the nest there; ";
+            Debug.Log("[SmokeLab] blast of " + b.Mass.ToString("F0") + " kg takes the " + owner.Sim.H.ToString("0.#") + " m window that stands there, not one of its own of " + h.ToString("0.#") + " m (fireball about "
+                      + d.ToString("F0") + " m)" + (go.Count > 0 ? "; inside it " + said + " go over to it" : "") + ", the wreck going " + b.Drift.magnitude.ToString("F0") + " m/s");
+            return true;
+        }
+
+        /// <summary>
+        /// (session 615, Window.Before) The window that holds a new fireball comes before every outer window of another nest that the ball comes to, however fine that
+        /// one's cells are. A shuttle that blew up 280 m over its pad: its 6 m window held a ball 111 m across, the pad's 4 m outer window, 256 m high, was drawn in
+        /// front of it, and the ball was cut off level at that one's top (ksp/build/reel/sh1.jpg). One with sources of its own stays in front: it lays what of the ball
+        /// reaches into it itself (Window.Lent).
+        /// </summary>
+        void ComesFirst(Window owner, Vector3d p, float d)
+        {
+            if (Tune.BlastFirst < 0.5f) return;
+            foreach (var f in Windows)
+            {
+                if (f == owner || f.Feeds || f.Body != owner.Body || f.SameFrame(owner) || f.Counts >= owner.Counts || f.NukeOf != null || !IsOuter(f)) continue;
+                Vector3 c = f.ToWin(p), s = f.Size; float r = 0.7f * d;
+                if (c.x > -r && c.z > -r && c.x < s.x + r && c.z < s.z + r && c.y > -1.7f * d && c.y < s.y + r)
+                {
+                    owner.Before = 0.99f * f.Counts;
+                    Debug.Log("[SmokeLab] a blast's " + owner.Sim.H.ToString("0.#") + " m window (#" + owner.Serial + ") comes before another nest's outer one of " + f.Sim.H.ToString("0.#") + " m (#" + f.Serial + "), which its fireball of " + d.ToString("F0") + " m comes to");
+                }
+            }
+        }
+
+        /// <summary>(session 615) Finer windows that are on their way out (GoOver: up to eight seconds of it) and that a new fireball comes to are gone at
+        /// once: they are drawn in the place of the window that holds it, and do not hold it themselves.</summary>
+        void OutOfTheWay(Window owner, Vector3d p, float d)
+        {
+            foreach (var f in Windows)
+            {
+                if (f == owner || !f.Going || f.Sim.H >= owner.Sim.H || f.Body != owner.Body) continue;
+                Vector3 c = f.ToWin(p), s = f.Size; float r = 0.7f * d;
+                if (c.x > -r && c.z > -r && c.x < s.x + r && c.z < s.z + r && c.y > -1.7f * d && c.y < s.y + r) f.Retire = Mathf.Min(f.Retire, 0.02f);
+            }
+        }
+
+        /// <summary>(session 613) Whether a fireball so wide would lie inside a window's sides; and whether it has room to lift under its top.</summary>
+        static bool Within(Window w, Vector3d p, float d)
+        {
+            Vector3 c = w.ToWin(p), s = w.Size; float r = Tune.BlastFits * d;
+            return c.x >= r && c.z >= r && c.x <= s.x - r && c.z <= s.z - r;
+        }
+        static bool Under(Window w, Vector3d p, float d) { return w.ToWin(p).y <= w.Size.y - 1.2f * d; }
+
+        /// <summary>(session 613) A blast goes on in another window, which holds its fire from here on. The light its fire sends into the scene, as last
+        /// measured where it was, goes with it until that window's own measure is back, some frames later (Lights.cs): the ground round a rocket
+        /// going up went dark for four frames in the middle of its fireball.</summary>
+        static void GoesOn(Blast b, Window to) { var from = b.Owner; b.Owner = to; GlowOver(from, to); }
+
+        static void GlowOver(Window from, Window to)
+        {
+            if (from == null || to == null || from == to || from.Light == null || to.Light == null) return;
+            var a = from.Light; var t = to.Light; int now = Time.frameCount;
+            if (a.GlowGot < 0 || now - a.GlowGot > 45) return;
+            if (t.GlowGot >= 0 && now - t.GlowGot <= 45 && t.Glow.sqrMagnitude >= a.Glow.sqrMagnitude) return;
+            t.Glow = a.Glow; t.GlowMean = a.GlowMean; t.GlowDown = a.GlowDown; t.GlowSlope = a.GlowSlope; t.GlowSide = a.GlowSide; t.GlowUp = a.GlowUp;
+            t.GlowAt = to.ToWin(from.WinToWorld(a.GlowAt)); t.GlowGot = a.GlowGot; t.GlowShown = a.GlowShown; t.GlowShownWays = a.GlowShownWays; t.GlowShownAt = a.GlowShownAt;
+            t.GlowPlace = to.ToWin(from.WinToWorld(a.GlowPlace));
+        }
+
+        /// <summary>(session 613) A window goes over to the coarser one around it, which holds its smoke, within so many seconds (Window.Going). It is
+        /// no longer the standing window or the follower, and no window takes its smoke from it any more. One with none around it thins out where it
+        /// stands. (Retired alone, a window is neither stepped nor lit any more: it stood there frozen and was gone in a frame.)</summary>
+        void GoOver(Window f, float seconds, bool level = false)
+        {
+            Window over;
+            f.Going = true; f.Thins = !outer.TryGetValue(f, out over) || !Windows.Contains(over);
+            f.Retire = f.RetireSpan = Mathf.Max(seconds, 0.02f);
+            if (!level) f.Level = 0;
+            if (Site == f) Site = null;
+            if (Chase == f) Chase = null;
+        }
+
         void AssignWindows(Blast b)
         {
             float d = b.FireballDiameter;
             Vector3d p = b.World;
             Window room = null;
             foreach (var w in Windows)
-                if (w.Feeds && w.Body == b.Body && (w.Distance(p) <= 0f || w.Sim.Ground && Stands(w, p)) && w.Size.y >= 2.2f * d && w.Size.x >= 2.2f * d && w.Size.z >= 2.2f * d
+                if (w.Feeds && !w.Going && w.Body == b.Body && (w.Distance(p) <= 0f || w.Sim.Ground && Stands(w, p)) && w.Size.y >= 2.2f * d && w.Size.x >= 2.2f * d && w.Size.z >= 2.2f * d
                     && (room == null || w.Sim.H < room.Sim.H)) room = w;
+            float h = Mathf.Max(S.Cell, Mathf.Ceil(2.6f * d / S.Ny * 2f) / 2f);
+            // ((session 613, Tune.BlastFits) and the ball inside the standing window: one 55 m wide, 4 m from its side, blew up in it alone, and what
+            // of it lay past the side stood there as a flat upright slab, ksp/build/seams/h_close.jpg. Beside it, it gets one of its own; over its top,
+            // the next window of the nest, a coarser one too: a rocket torn apart up there has its larger blasts still to come, and with a nest for
+            // each the launch's went. Another blast's window takes them as it is.)
+            if (room != null && (room == Site || room == Chase) && Tune.BlastFits > 0f)
+            {
+                bool beside = !Within(room, p, d);
+                if (beside || !Under(room, p, d))
+                {
+                    if (Tune.BlastInNest > 0f && InNest(b, p, d, h, beside ? 1f : 1.65f)) return;
+                    if (beside) room = null;
+                }
+            }
             if (room != null)
             {
                 if (fires.ContainsKey(room)) Coarsen(room);        // (a blast in a window whose ground fire has finer windows: they go first)
                 b.Owner = room;
+                OutOfTheWay(room, p, d); ComesFirst(room, p, d);
                 return;
             }
-            float h = Mathf.Max(S.Cell, Mathf.Ceil(2.6f * d / S.Ny * 2f) / 2f);
+            if (Tune.BlastInNest > 0f && InNest(b, p, d, h)) return;
             // A small blast gets a small window: half as many cells each way, each of half the size, where its fireball has
             // room in that (under some 37 kg of propellant at the high preset: a ball 12 m across in a box of 32 m). An
             // eighth of the memory and of the work of a full one, and finer for it; its outer window, of the usual cell,
@@ -1950,16 +2208,17 @@ namespace SmokeLab
                     if (!gone.Contains(o) && !theirs.Contains(o) && !left.Contains(o)) left.Add(o);
                 }
             }
-            foreach (var w in gone) Drop(w);
+            foreach (var w in gone) { GlowOver(w, own); Drop(w); }
             foreach (var w in theirs) if (Windows.Contains(w)) Drop(w);
             // at most two such windows at once (and, counted apart, three small ones): the one quiet longest goes
             Window oldest = null; int count = 0;
             foreach (var w in Windows)
                 if (w != Site && w != Chase && !IsOuter(w) && (w.Sim.Nx < S.Nx) == small && w.Retire < 0f && w.NukeOf == null) { count++; if (oldest == null || w.Quiet > oldest.Quiet) oldest = w; }
-            if (count >= (small ? 3 : 2) && oldest != null) { if (small) { oldest.Retire = 2f; oldest.RetireSpan = 2f; } else Drop(oldest); }
+            if (count >= (small ? 3 : 2) && oldest != null) { if (small) GoOver(oldest, 2f); else Drop(oldest); }
             Setup(own);
             b.Owner = own;
             MakeOuters(own, p, S.BlastLevels);
+            ComesFirst(own, p, d);
             MarkBlast(own);                                                          // (p113)
             // (p95: its outer windows too, each from every window of another frame it meets, coming into the picture over
             // 2.5 s; the window itself took them above, before the windows it replaced went. Before the rocket's outer
@@ -2015,7 +2274,7 @@ namespace SmokeLab
                     for (int i = nest.Count - 1; i >= 0; i--)
                         if (nest[i].Sim.H >= 0.99f * o.Sim.H) { nest[i].Adopt(o); took = nest[i]; }
                     // (p112: a blast whose own window it was goes on in the finest that took it; Drop would end it)
-                    if (took != null && Tune.OrphanAny > 0.5f) foreach (var ob in Blasts) if (ob.Owner == o) ob.Owner = took;
+                    if (took != null && Tune.OrphanAny > 0.5f) foreach (var ob in Blasts) if (ob.Owner == o) GoesOn(ob, took);
                     Debug.Log("[SmokeLab] the blast's outer windows take over a " + o.Sim.H.ToString("0.#") + " m outer window left by the windows it took (#" + o.Serial + ")");
                     Drop(o);
                 }
@@ -2162,7 +2421,7 @@ namespace SmokeLab
                 foreach (var w in n.Chain)
                 {
                     if (w.Retire >= 0f) continue;
-                    if (ending) { w.Retire = 8f; w.RetireSpan = 8f; continue; }
+                    if (ending) { GoOver(w, 8f, true); continue; }
                     if (n.Owner == null) n.Owner = w;
                     if (n.StemIn == null && w.Sim.Ground) n.StemIn = w;
                     w.Quiet = 0f;
@@ -2201,7 +2460,7 @@ namespace SmokeLab
                     }
                     if (lo.x <= 0.02f || hi.x >= 0.98f || lo.z <= 0.02f || hi.z >= 0.98f)
                     {
-                        f.Retire = 3f; f.RetireSpan = 3f;
+                        GoOver(f, 3f);
                         Debug.Log("[SmokeLab] the nuclear cloud at " + n.Age.ToString("F1") + " s reaches the sides of its " + f.Sim.H.ToString("0.#") + " m window, which goes: " + NukeNote(n));
                     }
                 }
@@ -2283,6 +2542,22 @@ namespace SmokeLab
 
         // ---- the burning fragments a blast throws out (Brands.cs) ----
         readonly List<Glow> glows = new List<Glow>();
+        /// <summary>
+        /// ((0.14.4)) How long a flame trails behind what burns going so fast through the air (m), as wide as twice reach; and how much of its
+        /// size and of its brightness the wind leaves it. What is shed burns for some 0.2 s where the air tears it off in drops half a
+        /// millimetre across, at 25 m/s. But a drop holds together only as large as 12 sigma / (rho q^2), a thirtieth of a millimetre at 100 m/s,
+        /// and burns away as its width squared: past 40 m/s the tail grows shorter again, and what is left of it is the lee of the piece, some
+        /// six times its breadth long, where the air is stirred in so fast that it burns in a tenth of the room and with little soot to shine.
+        /// (Until now 0.2 s of its way whatever its speed: a piece off a rocket that broke up at 300 m/s drew a thin line sixty metres long,
+        /// pink against the sky.)
+        /// </summary>
+        static float Blown(float q, float reach, out float room, out float shine)
+        {
+            float x = q / 30f, y = q / 40f, z = q / 200f;
+            room = 1f / (1f + x * x / (1f + x));
+            shine = 1f / (1f + z * z);
+            return 0.2f * q / (1f + y * y) + 6f * reach * x * x / (1f + x * x);
+        }
         // (p104) The small fires said as puffs (Lab.Trail: another mod's wreck; Lab.Burning: this mod's own wreckage)
         // drawn as the fragments' flames are (Tongue): a tongue from where it burns, as long as a fire of its power is
         // tall, blown back along its way, its lumps numbered by the thing's own number. Until now only their heat and
@@ -2297,7 +2572,9 @@ namespace SmokeLab
                 float q = v.magnitude;
                 Vector3 d = (4f * up - v).normalized;                              // (a flame's own rise, some 4 m/s, against the wind of its way)
                 float kw = Mathf.Max(pf.Heat, 2e5f) / 1000f, R = Mathf.Pow(kw / 4200f, 1f / 3f), reach = pf.R;
-                float Lb = Mathf.Max(0.235f * Mathf.Pow(kw, 0.4f) - 2.04f * reach, 1.5f * R), Lm = 0.2f * q, L = Mathf.Sqrt(Lb * Lb + Lm * Lm);
+                float room, shine, Lm = Blown(q, reach, out room, out shine);
+                R *= Mathf.Pow(room, 1f / 3f);
+                float Lb = Mathf.Max(0.235f * Mathf.Pow(kw, 0.4f) - 2.04f * reach, 1.5f * R) * room, L = Mathf.Sqrt(Lb * Lb + Lm * Lm);
                 float r0 = Mathf.Max(Mathf.Sqrt(2.72f * R * R * R / L), 0.6f * reach);
                 bool solid = pf.White > pf.Soot;
                 // (p150, Tune.FirePuffing: a still fire's tongue grows and shrinks as it puffs, by a quarter of what leaves its tip)
@@ -2305,7 +2582,7 @@ namespace SmokeLab
                 glows.Add(new Glow
                 {
                     World = pf.World + (Vector3d)(d * (0.5f * reach + 0.3f * r0)), R = r0, Tail = d * (L * pulse), Speed = 3f + 0.5f * q,
-                    T = solid ? 2700f : 1600f, Opacity = 0.8f * Mathf.Sqrt(Mathf.Clamp01(pf.Fire)), Seed = ((pf.Id & 0xFFFF) * 0.6180339f) % 97f,
+                    T = solid ? 2700f : 1600f, Opacity = 0.8f * Mathf.Sqrt(Mathf.Clamp01(pf.Fire)) * (solid ? 1f : shine), Seed = ((pf.Id & 0xFFFF) * 0.6180339f) % 97f,
                 });
             }
         }
@@ -2439,7 +2716,15 @@ namespace SmokeLab
                 var seg = (Vector3)(w1 - w0);
                 float len = seg.magnitude;
                 RaycastHit hit;
-                if (len > 1e-4f && Physics.Raycast((Vector3)w0, seg / len, out hit, len, 1 << 15))
+                // ((session 614) one ray for the next third of a second of its way, from a little over it, where that meets nothing: then none for half of
+                // that. A ray a frame for each of a hundred pieces was the dearest thing a blast did on the processor.)
+                bool ask = len > 1e-4f && br.Age >= br.Free;
+                if (ask && dt > 0f && dt < 0.08f)
+                {
+                    float ahead = 0.3f / dt * len, over = 0.5f * g * 0.09f + 0.3f; Vector3 to = seg * (ahead / len) - (Vector3)up * over, lift = (Vector3)up * 0.3f;
+                    if (!Physics.Raycast((Vector3)w0 + lift, to.normalized, to.magnitude, 1 << 15) && !Physics.Raycast((Vector3)w0 + lift, seg / len, ahead, 1 << 15)) { br.Free = br.Age + 0.15f; ask = false; }
+                }
+                if (ask && Physics.Raycast((Vector3)w0, seg / len, out hit, len, 1 << 15))
                 {
                     // down: what is left of it burns where it lies
                     Vector3d h = (Vector3d)hit.point - o;
@@ -2519,9 +2804,10 @@ namespace SmokeLab
             float q = v.magnitude;
             Vector3 d = (new Vector3(0f, 4f, 0f) - v).normalized;                    // (a flame's own rise, some 4 m/s, against the wind of its flight)
             float reach = br.Shard != null ? br.Shard.Reach : br.Reach;
-            float R = gl.R, kw = Mathf.Max(br.Power, 2e5f) / 1000f;
-            float Lb = Mathf.Max(0.235f * Mathf.Pow(kw, 0.4f) - 2.04f * reach, 1.5f * R);
-            float Lm = 0.2f * q;
+            float room, shine, Lm = Blown(q, reach, out room, out shine);
+            float R = gl.R * Mathf.Pow(room, 1f / 3f), kw = Mathf.Max(br.Power, 2e5f) / 1000f;
+            float Lb = Mathf.Max(0.235f * Mathf.Pow(kw, 0.4f) - 2.04f * reach, 1.5f * R) * room;
+            if (!br.Solid) gl.Opacity *= shine;
             float L = Mathf.Sqrt(Lb * Lb + Lm * Lm);
             float r0 = Mathf.Max(Mathf.Sqrt(2.72f * R * R * R / L), 0.6f * reach);
             var dw = (Vector3)(e * d.x + up * d.y + n * d.z);
@@ -2545,7 +2831,10 @@ namespace SmokeLab
             const int Rings = 4;
             const float Lift = 0.8f;
             float D = b.FireballDiameter;
-            float shaken = w.OnPad ? 0f : Tune.BlastDust * Mathf.PI * 0.42f * D * D;
+            // ((0.14.4), Tune.LooseGround: off sand and dust hundreds of times what a soil gives, by the ground where it went off)
+            // (and since 2026-12-28 the blast's own wind lifts that, where it blows: Window.Loosened. Laid in rings it lay round the fire like a plate)
+            if (b.DustDone == null) b.Loose = Tune.LooseGround > 0.5f && !w.Paved && Tune.WindDust <= 0f ? Mathf.Max(HostLoose.x, Tune.BlastDust) : Tune.BlastDust;
+            float shaken = w.OnPad ? 0f : b.Loose * Mathf.PI * 0.42f * D * D;
             if (b.DustDone == null)
             {
                 // (not on a launch pad, which is concrete, and wet: unless it is an explosive, which breaks it)
@@ -2572,7 +2861,9 @@ namespace SmokeLab
             if (w.BrN > 8) return;                                  // (this step's places are taken: the next step's)
             // (an explosive that throws jets of earth lays the rest low, a skirt twice Tune.EarthRingHalf thick, p136b: the
             // 4 m laid till then, a band 8 m thick right through the fireball, its hot gas lifted into a smooth dome)
-            float Rk = D * (0.15f + 0.15f * pick), r = Mathf.Max(1.5f * hf, w.JetShare(b) > 0f ? Tune.EarthRingHalf : 4f);
+            // ((0.14.4) off sand and dust lower still, and in lumps: 8 m thick and even all round, it stood there like a cushion)
+            bool loose = b.Loose > 5f * Mathf.Max(Tune.BlastDust, 0.1f);
+            float Rk = D * (0.15f + 0.15f * pick), r = Mathf.Max(1.5f * hf, w.JetShare(b) > 0f || loose ? Tune.EarthRingHalf : 4f);
             float dirt = pick == 0 ? 0.5f : pick == 1 ? 0.3f : pick == 2 ? 0.2f : 0f;
             // (less what goes up in its jets of earth, p136, Window.JetShare)
             float grams = most * (shaken * (0.15f + 0.15f * pick) / 1.5f + 1000f * b.Dirt * (1f - w.JetShare(b)) * dirt);
@@ -2586,7 +2877,18 @@ namespace SmokeLab
                 p0.y = w.GroundAt(p0.x, p0.z) + r; p1.y = w.GroundAt(p1.x, p1.z) + r;
                 w.BrA[w.BrN] = new Vector4(p0.x, p0.y, p0.z, r);
                 w.BrB[w.BrN] = new Vector4(p1.x, p1.y, p1.z, 0f);
-                w.BrC[w.BrN] = new Vector4(0f, 0f, grams / 8f, 0f);
+                float lump = 1f;
+                if (loose)
+                {
+                    // (its own at each place of each ring, the same from step to step; a mean of one)
+                    float n = Mathf.Repeat(Mathf.Sin((k + 8 * pick + 1) * 12.9898f + (float)(b.Lon * 78.233)) * 43758.547f, 1f), m = Mathf.Repeat(17.31f * n, 1f);
+                    lump = 0.25f + 1.5f * n; float wide = r * (0.7f + 0.9f * m), out_ = (0.5f - m) * 0.2f * Rk;
+                    p0 += new Vector3(Mathf.Cos(a0), 0f, Mathf.Sin(a0)) * out_; p1 -= new Vector3(Mathf.Cos(a1), 0f, Mathf.Sin(a1)) * out_;
+                    p0.y = w.GroundAt(p0.x, p0.z) + 0.8f * wide; p1.y = w.GroundAt(p1.x, p1.z) + 0.8f * wide;
+                    w.BrA[w.BrN] = new Vector4(p0.x, p0.y, p0.z, wide);
+                    w.BrB[w.BrN] = new Vector4(p1.x, p1.y, p1.z, 0f);
+                }
+                w.BrC[w.BrN] = new Vector4(0f, 0f, lump * grams / 8f, 0f);
                 w.BrN++;
             }
         }
@@ -2638,14 +2940,19 @@ namespace SmokeLab
                 if (b.Brands.Count == 0 || b.Body != w.Body) continue;
                 bool gather = Tune.BrandGround > 0f;                                      // (p107b)
                 Vector3d e, up, n; b.Axes(out e, out up, out n);
-                Vector3d o = b.World;
+                // ((session 614) the blast's axes in this window's once, not each piece's place by way of the world's)
+                Vector3 oW = w.ToWin(b.World), eW = w.DirToWin((Vector3)e), uW = w.DirToWin((Vector3)up), nW = w.DirToWin((Vector3)n);
+                float far = 3f * Mathf.Max(hf, 1.2f);
                 foreach (var br in b.Brands)
                 {
                     if (w.BrN >= Window.Places && !gather) return;
                     float amount = br.Out;
                     if (amount <= 0f) continue;
-                    Vector3 p1 = w.ToWin(o + e * br.Pos.x + up * br.Pos.y + n * br.Pos.z);
-                    Vector3 back = w.DirToWin((Vector3)(e * br.Vel.x + up * br.Vel.y + n * br.Vel.z)) * step;
+                    Vector3 bp = br.Pos, bv = br.Vel;
+                    var p1 = new Vector3(oW.x + eW.x * bp.x + uW.x * bp.y + nW.x * bp.z, oW.y + eW.y * bp.x + uW.y * bp.y + nW.y * bp.z, oW.z + eW.z * bp.x + uW.z * bp.y + nW.z * bp.z);
+                    float swept = far + (Mathf.Abs(bv.x) + Mathf.Abs(bv.y) + Mathf.Abs(bv.z)) * step;       // (well outside the window: nothing more to work out)
+                    if (p1.x < -swept || p1.x > size.x + swept || p1.z < -swept || p1.z > size.z + swept || p1.y > size.y + swept) continue;
+                    var back = new Vector3(eW.x * bv.x + uW.x * bv.y + nW.x * bv.z, eW.y * bv.x + uW.y * bv.y + nW.y * bv.z, eW.z * bv.x + uW.z * bv.y + nW.z * bv.z) * step;
                     Vector3 p0 = p1 - back;
                     // (p114, Tune.FlameColumn: lying still, it burns as a pool fire, up the height of its flame)
                     if (Tune.FlameColumn > 0.5f && br.Landed) { p0 = p1; p1 = p0 + new Vector3(0f, FlameHeight(br.Power, br.Shard != null ? br.Shard.Reach : br.Reach), 0f); }
@@ -2658,11 +2965,8 @@ namespace SmokeLab
                         // (p107b: gathered, those within a cell and a half of each other as one; the strongest laid first, below)
                         float heatJ = br.Power * step * Tune.BrandHeat;
                         float sootG = br.Solid ? 0f : 45f * Tune.BrandSmoke * burnt * b.Sooty, whiteG = br.Solid ? 300f * Tune.BrandSmoke * burnt : 0f;
-                        float near = 1.5f * hf;
-                        int into = -1;
-                        for (int k = 0; k < brandLumps.Count && into < 0; k++)
-                            if ((brandLumps[k].P1 - p1).sqrMagnitude < near * near && (brandLumps[k].P0 - p0).sqrMagnitude < near * near) into = k;
-                        if (into < 0) brandLumps.Add(new Lump { P0 = p0, P1 = p1, R = r, Heat = heatJ, Soot = sootG, White = whiteG, W = br.Power });
+                        int into = Beside(brandLumps.Count, p1, p0, 1.5f * hf, true);
+                        if (into < 0) { Ends(brandLumps.Count, p1, p0); brandLumps.Add(new Lump { P0 = p0, P1 = p1, R = r, Heat = heatJ, Soot = sootG, White = whiteG, W = br.Power }); }
                         else { var l = brandLumps[into]; l.Heat += heatJ; l.Soot += sootG; l.White += whiteG; l.W += br.Power; brandLumps[into] = l; }
                         continue;
                     }
@@ -2767,15 +3071,36 @@ namespace SmokeLab
         // (a lump into the one whose end is within "near" of its own, or a lump of its own: at most 64)
         void Lumped(Lump add, float near)
         {
-            for (int k = 0; k < lumps.Count; k++)
-                if ((lumps[k].P1 - add.P1).sqrMagnitude < near * near)
-                {
-                    var l = lumps[k];
-                    l.R = Mathf.Max(l.R, add.R); l.Heat += add.Heat; l.Soot += add.Soot; l.White += add.White; l.Dust += add.Dust; l.Water += add.Water; l.W += add.W;
-                    lumps[k] = l;
-                    return;
-                }
-            if (lumps.Count < 64) lumps.Add(add);
+            int k = Beside(lumps.Count, add.P1, add.P0, near, false);
+            if (k >= 0)
+            {
+                var l = lumps[k];
+                l.R = Mathf.Max(l.R, add.R); l.Heat += add.Heat; l.Soot += add.Soot; l.White += add.White; l.Dust += add.Dust; l.Water += add.Water; l.W += add.W;
+                lumps[k] = l;
+            }
+            else if (lumps.Count < 64) { Ends(lumps.Count, add.P1, add.P0); lumps.Add(add); }
+        }
+        // ((session 614) the ends of the lumps being gathered, in plain numbers beside the list, which hands out a copy of a whole lump each time it is asked:
+        // a hundred pieces, each held against all that came before it, for every step of every window, took the processor longer than the step's passes)
+        float[] lumpEnds = new float[6 * 128];
+        void Ends(int k, Vector3 p1, Vector3 p0)
+        {
+            int o = 6 * k;
+            if (o + 6 > lumpEnds.Length) Array.Resize(ref lumpEnds, 2 * lumpEnds.Length);
+            var e = lumpEnds; e[o] = p1.x; e[o + 1] = p1.y; e[o + 2] = p1.z; e[o + 3] = p0.x; e[o + 4] = p0.y; e[o + 5] = p0.z;
+        }
+        int Beside(int n, Vector3 p1, Vector3 p0, float near, bool both)
+        {
+            var e = lumpEnds; float n2 = near * near, x = p1.x, y = p1.y, z = p1.z;
+            for (int k = 0, o = 0; k < n; k++, o += 6)
+            {
+                float dx = e[o] - x, dy = e[o + 1] - y, dz = e[o + 2] - z;
+                if (dx * dx + dy * dy + dz * dz >= n2) continue;
+                if (!both) return k;
+                dx = e[o + 3] - p0.x; dy = e[o + 4] - p0.y; dz = e[o + 5] - p0.z;
+                if (dx * dx + dy * dy + dz * dz < n2) return k;
+            }
+            return -1;
         }
 
         /// <summary>
@@ -2943,7 +3268,7 @@ namespace SmokeLab
             int level = made.Count;
             Window up = top;
             for (int i = 0; i < 4 && up != null; i++) { up.Level = level++; Window o2; up = outer.TryGetValue(up, out o2) ? o2 : null; }
-            foreach (var x in Blasts) if (x.Owner == at && !x.Solid) x.Owner = f;
+            foreach (var x in Blasts) if (x.Owner == at && !x.Solid) GoesOn(x, f);
             happened += "fire window made; ";
             Debug.Log("[SmokeLab] the fire a blast left gets a finer window, cells of " + h.ToString("0.##") + " m, " + b.Age.ToString("F1") + " s after the blast ("
                       + clock.Elapsed.TotalMilliseconds.ToString("F0") + " ms)");
@@ -2957,7 +3282,7 @@ namespace SmokeLab
             var copy = new List<Window>(list);
             for (int i = copy.Count - 1; i >= 0; i--)
             {
-                foreach (var b in Blasts) if (b.Owner == copy[i]) { b.Owner = own; b.Fine = false; }
+                foreach (var b in Blasts) if (b.Owner == copy[i]) { GoesOn(b, own); b.Fine = false; }
                 if (Windows.Contains(copy[i])) Drop(copy[i]);
             }
             fires.Remove(own);
@@ -3001,6 +3326,7 @@ namespace SmokeLab
         float slowTickLogged = -10f;
         void TickMark(string what)
         {
+            Proc.Mark(what);
             double now = tickClock.Elapsed.TotalMilliseconds;
             if (tickN < tickNames.Length)
             {
@@ -3159,7 +3485,15 @@ namespace SmokeLab
         // for a frame as it was made)
         // (p83: an outer window just parted from the standing window's after that one, for as long)
         static int Rank(Window w) { return Instance != null && w == Instance.Chase ? (w.Age < Tune.FollowerSettle ? 2 : 0) : Instance != null && w == Instance.Site ? 1 : w.Parted && w.Age < Tune.FollowerSettle ? 3 : 2; }
-        static readonly Comparison<Window> ByFineness = (a, b) => { int c = a.Sim.H.CompareTo(b.Sim.H); if (c != 0) return c; c = Rank(a).CompareTo(Rank(b)); return c != 0 ? c : a.Near.CompareTo(b.Near); };
+        // ((session 624) and the older of two as near: a nest counts as near as its largest box, so with the camera inside two
+        // blasts' boxes both were 0 m off, neither came first, and neither took the other's air where they met: two airs in
+        // one place, each with a wind of its own, one of them drawn.)
+        static readonly Comparison<Window> ByFineness = (a, b) =>
+        {
+            int c = a.Counts.CompareTo(b.Counts); if (c != 0) return c;
+            c = Rank(a).CompareTo(Rank(b)); if (c != 0) return c;
+            c = a.Near.CompareTo(b.Near); return c != 0 ? c : a.Serial.CompareTo(b.Serial);
+        };
 
         // ---- (Tune.NestShare, session 384) two nests where they meet ----------------------------------------------------
         // Windows of one frame take each other's smoke every frame (Window.TakeFrom); windows of two frames did only when one
@@ -3170,7 +3504,7 @@ namespace SmokeLab
         // frame that is drawn in front of it (Window.TakeAcross), in the order that leaves it holding what is drawn at each
         // place; the window drawn there reads that back through its faces from its own outer windows, as a nest's finer
         // window does, and lays a blast of the window behind it as its own (Window.DrawnOver, SetSources).
-        readonly List<Window> shareList = new List<Window>(), prevOver = new List<Window>();
+        readonly List<Window> shareList = new List<Window>(), startList = new List<Window>(), prevOver = new List<Window>();
         readonly HashSet<long> sharesSaid = new HashSet<long>();
         /// <summary>Whether the last picture drew window a in front of window b where both boxes hold a point: the same pass,
         /// a first by ByFineness. (The far pass draws its windows in another frame's near windows' boxes too, both: not so.)
@@ -3261,26 +3595,33 @@ namespace SmokeLab
         /// </summary>
         bool ShareNests(Window w)
         {
-            shareList.Clear();
+            shareList.Clear(); startList.Clear();
             bool fresh = w.AwakeFrames <= 1, again = false;   // (fresh: woken or made this frame, in no picture yet)
             if (!fresh && w.Pass == 0) return false;          // (awake, but in neither pass: not drawn)
             foreach (var f in Windows)
             {
-                if (f == w || f.Pass == 0 || w.SameFrame(f) || !Meets(w, f)) continue;
+                if (f == w || f.Pass == 0 || f.Going || w.SameFrame(f) || !Meets(w, f)) continue;
                 if (fresh ? ByFineness(f, w) < 0 : DrawnBefore(f, w)) shareList.Add(f);
                 // ((session 387) nor, new itself, from one as new: it holds what it took this frame, and nothing was drawn
                 // from it, NoteDrawnOver)
-                else if ((fresh ? ByFineness(w, f) < 0 && (Tune.InheritFresh > 0.5f || f.AwakeFrames > 1) : w.Inherit.Contains(f)) && w.TakeAcross(f, true))
-                {
-                    if (fresh && !w.DrawnOver.Contains(f)) w.DrawnOver.Add(f);
-                    w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
-                    again = true;
-                    SaidShare(w, f, "starts from");
-                }
+                else if (fresh ? ByFineness(w, f) < 0 && (Tune.InheritFresh > 0.5f || f.AwakeFrames > 1) : w.Inherit.Contains(f)) startList.Add(f);
+            }
+            // ((session 616, Tune.FillOnce) the one drawn first has the last word; and one just filled, by windows that may be gone by now, keeps what it has)
+            bool filled = Tune.FillOnce > 0.5f && fresh && Time.frameCount - w.Filled <= 1;
+            if (Tune.FillOnce > 0.5f) startList.Sort(ByFineness); else startList.Reverse();
+            for (int i = startList.Count - 1; i >= 0; i--)
+            {
+                var f = startList[i];
+                if (!filled && !w.TakeAcross(f, true)) continue;
+                if (fresh && !w.DrawnOver.Contains(f)) w.DrawnOver.Add(f);
+                w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
+                if (filled) continue;
+                again = true;
+                SaidShare(w, f, "starts from");
             }
             w.Inherit.Clear();
             if (shareList.Count == 0 && !again) return false;
-            foreach (var f in Windows) if (f != w && f.Sim.H < w.Sim.H && w.CanTake(f)) shareList.Add(f);
+            foreach (var f in Windows) if (f != w && !f.Going && f.Sim.H < w.Sim.H && w.CanTake(f)) shareList.Add(f);
             // (Tune.SharePrune, session 387) No take of a window of another frame that a window also on the list holds: one
             // drawn after it in the same pass and awake, whose box holds its box, its cells no coarser than this window's.
             // That one took what is drawn in its box (from the windows drawn before it, of its own frame and of others), so
@@ -3435,6 +3776,24 @@ namespace SmokeLab
         /// <summary>(p251) The trail windows' number now: S.TrailWindows, or fewer where the card's memory guard has lowered it.</summary>
         public int TrailCap { get { return S == null ? -1 : trailCap >= 0 ? Mathf.Min(trailCap, S.TrailWindows) : S.TrailWindows; } }
 
+        /// <summary>The game's room on the card now, MB: the least of the system's budget for it less what it holds, and the card's own memory less what
+        /// every program holds of it; -1 where that is not known, 0 and up otherwise.</summary>
+        internal static long RoomOnCard()
+        {
+            if (!CardMemory.Read()) return -1;
+            long room = CardMemory.BudgetMB - CardMemory.UsedMB, all = CardMemory.AllUsedMB;
+            // (a card of its own memory only: a processor's graphics keeps a few hundred MB of its own and the rest in the
+            // computer's memory, which the counter does not count)
+            if (all > 0 && CardMemory.TotalMB >= 2048) room = Math.Min(room, CardMemory.TotalMB - all);
+            return Math.Max(room, 0L);
+        }
+        /// <summary>The room the guard keeps free on the card, MB.</summary>
+        internal static long RoomKept() { return Math.Max((long)Tune.CardLowMB, (long)(Tune.CardLowShare * CardMemory.TotalMB)); }
+
+        /// <summary>Whether any window is awake, and whether an engine's smoke goes into one (Flown).</summary>
+        internal bool AnyAwake { get { foreach (var w in Windows) if (!w.Asleep) return true; return false; } }
+        internal bool AnyFed { get { if (Jets.Count == 0) return false; foreach (var w in Windows) if (!w.Asleep && w.Fed > 0) return true; return false; } }
+
         /// <summary>
         /// (p251, 2026-12-19, session 583; Tune.CardGuard) Four times a second, the game's room on the card: the least of the
         /// system's budget for it less what it holds, and the card's own memory less what every program holds of it
@@ -3456,12 +3815,8 @@ namespace SmokeLab
             sinceShed += dt; cardClock += dt;
             if (cardClock < 0.25f) return;
             float span = cardClock; cardClock = 0f;
-            if (!CardMemory.Read()) { CardRoomMB = -1; cardShort = false; return; }
-            long room = CardMemory.BudgetMB - CardMemory.UsedMB;
-            long all = CardMemory.AllUsedMB;
-            // (a card of its own memory only: a processor's graphics keeps a few hundred MB of its own and the rest in the
-            // computer's memory, which the counter does not count)
-            if (all > 0 && CardMemory.TotalMB >= 2048) room = Math.Min(room, CardMemory.TotalMB - all);
+            long room = RoomOnCard();
+            if (room < 0) { CardRoomMB = -1; cardShort = false; return; }
             long live = Atlas.LiveBytes >> 20;
             bool moved = guardUsedMB >= 0 && guardUsedMB - CardMemory.UsedMB > (long)Tune.CardDropMB + Math.Max(0L, guardLiveMB - live);
             guardUsedMB = CardMemory.UsedMB; guardLiveMB = live;
@@ -3469,7 +3824,7 @@ namespace SmokeLab
             // (short of a tenth of the card's own memory, 600 MB at the least: session 583's card moved the game's things
             // off it with 0.7 to 1.5 GB of its 16 free by the counter, the driver's own room and the gaps between the
             // programs' allocations not in it)
-            long low = Math.Max((long)Tune.CardLowMB, (long)(Tune.CardLowShare * CardMemory.TotalMB));
+            long low = RoomKept();
             cardShort = room < low || moved;
             float fade = Tune.ClimbTubes > 0.5f && Tune.ClimbTubeTake > 0.5f ? Mathf.Clamp(Tune.ClimbTubeFade, 0.5f, 6f) : 6f;
             if (cardShort)
@@ -3563,6 +3918,36 @@ namespace SmokeLab
         }
 
         /// <summary>
+        /// (session 613, Tune.ClimbBody) Whether the flown craft's trail is laid as a body of its own now (ClimbTrail): fast enough and off the
+        /// ground, with another mod to draw its flames. A craft that slows down again keeps it until it has nearly stopped.
+        /// </summary>
+        internal bool Riding;
+        bool canRide;                                          // (session 615) it is nearly fast enough: sooner that than a follower for a few tenths of a second
+        void Ride()
+        {
+            var v = FlightGlobals.ActiveVessel;
+            bool can = Tune.ClimbBody > 0.5f && !Climb.Failed && S != null && S.OnePass && HostFlames && Tune.ClimbTubes > 0.5f && v != null && v.mainBody != null && v.mainBody.atmosphere && Kernels != null && Kernels.Has("body") && Kernels.Has("bodyrow");
+            canRide = false;
+            if (!can) { Riding = false; return; }
+            float speed = (float)v.srfSpeed, high = v.heightFromTerrain >= 0f ? v.heightFromTerrain : (float)v.altitude;
+            canRide = speed > 0.7f * Tune.BodyFrom && high > 80f;
+            Riding = Riding ? speed > 0.6f * Tune.BodyFrom && high > 40f : speed > Tune.BodyFrom && high > 80f;
+        }
+
+        /// <summary>Whether its engines have left the standing window by its top, or stand in none: until then its smoke is that window's.</summary>
+        bool Left(Vessel v)
+        {
+            Window site = Standing;
+            if (site == null || site.Asleep || site.Body != v.mainBody) return true;
+            Vector3d at = Vector3d.zero;
+            double m = 0.0;
+            foreach (var j in Said) if (j.Active && j.Mdot > 0f) { at += j.Pos * j.Mdot; m += j.Mdot; }
+            if (m <= 0.0) return true;
+            Vector3 p = site.ToFrame(at / m) - site.Sim.Origin, size = site.Size;
+            return p.y > 0.7f * size.y || p.x < 0f || p.z < 0f || p.x > size.x || p.z > size.z;
+        }
+
+        /// <summary>
         /// (p218, Tune.ClimbTubes) The flown craft's engines this frame, together: their flow-weighted place, their velocity, and
         /// the soot (the windows' law: by the air's thinness, Window.SetSources), white smoke, water and heat they make a second,
         /// laid as one tube (Tubes.FeedClimb). Not where the air is thinner than Tune.ClimbTubeThin Pa.
@@ -3572,6 +3957,7 @@ namespace SmokeLab
             var v = FlightGlobals.ActiveVessel;
             if (v == null || v.mainBody == null || !v.mainBody.atmosphere) return;
             float pres = (float)(v.mainBody.GetPressure(v.altitude) * 1000.0);
+            if (Riding) { if (pres >= Tune.BodyThin) { Climb.Ground(v.altitude - Math.Max(v.heightFromTerrain >= 0f ? v.heightFromTerrain : v.altitude, 0.0)); if (Left(v)) Climb.Feed(v, Said, pres); } return; }
             if (pres < Tune.ClimbTubeThin) return;
             float high = Exhaust.SootLeft(pres);                // (p247)
             double flow = 0.0, soot = 0.0, white = 0.0, water = 0.0, heat = 0.0;
@@ -3585,6 +3971,7 @@ namespace SmokeLab
                 soot += m * Mathf.Lerp(j.Kind.Soot, j.Kind.SootHigh * Tune.SootHighMul, high); white += m * j.Kind.White; water += m * j.Kind.Vapor; heat += m * j.Kind.Heat;
             }
             if (flow <= 0.0) return;
+            if (Site == null && stood != null && !Left(v)) return;      // (a blast's window holds it all)
             Tubes.FeedClimb(unchecked((int)v.persistentId) ^ 0x5C1B0000, v.mainBody, at / flow, (Vector3d)vel, (float)soot, (float)white, (float)water, (float)heat);
         }
 
@@ -3713,7 +4100,7 @@ namespace SmokeLab
             if (IsFire(w))
             {
                 foreach (var kv in fires) kv.Value.Remove(w);
-                if (mine != null && Windows.Contains(mine)) foreach (var b in Blasts) if (b.Owner == w) b.Owner = mine;
+                if (mine != null && Windows.Contains(mine)) foreach (var b in Blasts) if (b.Owner == w) GoesOn(b, mine);
             }
             fires.Remove(w);
             // (every window it was the outer window of: since p83 the follower and the standing window can share one)
@@ -3732,6 +4119,7 @@ namespace SmokeLab
         int runsMark;
         public void Tick()
         {
+            CardLost.Look();
             Window.Laid.Clear();                                       // (p142: filled again as the windows lay their jets this frame)
             if (broken || S == null || !S.Enabled) { Said.Clear(); Puffs.Clear(); mistPuffs.Clear(); mistOf.Clear(); return; }
             Kernel.Repeat = Mathf.Clamp(Mathf.RoundToInt(Tune.SlowCard), 1, 64);
@@ -3759,6 +4147,7 @@ namespace SmokeLab
                 catch (Exception e) { mists.Clear(); Debug.LogError("[SmokeLab] blasts' vapour stopped after an error: " + e); }
             }
             // (p218, Tune.ClimbTubes) the flown craft's engines laid as a tube as well, from this frame's jets
+            Ride();
             if (Tune.ClimbTubes > 0.5f && S.OnePass && !Tubes.Failed && Said.Count > 0)
             {
                 try { FeedClimb(); }
@@ -3772,11 +4161,25 @@ namespace SmokeLab
                 try { Tubes.Step(); if (FlightGlobals.ready) MakeHook(); }
                 catch (Exception e) { Tubes.Failed = true; Tubes.Clear(); Debug.LogError("[SmokeLab] the missile trails stopped after an error (the old engine's from now on): " + e); }
             }
+            // (session 613) the flown craft's trail
+            if (Climb.Any)
+            {
+                try { Climb.Step(SmokeLab.Tubes.ClimbLife()); if (FlightGlobals.ready) MakeHook(); }
+                catch (Exception e) { ClimbFailed(e); }
+            }
+            // (session 612) the blasts with no air round them
+            if (Airless.Any)
+            {
+                try { Airless.Step(); if (FlightGlobals.ready) MakeHook(); }
+                catch (Exception e) { AirlessFailed(e); }
+            }
+            try { Gas.Tick(Airless); }
+            catch (Exception e) { Gas.Failed = true; Gas.Release(); Debug.LogError("[SmokeLab] the sound of a blast's gas stopped after an error (the game's bangs at once from now on): " + e); }
             // (the camera's hook only while there is something to draw: with it on, the game draws its whole picture into a
             // picture of its own first and copies it, every frame, smoke or no smoke)
             if (hook != null)
             {
-                bool any = Tubes.Any && S.OnePass;
+                bool any = (Tubes.Any || Climb.Any) && S.OnePass || Airless.Any;
                 if (!any) foreach (var w in Windows) if (!w.Asleep) { any = true; break; }
                 if (hook.enabled != any) hook.enabled = any;
             }
@@ -3827,7 +4230,9 @@ namespace SmokeLab
         {
             try
             {
+                Proc.From("tick");
                 tickClock.Reset(); tickClock.Start(); tickMark = 0.0; tickN = 0; tickSteps = 0; tickSrcMs = 0.0;
+                Kernel.StampFrame(true); Kernel.StampFor("made");
                 if (tickStatsOn) TickGarbageFrom();
                 if (!FlightGlobals.ready) return;
                 // (no vessel being flown, after a crash say, does not stop the smoke that is already there)
@@ -3909,6 +4314,7 @@ namespace SmokeLab
                 }
                 TickMark("settings");
                 SetWind(v);                                 // (again: the settings may have been read afresh just above)
+                Window.Blow(Planetarium.GetUniversalTime());
                 // the nozzles the host said. Whether the craft being flown has an engine that runs or may: its windows are
                 // placed and kept for that, and let go when it has had none for as long as a window lingers.
                 Jets.Clear();
@@ -3981,7 +4387,7 @@ namespace SmokeLab
                         t.Owner = null;
                         Vector3d tw = t.World;
                         foreach (var x in Windows)
-                            if (x.Feeds && x.Body == t.Body && x.Sim.Ground && x.Distance(tw) <= 0f && (t.Owner == null || x.Sim.H < t.Owner.Sim.H)) t.Owner = x;
+                            if (x.Feeds && !x.Going && x.Body == t.Body && x.Sim.Ground && x.Distance(tw) <= 0f && (t.Owner == null || x.Sim.H < t.Owner.Sim.H)) t.Owner = x;
                     }
                     // (a building coming down: its block of solid cells comes down with it. The windows that hold the place look
                     // at their ground again as it sinks and once more when it is gone; left standing, the block held the dust
@@ -4030,7 +4436,8 @@ namespace SmokeLab
                     Vector3d sw = s.World;
                     if (s.Age < 0f)
                     {
-                        if (Bursting(s.Body, sw, s.Reach) || Home(s.Body, sw) == null)
+                        // (its water as parcels has nothing in the air for the burst to wipe out: they go at once, session 615)
+                        if (s.Waited < s.Hold || !(Tune.SeaParts > 0.5f && Tune.SeaJoin > 0f) && Bursting(s.Body, sw, s.Reach) || Home(s.Body, sw) == null)
                         {
                             s.Waited += dt * rails;
                             if (s.Waited > 1.5f) { DropSpout(i); Debug.Log("[SmokeLab] a blast at sea's splash lost: no window took it in " + s.Waited.ToString("F1") + " s"); }
@@ -4047,7 +4454,7 @@ namespace SmokeLab
                             if (s.Parts != null && !s.Land && Tune.SeaFoamMake > 0.5f)
                             {
                                 var fo = SeaFoam.Make(s, s.Parts);
-                                if (fo != null) { s.Parts.Foam = fo; Foams.Add(fo); if (Foams.Count > 8) { Foams[0].Release(); Foams.RemoveAt(0); } Debug.Log("[SmokeLab] a blast at sea's foam: " + fo.Said); }
+                                if (fo != null) { s.Parts.Foam = fo; Foams.Add(fo); if (Foams.Count > 8) DropFoam(); Debug.Log("[SmokeLab] a blast at sea's foam: " + fo.Said); }
                             }
                         }
                         Debug.Log("[SmokeLab] a blast at sea's splash laid" + (s.Waited > 0f ? " after " + s.Waited.ToString("F2") + " s" : "") + " in the " + s.Owner.Sim.H.ToString("0.#")
@@ -4089,12 +4496,14 @@ namespace SmokeLab
                 if (lights == null) lights = new SceneLights();
                 lights.Gain = S.SceneLight;
                 lights.Update(HostFlames ? noJets : Jets, Blasts, world);
+                Proc.Mark("lamps");
                 HideStockBlasts();
                 TickMark("scene lights");
                 GuardCard();                                            // (p251)
 
                 // ---- which windows there are ----
                 PacedNow = 0;
+                mostSteps = MostSteps; slides = Slides;
                 foreach (var w in Windows)
                 {
                     w.UpdateFrame();
@@ -4110,28 +4519,41 @@ namespace SmokeLab
                     // at the bottom of its level's range needs. A card with room to spare does it as many times oftener,
                     // CardRoom: stepped on some frames and not on others, the upper column of a launch moved on a
                     // two-frame beat in the films of 2026-11-25, at every level.)
-                    w.Due = w.Level == 0 || !S.SlowOuter || (Beat + w.Phase) % Mathf.Max(1, (1 << w.Level) / CardRoom()) == 0;
+                    w.Due = w.Level == 0 || !S.SlowOuter || slides || (Beat + w.Phase) % Mathf.Max(1, (1 << w.Level) / CardRoom()) == 0;
                     // (a window on its way out is left as it is: it fades, or is hidden behind the window that took its
                     // smoke over, and nothing in it needs working out again)
-                    if (w.Retire >= 0f) w.Due = false;
+                    // ((session 613) but for one going over to the coarser window around it: Window.Going)
+                    if (w.Retire >= 0f && !w.Going) w.Due = false;
                     // (p85, Tune.MoveOnStep: nor one that will not be stepped this frame, the frame coming too soon after its
                     // last step (StepRate). Moved without a step, its box went a cell on while its smoke, which the next
                     // step's advection moves, had not, and the picture drew it a cell off for the frame: above 72 frames a
                     // second only, so never in a test film at 60, but in play on a fast card.)
-                    if (Tune.MoveOnStep > 0.5f && S.Step && S.StepRate > 0f && w.Owed < 0.92f / S.StepRate) w.Due = false;
+                    if (Tune.MoveOnStep > 0.5f && S.Step && w.Owed < StepWait(w)) w.Due = false;
                     // (p244, Tune.UnseenPace) A window whose whole nest the camera saw nothing of at the last picture, in a
                     // view a little wider than its own (SeenWide, Draw), with nothing feeding it, is stepped when its owed time
                     // would pass its longest step by the next frame, and only then, whatever its level's beat (which could
                     // make it wait past that and drop time) and out of the turns: its air keeps the game's time, stepped and
                     // lit a half to a thirty-second as often, and its jerks seen by nobody.
+                    // ((session 613, Tune.FarPace) And one so far off that its smoke goes no part of a pixel worth seeing in a frame, at the pace that says.)
                     w.PaceDue = false;
-                    if (Tune.UnseenPace > 0.5f && S.Step && !w.SeenWide && w.Fed == 0 && w.Retire < 0f)
+                    if ((Tune.UnseenPace > 0.5f && !w.SeenWide || w.FarOff) && S.Step && w.Fed == 0 && w.Retire < 0f)
                     {
-                        bool now = w.Owed + dt > w.LongestStep;
+                        bool now = w.FarOff ? w.Owed + 0.5f * dt > Mathf.Min(w.Pace, w.LongestStep / 1.5f) : w.Owed + dt > w.LongestStep;
                         if (w.Due && !now) PacedNow++;
                         w.Due = now; w.PaceDue = now;
                     }
                     if (S.Terrain && w.Sim.Ground && !w.HasGround && w.Body == world && (Tune.GroundCoarse > 0.5f || w.Sim.H <= 8f)) w.ScanGround(false);   // come down to the ground (p232: any cells)
+                }
+                // (one far off that the camera sees nothing of waits as it is until it does: nobody knows it for a cloud some seconds younger. A launch's
+                // cloud, under a rocket kilometres up and out of its camera's view, was stepped on for minutes.)
+                foreach (var w in Windows) if (w.OutOfSight && w.Fed == 0 && w.Quiet > 2f && w.Retire < 0f) { w.Due = w.PaceDue = false; w.Owed = 0f; PacedNow++; }
+                // (of those far off, one a frame, the one that has waited the longest against its pace: the frames stay even. The others have
+                // half their pace again to wait before any time is lost.)
+                {
+                    Window first = null; float most = 0f;
+                    foreach (var w in Windows)
+                        if (w.PaceDue && w.FarOff && !w.Asleep) { float late = w.Owed / Mathf.Min(w.Pace, w.LongestStep); if (late > most) { first = w; most = late; } }
+                    foreach (var w in Windows) if (w.PaceDue && w.FarOff && w != first && w.Owed + dt < w.LongestStep) { w.Due = w.PaceDue = false; PacedNow++; }
                 }
                 TickMark("windows' state");
                 // The standing window, the follower and any window with a source in it are stepped every frame: theirs is
@@ -4143,8 +4565,7 @@ namespace SmokeLab
                 if (S.StepsAFrame > 0 && S.Step)
                 {
                     turns.Clear();
-                    float least = S.StepRate > 0f ? 0.92f / S.StepRate : 1e-4f;
-                    foreach (var w in Windows) if (w.Due && !w.Asleep && w.Owed >= least && w.Fed == 0 && w != Site && w != Chase && !w.PaceDue) turns.Add(w);     // (p244: an unseen one at its pace is stepped)
+                    foreach (var w in Windows) if (w.Due && !w.Asleep && w.Owed >= Mathf.Max(StepWait(w), 1e-4f) && w.Fed == 0 && w != Site && w != Chase && !w.PaceDue) turns.Add(w);     // (p244: an unseen one at its pace is stepped)
                     // (A card with room to spare has more of them stepped: as many times the level's figure as the card
                     // is faster than the slowest the level is for. A window that waits two frames in three moves in
                     // jerks too, the upper column of a launch at the lowest level; only a card at the bottom of its
@@ -4160,20 +4581,54 @@ namespace SmokeLab
                         for (int i = allowed; i < turns.Count; i++) turns[i].Due = false;
                     }
                 }
+                // (session 613, Tune.DotRate) Stepped every second frame or less often, all of a nest in the same one, every second frame
+                // would be a long one: they take turns, the one that has waited longest first, as many a frame as come due in one.
+                if (S.Step && slides && mostSteps > 0f && mostSteps * dt < 0.7f)
+                {
+                    turns.Clear(); float come = 0f;
+                    foreach (var w in Windows)
+                    {
+                        if (w.Asleep || w.Retire >= 0f || w.FarOff) continue;
+                        float wait = Mathf.Max(StepWait(w), 1e-4f); come += dt / wait;
+                        if (w.Due && w.Owed >= wait && !w.PaceDue) { w.Turn = w.Owed / wait; turns.Add(w); }
+                    }
+                    int share = Mathf.Max(1, Mathf.CeilToInt(come * 1.02f));
+                    if (turns.Count > share)
+                    {
+                        turns.Sort(ByTurn);
+                        for (int i = share; i < turns.Count; i++) if (turns[i].Owed + dt < 1.85f * StepWait(turns[i])) turns[i].Due = false;
+                    }
+                }
                 TickMark("turns");
                 if (air && v != null && !v.packed && !S.Hold)
                 {
                     if (Site != null && Site.Body != v.mainBody) Site = null;
                     if (Chase != null && Chase.Body != v.mainBody) Drop(Chase);
-                    if (Site == null && Chase == null) { if (wanted && !InBlast(focus) && !BlastNear(focus)) Place(v, focus); }
+                    // (session 613, Tune.ClimbBody) a craft whose trail is its own body has no window climb with it, nor any begun for it in the
+                    // air; one that had when it took over fades where it stands, with those round it, and those along its trail
+                    if (Riding && Chase != null)
+                    {
+                        foreach (var o in Windows) if (o != Site && o.Retire < 0f && (o == Chase || keepers.Contains(o) || Around(o, Chase) && !Shared(o))) { o.Retire = 12f; o.RetireSpan = 12f; }
+                        happened += "the follower lets go: the trail is a body from here; ";
+                        Chase = null;
+                    }
+                    if (Riding) { }
+                    else if (Site == null && Chase == null) { if (wanted && !InBlast(focus) && !BlastNear(focus)) Place(v, focus); }
                     else if (Chase == null)
                     {
                         float height = Site.ToFrame(focus).y, box = Site.Size.y;       // height above the frame's ground point
                         float away = Site.Distance(focus);
                         if (away > 4f * box) { Site = null; if (wanted && !BlastNear(focus)) Place(v, focus); }       // somewhere else entirely (a vessel switch)
-                        else if (S.Chase && height - Site.Sim.Origin.y > 0.8f * box)
+                        else if (S.Chase && height - Site.Sim.Origin.y > 0.8f * box && (Tune.BlastFirst < 0.5f || wanted && !InBlast(focus)))
                         {
+                            // ((session 615) A shuttle left the standing window at 24 m/s and its trail took over at 25: a follower was made for a fifth of a second, and
+                            // stood there fading for twelve more, stepped and lit all the while.)
+                            if (canRide) { Riding = true; happened += "the trail is a body from here, a little early: no follower; "; }
+                            else
+                            {
                             // climbing out of the standing window: a follower on the same grid, begun as a copy of what they share
+                            // ((session 615) none for a wreck whose engines are out, nor in the middle of a blast's window: one was begun for what was
+                            // left of a shuttle, in its own fireball, and cut that up between its 2 m and 4 m windows and the blast's.)
                             Vector3 o = Site.Sim.Origin;
                             o.y = Mathf.Max(Site.Sim.FloorY, Mathf.Round((height - 0.75f * box) / S.Cell) * S.Cell);
                             Chase = new Window(Kernels, Site, o);
@@ -4188,8 +4643,9 @@ namespace SmokeLab
                             else MakeOuters(Chase, focus, S.ChaseLevels);
                             Debug.Log("[SmokeLab] follower window started at " + height.ToString("F0") + " m");
                             happened += "follower window started; ";
+                            }
                         }
-                        else
+                        else if (!S.Chase || Tune.BlastFirst < 0.5f || height - Site.Sim.Origin.y <= 0.8f * box)
                         {
                             if (Tune.MoveOnStep < 0.5f || Site.Due) Site.Follow(focus, false);
                             foreach (var o in Windows) if (o.Due && Around(o, Site)) o.Follow(focus, false);
@@ -4271,6 +4727,7 @@ namespace SmokeLab
                     for (int i = 0; i < 4 && outer.TryGetValue(o, out next); i++) { padChain.Add(next); o = next; }
                 }
                 NoteDrawnOver();          // (NestShare: from the last picture's passes and order)
+                Kernel.SetAll = Tune.SetAll > 0.5f;
                 for (int i = Windows.Count - 1; i >= 0; i--)
                 {
                     var w = Windows[i];
@@ -4278,10 +4735,12 @@ namespace SmokeLab
                     // that window takes the follower's smoke and wind every frame: Window.Over)
                     w.Over = Chase != null && w != Chase && !Chase.Asleep && w.Overlaps(Chase) ? Chase : null;
                     w.PadMix = padChain.Contains(w);
-                    srcWatch.Start();
+                    srcWatch.Start(); Proc.Mark("window's turn");
+                    w.Sim.SumsNow = Tune.JetSumsAll > 0.5f || StepsIn(w);
                     w.SetSources(Jets, Blasts, dt, Thumps, Nukes, Spouts);
+                    if (Tune.TrailPours > 0.5f && w.JetsIn == 0 && w.Sim.Ground && w.Retire < 0f && Climb.Any && w == Standing) Climb.Pour(w);
                     if (Tune.FirePush > 0f && Puffs.Count > 0) PushFires(w);          // (p148)
-                    srcWatch.Stop();
+                    srcWatch.Stop(); Proc.Mark("sources");
                     // (the swirl the grid smears, put back: by the window's role; FluidSim.Confine)
                     w.Sim.Confine = w == Site || w == Chase ? Tune.ConfineFine : IsOuter(w) ? Tune.Confine : Tune.ConfineOther;
                     w.Sim.ConfCap = Tune.ConfineCap;
@@ -4292,7 +4751,7 @@ namespace SmokeLab
                     // how much smoke the window holds and the box it lies in, looked up every 20th frame (p196: with the
                     // clock held to the frames, the answer taken on a set frame after it was asked)
                     w.Light.TakeHeldBounds();
-                    if ((Beat + 7 * i) % 20 == 0) w.Light.AskDensest();
+                    if ((Beat + 7 * i) % 20 == 0 && !w.OutOfSight) w.Light.AskDensest();
                     // (a window that moves, or has a source in it, is marched whole: its smoke outruns the last look)
                     w.Cut = S.Cut && Tune.PicCut > 0.5f && w.Fed == 0 && w != Chase && !(Chase != null && Around(w, Chase) && !Shared(w));     // (p109: Tune.PicCut)
                     if (S.Sleep)
@@ -4302,6 +4761,10 @@ namespace SmokeLab
                         bool fedFromInside = Chase != null && w != Chase && !Chase.Asleep && w.Sim.H == Chase.Sim.H && w.Overlaps(Chase);
                         foreach (var kv in outer) if (kv.Value == w && !kv.Key.Asleep) fedFromInside = true;
                         w.Asleep = w.Fed == 0 && w.Quiet > 2f && w.Light.Densest < 2e-5f && !fedFromInside;
+                        // ((session 613) The weather's wind may have turned since it was made: an empty one takes it as it is now, before there
+                        // is anything in it. A craft loaded in a calm and launched in a storm had its cloud stand still in the calm's air while
+                        // its trail blew away from it.)
+                        if (w.Asleep && (Beat + 7 * i) % 32 == 0 && (Window.Wind - w.Sim.WindAmb).sqrMagnitude > 0.04f) w.Sim.SetWind(Window.Wind);
                     }
                     else w.Asleep = false;
                     w.AwakeFrames = w.Asleep ? 0 : w.AwakeFrames + 1;        // (NestShare: 1 in the frame it is made or wakes)
@@ -4314,21 +4777,22 @@ namespace SmokeLab
                         // (and never more than StepRate steps a second: at 120 frames a second, with only a blast's two windows
                         // to draw, the solver's steps were half as long as in any launch, and a blast window's wind ran away
                         // to 300 m/s from half a minute on, fire or no fire. A frame too soon after the last step waits.)
-                        if (w.Due && w.Owed > 1e-4f && (S.StepRate <= 0f || w.Owed >= 0.92f / S.StepRate)) {
+                        if (StepsIn(w)) {
                             float took = Mathf.Min(w.Owed, w.LongestStep);
                             // (a window with a source in it takes a long step in parts: Tune.FedStep)
                             int inParts = w.Fed > 0 && Tune.FedStep > 0f ? Mathf.Clamp(Mathf.CeilToInt(took / Tune.FedStep - 0.05f), 1, 3) : 1;
-                            FeedBrands(w, took);
+                            Proc.Mark("window's turn"); FeedBrands(w, took); Proc.Mark("burning pieces fed");
                             bool stepSplit = profiling && Tune.StepParts > 0.5f;
                             if (stepSplit) { partNames.Clear(); partMs.Clear(); FluidSim.Part = PartMark; partClock.Reset(); partClock.Start(); }
                             // (p173b: a blast at sea's drops laid in its cells for this step, and flown with it if it is their finest)
                             w.Sim.SprayRound++;                                   // (p225b: a new round of laying its drops)
+                            Kernel.StampFor("step", w.Sim.H);
                             foreach (var sp in Spouts) if (sp != null && sp.Parts != null && !sp.Parts.Done) sp.Parts.BeforeStep(w, took);
                             w.Step(took, Mathf.Max(bursting ? 3 : 1, inParts) * Mathf.Max(1, S.StepX) * Mathf.Max(1, Mathf.RoundToInt(Tune.StepSplit)));
                             tickSteps++;
                             if (w.BurstOf != null) w.BurstOf.BurstLaid += w.BurstSecs;       // (p246)
                             FluidSim.Part = null;
-                            w.Owed = 0f;
+                            w.Owed = 0f; w.Took = took;
                             if (profiling) Mark("step " + w.Sim.H.ToString("0.##") + " m", w.Sim.Vel.Tex);
                             if (stepSplit)
                             {
@@ -4340,6 +4804,7 @@ namespace SmokeLab
                         StepMs = Mathf.Lerp(StepMs, (float)watch.Elapsed.TotalMilliseconds, 0.05f);
                     }
                 }
+                Kernel.StampFor("handed over");
                 // (the sources' time a frame, and the jet sums' in it: p93)
                 SourcesMs = Mathf.Lerp(SourcesMs, (float)srcWatch.Elapsed.TotalMilliseconds, 0.05f);
                 tickSrcMs = srcWatch.Elapsed.TotalMilliseconds;
@@ -4419,7 +4884,7 @@ namespace SmokeLab
                         if (Tune.TakeOnTurn > 0.5f && !TakesNow(w)) continue;
                         if (Tune.NestShare > 0.5f && ShareNests(w)) continue;
                         foreach (var f in Windows)
-                            if (f != w && f.Sim.H < w.Sim.H && w.TakeFrom(f)) w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
+                            if (f != w && !f.Going && f.Sim.H < w.Sim.H && w.TakeFrom(f)) w.Quiet = Mathf.Min(w.Quiet, f.Quiet);
                     }
                 }
                 FluidSim.PassDone = null;
@@ -4430,13 +4895,13 @@ namespace SmokeLab
                     var w = Windows[i];
                     // (under time warp on rails no window is kept for the craft's sake, and each has been quiet for the game's time)
                     if (rails > 1f) w.Quiet += dt * (rails - 1f);
-                    bool kept = rails <= 1f && wanted && (w == Chase || w == Site && Chase == null || Chase != null && Around(w, Chase) || Site != null && Chase == null && Around(w, Site));
+                    bool kept = rails <= 1f && wanted && !Riding && (w == Chase || w == Site && Chase == null || Chase != null && Around(w, Chase) || Site != null && Chase == null && Around(w, Site));
                     float linger = S.Linger * HostHangs;
                     if (!kept && w.Quiet > linger) { Drop(w); continue; }
                     if (w.Retire >= 0f) { w.Retire -= dt; if (w.Retire <= 0f) { Drop(w); continue; } }
                     bool leaving = !kept;
                     w.Light.Fade = leaving ? Mathf.Clamp01((linger - w.Quiet) / 20f) : 1f;
-                    if (w.Retire >= 0f && w.RetireSpan > 0f) w.Light.Fade = Mathf.Min(w.Light.Fade, Mathf.Clamp01(w.Retire / w.RetireSpan));
+                    if (w.Retire >= 0f && w.RetireSpan > 0f && (!w.Going || w.Thins)) w.Light.Fade = Mathf.Min(w.Light.Fade, Mathf.Clamp01(w.Retire / w.RetireSpan));
                 }
                 TickMark("kept or dropped");
                 // Each window is lit again on every so many of its own turns (not of the frames: an outer window whose
@@ -4452,7 +4917,10 @@ namespace SmokeLab
                     bool litLess = w.LitOnce && !w.SeenView;
                     int ev = every * ((w.LitOnce && keepers.Contains(w) && !(w.GentleFirst && w.Age < 1.5f)) || litLess ? 4 : 1);
                     if (litLess && !w.Asleep && w.Due) LitLessNow++;
-                    w.Lit = S.Relight && w.Due && !w.Asleep && (w.Turns++ % ev == 0 || !w.LitOnce);
+                    // ((session 613) one just made is lit in that very frame, its step due or not: stepped thirty times a second and drawn
+                    // sixty, a blast's window stood unlit, which is empty, for a frame or two in the place of those it had taken)
+                    bool turnNow = w.Due && !w.Asleep && w.Turns++ % ev == 0;
+                    w.Lit = S.Relight && !w.Asleep && (turnNow || !w.LitOnce);
                     if (w.Lit) { w.LitOnce = true; LitNow++; }
                     lighting |= w.Lit;
                 }
@@ -4462,7 +4930,8 @@ namespace SmokeLab
                     for (int rep = 0; rep < Mathf.Max(1, S.LightX); rep++)
                     {
                     if (rep == 0) SeaFoamGround();                                  // (p169e, since session 301)
-                    foreach (var w in Windows) if (w.Lit) { int r0 = Kernel.Runs; w.PrepareLight(sun); w.LightPasses = Kernel.Runs - r0; }
+                    foreach (var w in Windows) if (w.Lit) { int r0 = Kernel.Runs; Kernel.StampFor("light", w.Sim.H); w.PrepareLight(sun); w.LightPasses = Kernel.Runs - r0; }
+                    Kernel.StampFor("light, the rest");
                     if (Windows.Count > 0) Mark("lighting prepared", Windows[0].Sim.Vel.Tex);
                     // the scattered light of a window inside an outer window carries on across its faces
                     foreach (var w in Windows) { w.Light.Beyond = null; w.Light.HandsDown = false; w.Light.Changed = false; w.Light.CarryShare = 0f; }
@@ -4501,7 +4970,9 @@ namespace SmokeLab
                             bool first = !w.SolvedOnce && VolumetricExplosions.Lab.Chatty; w.SolvedOnce = true;          // (timed for the log only)
                             if (first) { GL.Flush(); firstClock.Reset(); firstClock.Start(); }
                             int runsLit = Kernel.Runs;
+                            Kernel.StampFor("light", w.Sim.H);
                             w.SolveLight(S.Sweeps);
+                            Kernel.StampFor("light, the rest");
                             w.LightPasses += Kernel.Runs - runsLit;
                             if (profiling) Mark("lit " + w.Sim.H.ToString("0.##") + " m", w.Sim.Vel.Tex);
                             if (first) { GL.Flush(); Debug.Log("[SmokeLab] the first lighting of a " + w.Sim.H.ToString("0.#") + " m window took " + firstClock.Elapsed.TotalMilliseconds.ToString("F0") + " ms on the processor"); }
@@ -4526,18 +4997,48 @@ namespace SmokeLab
         }
 
         /// <summary>
+        /// (session 613) What a camera's view says of the windows before anything is drawn. Whether it sees anything of a window's nest in a view a little
+        /// wider than its own (p244f, Tune.UnseenLight, whatever feeds it: a nest it sees nothing of is lit on every fourth of its turns, as a trail
+        /// window always is; its light is its picture's alone, the air's own cooling reads its own opacity, coarsen.comp, and the shadow on the scene is
+        /// worked out over the windows drawn, sunshade.comp; a camera turning to it finds it lit on its next turn, the widened view a little ahead of
+        /// that). And how fast its smoke goes in the picture (Tune.FarPace), for the pace of those far off: never the follower's own nest, which moves
+        /// only as it steps, nor a young fireball's. True if there is any window awake for the picture: one far off that it sees nothing of is none.
+        /// </summary>
+        bool Look(Camera cam)
+        {
+            var chaseTop = Chase != null && !Chase.Asleep && Windows.Contains(Chase) ? Coarsest(Chase) : null;
+            float perM = cam.pixelHeight / (2f * Mathf.Tan(0.5f * Mathf.Deg2Rad * cam.fieldOfView));
+            bool any = false;
+            foreach (var win in Windows)
+            {
+                win.SeenView = win.Asleep || Tune.UnseenLight < 0.5f || !win.Unseen(cam, Mathf.Max(1f, Tune.UnseenWiden));
+                win.Pace = Tune.FarPace * Mathf.Max(win.Away(cam.transform.position), 1f) / (12f * perM);
+                win.FarOff = !win.Asleep && win.Pace > 0.02f && win.Sim.BallR <= 0f && win != Chase
+                             && !(chaseTop != null && (win == chaseTop || Meets(win, chaseTop)));
+            }
+            if (Tune.UnseenLight > 0.5f)
+                for (int turn = 0; turn < 4; turn++)
+                    foreach (var kv in outer)
+                        if (!kv.Key.Asleep && !kv.Value.Asleep && kv.Key.SeenView != kv.Value.SeenView) kv.Key.SeenView = kv.Value.SeenView = true;
+            foreach (var win in Windows) if (!win.Asleep && !win.OutOfSight) any = true;
+            return any;
+        }
+
+        /// <summary>
         /// Called by the camera's hook with the game's finished picture: lay the smoke over it. Windows are drawn back
         /// to front, each taking what is behind it; a standing window that the follower passes through is drawn in two
         /// parts, behind the follower's box and in front of it, and leaves the box itself to the follower.
         /// </summary>
         public bool Draw(Camera cam, RenderTexture src, RenderTexture dst)
         {
+            Kernel.StampFrame(false); Kernel.StampFor("picture");
             if (broken || !HostOn || S == null || !S.Enabled || !S.Draw) return false;
-            bool anyAwake = false;
-            foreach (var win in Windows) if (!win.Asleep) { anyAwake = true; break; }
+            Proc.From("picture");
+            bool anyAwake = Look(cam);
+            Proc.Mark("look");
             // (p143: BD Armory's missile trails, laid into the windows' smoke where along each ray they lie, or alone over the
             // game's picture where no window is awake)
-            bool trails = S.OnePass && Tubes.Any && !Tubes.Failed;
+            bool trails = S.OnePass && (Tubes.Any && !Tubes.Failed || Climb.Any);
             if (!anyAwake && !trails) return false;
             try
             {
@@ -4576,7 +5077,9 @@ namespace SmokeLab
                     // the card's own clock, p243)
                     if ((!timing || clockOnly) && ms < 250f) frameMs = frameMs <= 0f ? ms : Mathf.Lerp(frameMs, ms, 0.1f);
                 }
-                int w = Mathf.Max(64, Mathf.RoundToInt(cam.pixelWidth * S.RenderScale * guardScale)), h = Mathf.Max(36, Mathf.RoundToInt(cam.pixelHeight * S.RenderScale * guardScale));
+                Proc.Mark("guard");
+                float had = FineLines(cam, cam.pixelHeight * S.RenderScale * guardScale) / Mathf.Max(cam.pixelHeight * S.RenderScale, 1f);
+                int w = Mathf.Max(64, Mathf.RoundToInt(cam.pixelWidth * S.RenderScale * had)), h = Mathf.Max(36, Mathf.RoundToInt(cam.pixelHeight * S.RenderScale * had));
                 var depth = S.Depth ? Shader.GetGlobalTexture("_CameraDepthTexture") : null;
                 // ((0.14.4) The game keeps its picture in display (gamma) colours, with an HDR camera too: HDR only lets it hold more
                 // than white, and TUFX has developed it by now. Taken for linear light whenever the camera was HDR (TUFX, and other
@@ -4585,15 +5088,34 @@ namespace SmokeLab
                 bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear && cam.allowHDR && src.format != RenderTextureFormat.ARGB32 && src.format != RenderTextureFormat.Default;
                 Vector3d eye = cam.transform.position;
                 bool tubes = false;
+                tubesOver = false;
                 if (trails)
                 {
                     try
                     {
                         if (Tune.PicKeepersOut > 0.5f) { boxesNoKeepers.Clear(); foreach (var x in Windows) if (!keepers.Contains(x)) boxesNoKeepers.Add(x); }
-                        Tubes.SetBoxes(Tune.PicKeepersOut > 0.5f ? boxesNoKeepers : Windows); tubes = Tubes.Prepare(cam, w, h); Tubes.TakeFrom(keepers);
+                        if (Tubes.Any && !Tubes.Failed) { Tubes.SetBoxes(Tune.PicKeepersOut > 0.5f ? boxesNoKeepers : Windows); tubes = Tubes.Prepare(cam, w, h); Tubes.TakeFrom(keepers); }
                     }
                     catch (Exception e) { TubesFailed(e); }
+                    tubesDrawn = tubes; climbDrawn = false;
+                    if (Climb.Any)
+                    {
+                        // (the windows that hold its smoke themselves: the standing one; and a follower's that has let go, while it fades)
+                        try
+                        {
+                            holding.Clear();
+                            Window held = Standing;
+                            if (held != null) holding.Add(held);
+                            foreach (var x in Windows) if (x != held && x.Feeds && (x == Chase || x.Retire >= 0f && x.RetireSpan == 12f)) holding.Add(x);
+                            Climb.SetBoxes(holding); climbDrawn = Climb.Prepare(cam, w, h, SmokeLab.Tubes.ClimbLife()); tubes |= climbDrawn;
+                        }
+                        catch (Exception e) { ClimbFailed(e); }
+                    }
                 }
+#if DEV
+                if (BoxLog != null) LogBoxes(cam);
+#endif
+                Proc.Mark("trails made ready");
                 if (!anyAwake) return tubes && DrawTubesAlone(cam, src, dst, w, h, depth, linear);
 
                 RenderTexture acc = null, aux = null;
@@ -4601,10 +5123,8 @@ namespace SmokeLab
                 // smoke lies, and what lies behind the clouds is hidden by them (hisdim.comp); see SmokeCamera.OnRenderObject)
                 LaidClouds his = HisLaid, weather = WeatherLaid;
                 if ((his.On || weather.On) && Tune.HisProbe > 0.5f && Time.unscaledTime >= hisProbeNext) { hisProbeNext = Time.unscaledTime + 1f; SmokeLight.HisProbeAsk = true; }
-                // (p254, Tune.SeaFlakes) a blast at sea's water drawn as its flakes, first: the march and all after it take the host's
-                // depth with them in it, and stop at them
-                var hostDepth = depth;
-                depth = DrawSeaFlakes(cam, depth, w, h);
+                // (p254, Tune.SeaFlakes) a blast at sea's water drawn as its flakes, to be laid into the smoke's picture when that is done
+                DrawSeaFlakes(cam, depth, w, h);
                 Mark("the game's own picture", src);
                 order.Clear(); parts.Clear();
                 if (S.OnePass)
@@ -4678,16 +5198,6 @@ namespace SmokeLab
                         for (int turn = 0; turn < 4; turn++)
                             foreach (var kv in outer)
                                 if (!kv.Key.Asleep && !kv.Value.Asleep && kv.Key.SeenWide != kv.Value.SeenWide) kv.Key.SeenWide = kv.Value.SeenWide = true;
-                    // (p244f, Tune.UnseenLight) And for the lighting, whatever feeds it: a nest the camera sees nothing of in the
-                    // widened view is lit on every fourth of its turns, as a trail window always is. Its light is its picture's
-                    // alone (the air's own cooling reads its own opacity, coarsen.comp; the shadow on the scene is worked out over
-                    // the windows drawn, sunshade.comp), so its air goes on as it would; a camera turning to it finds it lit on its
-                    // next turn, the widened view a little ahead of that.
-                    foreach (var win in Windows) win.SeenView = win.Asleep || Tune.UnseenLight < 0.5f || !win.Unseen(cam, Mathf.Max(1f, Tune.UnseenWiden));
-                    if (Tune.UnseenLight > 0.5f)
-                        for (int turn = 0; turn < 4; turn++)
-                            foreach (var kv in outer)
-                                if (!kv.Key.Asleep && !kv.Value.Asleep && kv.Key.SeenView != kv.Value.SeenView) kv.Key.SeenView = kv.Value.SeenView = true;
                     ranked.Sort(ByNearness);
                     // (Tune.PassMost, for tests: fewer windows in the near pass, the rest far, p128)
                     int nearMost = Mathf.Clamp(Mathf.RoundToInt(Tune.PassMost), 1, SmokeView.Max);
@@ -4703,13 +5213,24 @@ namespace SmokeLab
                     // (2026-12-16) No window left to draw, though some are awake (Tune.PicFinerOut, for tests, can leave out
                     // every one): only the trails. View.Draw takes its first window as the frame's own (wins[0]), and with none
                     // the drawing stopped after an error and the old engine made the flight's smoke (session 427's n9E).
-                    if (order.Count == 0) { FreeFlakes(); return tubes && DrawTubesAlone(cam, src, dst, w, h, hostDepth, linear); }
-                    acc = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                    if (order.Count == 0) { FreeFlakes(); return tubes && DrawTubesAlone(cam, src, dst, w, h, depth, linear); }
+                    // (session 613, Tune.PicDots) the lines of sight drawn this frame: all the picture's pixels, or one of each two by two (Dots.cs)
+                    Proc.Mark("windows in order");
+                    int vw = w, vh = h;
+                    bool dots = false;
+                    float dotUnit = 0.5f / Mathf.Pow(2f, Shown);
+                    try { dots = Tune.CostMap < 0.5f && Dots.Begin(cam, w, h, depth, order, farOrder); if (dots) { vw = Dots.Dw; vh = Dots.Dh; } }
+                    catch (Exception e) { DotsFailed(e); dots = false; }
+                    // ((0.14.4), Tune.TubesWhole) the missiles' trails and torn tanks' streams after it, a line through every pixel (LayTubes)
+                    if (dots && tubesDrawn && Tune.TubesWhole > 0.5f && Kernels.Has("tubelay")) { tubesOver = true; tubes = climbDrawn; }
+                    Proc.Mark("lines begun");
+                    acc = Volumes.Picture(vw, vh);
                     acc.filterMode = FilterMode.Bilinear;
-                    aux = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                    aux = Volumes.Picture(vw, vh);
                     aux.filterMode = FilterMode.Point;
                     viewPass.Detail = S.Detail; viewPass.Bumps = Tune.LumpBumps; viewPass.Veil = Tune.LumpVeil; viewPass.VeilCut = Tune.LumpVeilCut; viewPass.Halo = Tune.LumpHalo; viewPass.Fade = Tune.LumpFade; viewPass.Face = Tune.LumpFace; viewPass.LumpSkip = Tune.LumpSkip; viewPass.SkinK = Tune.LumpSkinK; viewPass.Warp = Tune.LumpWarp; viewPass.Crease = Tune.LumpCrease; viewPass.WarpScale = Tune.LumpWarpScale; viewPass.Keep = Tune.LumpKeep; viewPass.KeepW = Tune.LumpKeepW; viewPass.KeepA = Tune.LumpKeepA; viewPass.KeepRamp = Tune.LumpKeepRamp; viewPass.KeepReach = Tune.LumpKeepReach; viewPass.Frames = Tune.OtherFrames; viewPass.SoftGive = Tune.SoftGive; viewPass.Ragged = Mathf.Clamp(Tune.SeamRagged, 0f, 4f); viewPass.RagLen = Mathf.Clamp(Tune.SeamRagLen, 0.25f, 8f); viewPass.SameDeep = Tune.SameDeep; viewPass.SameBand = Tune.SameBand; viewPass.FallSeam = FallSeamNow(); viewPass.TrOnly = Tune.PicTrOnly;
-                    viewPass.Blocks = Tune.BlockSkip > 0.5f; viewPass.SunChain = Tune.SunChain > 0.5f; viewPass.ChainTie = Tune.ChainTie; viewPass.TopFade = Tune.TopFade; viewPass.ClearFade = Tune.ClearFade > 0.5f; viewPass.Skip = Tune.EmptySkip; viewPass.Thin = Tune.ThinOut; viewPass.PixK = Tune.PixStep; viewPass.LodK = Tune.FarLod; viewPass.Budget = Tune.RayBudget; viewPass.GlowStep = Tune.GlowStep; viewPass.GlowKeep = Tune.GlowKeep; viewPass.GlowMost = Mathf.Clamp(Mathf.RoundToInt(Tune.GlowMost), 0, 48); viewPass.GlowSub = Tune.GlowSub; viewPass.GlowNear = Tune.GlowNear; viewPass.GlowFine = Tune.GlowFine; viewPass.GlowEdges = Tune.GlowEdges; viewPass.StepK = Tune.StepK; viewPass.Deep = Tune.DeepStep; viewPass.ThinStep = Tune.ThinStep; viewPass.ThinMost = Tune.ThinMost; viewPass.BlockMost = Tune.BlockMost; viewPass.LumpDeep = Tune.LumpDeep; viewPass.StopT = Tune.MarchStop; viewPass.LinK = Tune.ThinLinear; viewPass.Split = Tune.SplitTest; viewPass.Tiny = Tune.TinyStep; viewPass.Jitter = Tune.Jitter > 0.5f;
+                    viewPass.Blocks = Tune.BlockSkip > 0.5f; viewPass.SunChain = Tune.SunChain > 0.5f; viewPass.ChainTie = Tune.ChainTie; viewPass.TopFade = Tune.TopFade; viewPass.ClearFade = Tune.ClearFade > 0.5f; viewPass.Skip = Tune.EmptySkip; viewPass.Thin = Tune.ThinOut; viewPass.PixK = Tune.PixStep; viewPass.LodK = Tune.FarLod; viewPass.Budget = Tune.RayBudget; viewPass.GlowStep = Tune.GlowStep; viewPass.GlowKeep = Tune.GlowKeep; viewPass.GlowMost = Mathf.Clamp(Mathf.RoundToInt(Tune.GlowMost), 0, 48); viewPass.GlowSub = Tune.GlowSub; viewPass.GlowNear = Tune.GlowNear; viewPass.FireBend = Tune.FireBend; viewPass.FireSmooth = Tune.FireSmooth; viewPass.FireAges = Tune.FireSkin > 0f ? Tune.FireAges : 0f; viewPass.GlowFine = Tune.GlowFine; viewPass.GlowEdges = Tune.GlowEdges; viewPass.StepK = Tune.StepK; viewPass.Deep = Tune.DeepStep; viewPass.ThinStep = Tune.ThinStep; viewPass.ThinMost = Tune.ThinMost; viewPass.BlockMost = Tune.BlockMost; viewPass.LumpDeep = Tune.LumpDeep; viewPass.StopT = Tune.MarchStop; viewPass.LinK = Tune.ThinLinear; viewPass.Split = Tune.SplitTest; viewPass.Tiny = Tune.TinyStep; viewPass.Jitter = Tune.Jitter > 0.5f;
+                    if (dots) viewPass.StepK = Tune.DotStepK;
                     SeaFoamOn(viewPass);                                                    // (p169e, since session 298)
                     viewPass.FaceHeld = Tune.FaceHeld > 0.5f;                               // (p211)
                     if (timing && !clockOnly) { Atlas.Sync(src); guardClock.Reset(); guardClock.Start(); }
@@ -4720,16 +5241,16 @@ namespace SmokeLab
                     // (p143: the missile trails' picture, and where along each ray their smoke lies, go into the same two
                     // pictures as the far pass's, to the right of it: the near pass reads 63 textures, and the game runs none
                     // with more than 64. Twice as wide where there is a far pass too.)
-                    int bw = far && tubes ? 2 * w : w;
+                    int bw = far && tubes ? 2 * vw : vw;
                     if (far || tubes)
                     {
-                        behind = RenderTexture.GetTemporary(bw, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                        behind = Volumes.Picture(bw, vh);
                         behind.filterMode = FilterMode.Point;
                         // (p128: and where along each ray its smoke lies, for the near pass to lay it in there and not behind all
                         // of its own: Tune.FarDepth; always where there are trails, whose picture is laid in so)
                         if (Tune.FarDepth > 0.5f || tubes)
                         {
-                            farAt = RenderTexture.GetTemporary(bw, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                            farAt = Volumes.Picture(bw, vh);
                             farAt.filterMode = FilterMode.Point;
                         }
                     }
@@ -4740,7 +5261,7 @@ namespace SmokeLab
                         // floor, and the smoke a new window had copied counted twice. Tune.OneShade.)
                         if (Tune.OneShade > 0.5f)
                         {
-                            shadeTex = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
+                            shadeTex = RenderTexture.GetTemporary(vw, vh, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
                             shadeTex.filterMode = FilterMode.Point;
                             shadeAll.Clear(); shadeAll.AddRange(order); shadeAll.AddRange(farOrder);
                             // ((0.14.4) with the mod's "Smoke's shadow" off there is none to work out: Window.ShadowFloor)
@@ -4800,11 +5321,12 @@ namespace SmokeLab
                         if (profiling) Mark("the smoke's far picture (" + farOrder.Count + " windows)", behind);
                     }
                     int trailX = -1;
-                    if (tubes && DrawTubes(behind, farAt, far ? w : 0, w, h, cam, depth, true))
+                    if (tubes && DrawTubes(behind, farAt, far ? vw : 0, vw, vh, cam, depth, true))
                     {
-                        trailX = far ? w : 0;
+                        trailX = far ? vw : 0;
                         if (profiling) Mark("the missile trails' picture (" + Tubes.Segments + " pieces of " + Tubes.Count + " trails)", behind);
                     }
+                    Proc.Mark("pictures, values");
                     glows.Clear();
                     foreach (var b in Blasts)
                     {
@@ -4822,8 +5344,34 @@ namespace SmokeLab
                     }
                     if (Tune.PuffFlames > 0.5f) PuffGlows();                                    // (p104)
                     if (Tune.GlowRank > 0.5f && glows.Count > 0) RankGlows(cam, eye);          // (p103)
-                    for (int rep = 0; rep < Mathf.Max(1, S.DrawX); rep++) viewPass.Draw(acc, aux, cam, order, depth, AirFlames && !HostFlames, behind, glows, null, AirFlames && Tune.SmokyCores > 0.5f, shadeTex, shadeTex != null ? 1 : 0, farAt, false, far ? farOrder : null, trailX, !far, deepOut: Tune.CostMap < 0.5f);
+                    Proc.Mark("glows");
+                    coresLeft = climbDrawn ? Mathf.Max(0f, coresLeft - Time.deltaTime / 0.7f) : 1f;
+                    viewPass.CoreShare = coresLeft * coresLeft;
+                    for (int rep = 0; rep < Mathf.Max(1, S.DrawX); rep++) viewPass.Draw(acc, aux, cam, order, depth, AirFlames && !HostFlames, behind, glows, null, AirFlames && Tune.SmokyCores > 0.5f && coresLeft > 0.01f, shadeTex, shadeTex != null ? 1 : 0, farAt, false, far ? farOrder : null, trailX, !far, deepOut: Tune.CostMap < 0.5f);
                     if (shadeTex != null) RenderTexture.ReleaseTemporary(shadeTex);
+                    {
+                        // ((session 614) whether the computed picture can be seen: on this card, the first time there is something to see)
+                        bool smokes = false;
+                        foreach (var x in order)
+                        {
+                            if (x.Fed == 0 || x.Age < 2f || x.Light.Densest < 0.02f || x.Unseen(cam)) continue;
+                            // (the middle of the box its smoke lay in when it was last looked up, well inside the picture)
+                            Vector3 on = cam.WorldToViewportPoint((Vector3)x.WinToWorld(Vector3.Scale(0.5f * (x.Light.BoundsLo + x.Light.BoundsHi), x.Size)));
+                            if (on.z > 0f && on.x > 0.08f && on.x < 0.92f && on.y > 0.08f && on.y < 0.92f) smokes = true;
+                        }
+                        Volumes.Look(acc, smokes);
+                    }
+                    if (dots)
+                    {
+                        if (profiling) Mark("the smoke's lines (" + order.Count + " windows)", acc, "F2");
+                        try { Dots.Take(ref acc, ref aux, cam, order, farOrder, dotUnit, profiling ? (what, rt) => Mark(what, rt, "F2") : (Action<string, RenderTexture>)null); }
+                        catch (Exception e) { DotsFailed(e); }
+                    }
+                    if (tubesOver)
+                    {
+                        LayTubes(ref acc, ref aux, cam, depth);
+                        if (profiling) Mark("the missile trails laid in (" + Tubes.Segments + " pieces of " + Tubes.Count + " trails)", acc);
+                    }
                     if (clock) CardClock.After();
                     float took = -1f;
                     if (timing)
@@ -4848,7 +5396,8 @@ namespace SmokeLab
                         // rest of the frame at 11: ksp/build/run_s87, whole_high_launch.)
                         float besides = frameMs > 0f ? Mathf.Max(frameMs - PictureMs, 0f) : 0f;
                         float share = Mathf.Clamp(Tune.FrameTarget - besides, Tune.PictureLeast, Tune.PictureBudget);
-                        float want = Mathf.Clamp(guardScale * Mathf.Sqrt(share / Mathf.Max(PictureMs, 0.5f)), Tune.GuardFloor, 1f);
+                        // ((session 614) of the size it was drawn at: the smoke's own, where that is the smaller)
+                        float want = Mathf.Clamp(Mathf.Min(guardScale, had) * Mathf.Sqrt(share / Mathf.Max(PictureMs, 0.5f)), Tune.GuardFloor, 1f);
                         float to = Mathf.Round(Mathf.Lerp(guardScale, want, 0.75f) * 50f) / 50f;
                         if (Mathf.Abs(to - guardScale) >= 0.04f || (to >= 1f && guardScale < 1f))
                         {
@@ -4905,9 +5454,10 @@ namespace SmokeLab
                     acc = next;
                 }
                 // (p226, Tune.EarthDots) an explosive's earth drawn as its clods, over and under the smoke's picture
+                // ((2026-12-29) after a blast at sea's flakes: the foam lies behind them)
+                // (p254) a blast at sea's flakes into the smoke's picture
+                LayFlakes(ref acc, ref aux, w, h, S.OnePass && Tune.CostMap < 0.5f);
                 acc = DrawEarthDots(cam, acc, depth, w, h);
-                // (p254) and a blast at sea's flakes under the smoke's picture
-                acc = LayFlakes(acc, w, h);
                 // a small copy of the smoke's own picture, for the test log (Describe reads it back)
                 if (lastSmoke == null)
                 {
@@ -4920,33 +5470,141 @@ namespace SmokeLab
                 var scene = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 Graphics.Blit(src, scene);
                 var done = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
-                Windows[0].Light.Composite(scene, acc, done, S.Ev100, linear, S.Glare, aux, depth,
+                Windows[0].Light.Composite(scene, acc, done, Shown, linear, S.Glare, aux, depth,
                                            new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f),
-                                           Tune.CostMap < 0.5f ? his : default(LaidClouds), Tune.CostMap < 0.5f ? weather : default(LaidClouds), TanHalf(cam));
+                                           Tune.CostMap < 0.5f ? his : default(LaidClouds), Tune.CostMap < 0.5f ? weather : default(LaidClouds), TanHalf(cam), S.OnePass && toldDeep);
                 if (aux != null) RenderTexture.ReleaseTemporary(aux);
                 Graphics.Blit(done, dst);
                 RenderTexture.ReleaseTemporary(done);
                 RenderTexture.ReleaseTemporary(scene);
                 RenderTexture.ReleaseTemporary(acc);
                 FreeFlakes();
+                Proc.Mark("the rest");
                 DrawMs = Mathf.Lerp(DrawMs, (float)watch.Elapsed.TotalMilliseconds, 0.05f);
                 return true;
             }
             catch (Exception e)
             {
-                broken = true;
                 FreeFlakes();
+                // ((session 614) the computed picture's error, if it was that: drawn from the next frame on; the same again without it and the simulated air stops, as before)
+                if (Volumes.On) { Volumes.Fail(e); return false; }
+                broken = true;
                 Debug.LogError("[SmokeLab] drawing stopped after an error: " + e);
                 return false;
             }
         }
 
+        /// <summary>
+        /// (session 614, 2026-12-28, Tune.PicCells) How many lines the smoke's picture is drawn with, of whole, the screen's. No more than give a cell of the finest smoke in view PicCells pixels where the middle of its box is: what
+        /// lies between two cells is even, and lines drawn through it only cost (at 1080p and up the picture was the dearest part of a blast, its cost by the pixel; a blast 120 m off in cells of 2 m drawn with 360 lines or 1080
+        /// differed by a third of a level of 255). No fewer than PicLeast, nor than one in PicLarge of the screen's: the streaks behind burning pieces are thinner than a cell. All of them where something finer than cells is drawn in:
+        /// a craft's own dense trail, a missile's, an explosive's clods of earth, a sea blast's flakes. In eighths of the screen's, and down a step only when well under it, so that it seldom changes (Dots.cs carries the picture over).
+        /// </summary>
+        float FineLines(Camera cam, float whole)
+        {
+            float least = Mathf.Max(Tune.PicLeast, whole / Mathf.Max(Tune.PicLarge, 1f)), open = 2f * Mathf.Tan(0.5f * Mathf.Deg2Rad * cam.fieldOfView), most = 0f;
+            toldDeep = false;
+            if (Tune.PicCells <= 0f || !Slides || whole <= least)
+            {
+#if DEV
+                FineWhy = "of " + whole.ToString("F0") + " lines all; the guard has " + guardScale.ToString("F2");
+#endif
+                fineOf = 8; return whole;
+            }
+            if (Spouts.Count > 0 || Tubes.Any && Tubes.Fine || Tune.SeaFoamField > 0.5f && FoamField() != null) most = 1e9f;
+            else
+            {
+                if (Climb.Any) most = Tune.PicRound * Climb.Fine;
+                Vector3d eye = cam.transform.position;
+                foreach (var x in Windows)
+                    if (!x.Asleep && !x.Unseen(cam)) most = Mathf.Max(most, Tune.PicCells * (x.ToWin(eye) - 0.5f * x.Size).magnitude * x.Sim.Mx / Mathf.Max(x.Size.x, 1f));
+            }
+            float want = 8f * Mathf.Max(least, most * open) / whole;
+            int step = Mathf.Clamp(Mathf.CeilToInt(want - 0.01f), 1, 8);
+            if (step > fineOf || want < fineOf - 1.2f) fineOf = step;
+#if DEV
+            FineWhy = "of " + whole.ToString("F0") + " lines " + fineOf + "/8; the guard has " + guardScale.ToString("F2") + "; wanted " + want.ToString("F2") + " eighths; spouts " + Spouts.Count + ", trails " + (Tubes.Any ? Tubes.Fine ? "dense" : "thin" : "none") + ", the craft's " + (Climb.Any ? (Tune.PicRound * Climb.Fine * open).ToString("F0") : "none");
+#endif
+            toldDeep = fineOf < 8;
+            return whole * fineOf / 8f;
+        }
+        int fineOf = 8;                                     // (the eighths of the screen's lines the smoke's picture has now)
+        bool toldDeep;                                      // (whether it has fewer than the screen, laid on by where each line's smoke lies)
+#if DEV
+        internal static string FineWhy = "";
+#endif
+        /// <summary>For the tests: the eighths of the screen's lines the smoke's picture has now.</summary>
+        public int FineOf { get { return fineOf; } }
+
         /// <summary>(p143) The missile trails drawn into pic and aux from column offX on; false, and the trails the old engine's from
         /// then on, after an error (logged), which must not stop the windows' smoke.</summary>
         bool DrawTubes(RenderTexture pic, RenderTexture aux, int offX, int w, int h, Camera cam, Texture depth, bool stats)
         {
-            try { Tubes.Draw(pic, aux, offX, w, h, cam, depth, stats); return true; }
-            catch (Exception e) { TubesFailed(e); return false; }
+            if (!climbDrawn)
+            {
+                try { Tubes.Draw(pic, aux, offX, w, h, cam, depth, stats); return true; }
+                catch (Exception e) { TubesFailed(e); return false; }
+            }
+            // (session 613: the flown craft's trail; the missiles', where there are any, drawn first and laid in with it)
+            RenderTexture first = null, firstAt = null;
+            try
+            {
+                if (tubesDrawn && !tubesOver)
+                {
+                    first = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear); firstAt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                    first.filterMode = firstAt.filterMode = FilterMode.Point;
+                    try { Tubes.Draw(first, firstAt, 0, w, h, cam, depth, stats); }
+                    catch (Exception e) { TubesFailed(e); RenderTexture.ReleaseTemporary(first); RenderTexture.ReleaseTemporary(firstAt); first = firstAt = null; }
+                }
+                Climb.Draw(pic, aux, offX, w, h, cam, depth, stats, first, firstAt);
+                return true;
+            }
+            catch (Exception e) { ClimbFailed(e); return false; }
+            finally { if (first != null) RenderTexture.ReleaseTemporary(first); if (firstAt != null) RenderTexture.ReleaseTemporary(firstAt); }
+        }
+        bool tubesDrawn, climbDrawn;
+        bool tubesOver;                                     // ((0.14.4) this frame's missiles' trails and streams are laid in after the windows' smoke)
+        Kernel tubeLay;
+        /// <summary>((0.14.4), Tune.TubesWhole) The missiles' trails and the streams out of torn tanks, drawn with a line through every pixel, laid into the windows' smoke's finished picture (tubelay.comp).</summary>
+        void LayTubes(ref RenderTexture acc, ref RenderTexture aux, Camera cam, Texture depth)
+        {
+            int w = acc.width, h = acc.height;
+            Func<FilterMode, RenderTexture> room = m => { var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear); rt.filterMode = m; return rt; };
+            RenderTexture pic = room(FilterMode.Point), at = room(FilterMode.Point), img = room(FilterMode.Bilinear), known = room(FilterMode.Point);
+            try
+            {
+                Tubes.Draw(pic, at, 0, w, h, cam, depth, true, true);
+                if (tubeLay == null) tubeLay = Kernels.Get("tubelay");
+                tubeLay.Flat("uAcc", acc).Flat("uAux", aux).Flat("uTub", pic).Flat("uTubAt", at).RunFlat(img, known);
+                var a = acc; var b = aux;
+                acc = img; aux = known; img = a; known = b;
+            }
+            catch (Exception e) { TubesFailed(e); }
+            foreach (var rt in new[] { pic, at, img, known }) RenderTexture.ReleaseTemporary(rt);
+        }
+        float coresLeft = 1f;                               // (how much of a smoky engine's own glow in the windows is still drawn: it fades as its trail becomes a body with a glow of its own)
+        /// <summary>(session 613) The most steps a second a window takes now: the level's, or Tune.DotRate where the picture carries the smoke on between two (Dots.cs).</summary>
+        float MostSteps { get { return Slides ? Mathf.Min(S.StepRate > 0f ? S.StepRate : 1e3f, Tune.DotRate) : S.StepRate; } }
+        bool Slides { get { return Tune.PicDots > 0.5f && Tune.DotShift > 0.5f && Tune.DotRate > 0f && !Dots.Failed && Kernels != null && Kernels.Has("dotkeep"); } }
+        /// <summary>The shortest time between two steps of a window now (0: none), s. An outer one's smoke goes half as many of its cells in the same time: it is stepped the less often (Tune.DotOuter), where the picture carries the smoke on.</summary>
+        float StepWait(Window w) { return mostSteps > 0f ? 0.92f / mostSteps * (slides ? Mathf.Pow(2f, Mathf.Clamp(Tune.DotOuter, 0f, 1f) * Mathf.Min(w.Level, 4)) : 1f) : 0f; }
+        float mostSteps; bool slides;
+        /// <summary>Whether a window that is awake takes a step in this frame.</summary>
+        bool StepsIn(Window w) { return w.Due && w.Owed > 1e-4f && (mostSteps <= 0f || w.Owed >= StepWait(w)); }
+        void DotsFailed(Exception e)
+        {
+            Dots.Failed = true;
+            Dots.Release();
+            Debug.LogError("[SmokeLab] drawing by dots stopped after an error (whole pictures from now on): " + e);
+        }
+        readonly List<Window> holding = new List<Window>();
+
+        void ClimbFailed(Exception e)
+        {
+            Climb.Failed = true;
+            Climb.Clear();
+            Riding = false;
+            Debug.LogError("[SmokeLab] the craft's own trail stopped after an error (windows of simulated air from now on): " + e);
         }
 
         void TubesFailed(Exception e)
@@ -4955,6 +5613,53 @@ namespace SmokeLab
             Tubes.Clear();
             Debug.LogError("[SmokeLab] the missile trails stopped after an error (the old engine's from now on): " + e);
         }
+
+        /// <summary>The exposure the smoke is shown at: the camera's by day, opened or closed by as much as a film has done it to the
+        /// finished picture under it (Overhead.FilmOpened).</summary>
+        float Shown { get { return S.Ev100 - Overhead.FilmOpened(); } }
+
+        void AirlessFailed(Exception e)
+        {
+            Airless.Failed = true;
+            Airless.Clear();
+            Debug.LogError("[SmokeLab] the blasts with no air round them stopped after an error (the old engine's from now on): " + e);
+        }
+
+        /// <summary>(session 612) The blasts with no air round them, over the picture with the smoke in it, or the game's own where there is none.</summary>
+        internal bool DrawAirless(Camera cam, RenderTexture src, RenderTexture dst)
+        {
+            if (broken || !HostOn || S == null || !S.Enabled || !S.Draw || !Airless.Any) return false;
+            try
+            {
+                var depth = S.Depth ? Shader.GetGlobalTexture("_CameraDepthTexture") : null;
+                bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear && cam.allowHDR && src.format != RenderTextureFormat.ARGB32 && src.format != RenderTextureFormat.Default;
+                return Airless.Draw(cam, src, dst, S.RenderScale * guardScale, S.Ev100, Shown, S.Glare, depth, linear, HisLaid, WeatherLaid, TanHalf(cam));
+            }
+            catch (Exception e) { AirlessFailed(e); return false; }
+        }
+
+#if DEV
+        /// <summary>(Tests, ksp/seamlook.py) A file a line is written to each frame: the windows as the camera sees them, each corner by its place on the picture (0 to 1, from below) and its distance.</summary>
+        internal static System.IO.StreamWriter BoxLog;
+        void LogBoxes(Camera cam)
+        {
+            var b = new StringBuilder(); var inv = System.Globalization.CultureInfo.InvariantCulture;
+            b.Append(Time.frameCount).Append(' ').Append(Time.time.ToString("F3", inv));
+            for (int i = 0; i < Windows.Count; i++)
+            {
+                Window x = Windows[i];
+                b.Append(" | ").Append(i).Append(' ').Append(x == Site ? 's' : x == Chase ? 'c' : IsOuter(x) ? 'o' : 'b').Append(' ').Append(x.Level).Append(' ').Append(x.Sim.H.ToString("0.###", inv)).Append(' ').Append(x.Asleep ? 0 : 1).Append(' ').Append(x.Presence.ToString("F2", inv))
+                 .Append(' ').Append(x.Retire >= 0f ? 1 : 0).Append(' ').Append(x.Age.ToString("F2", inv));
+                for (int c = 0; c < 8; c++)
+                {
+                    Vector3 p = x.Sim.Origin + x.Sim.H * new Vector3((c & 1) != 0 ? x.Sim.Nx : 0, (c & 2) != 0 ? x.Sim.Ny : 0, (c & 4) != 0 ? x.Sim.Nz : 0);
+                    Vector3 v = cam.WorldToViewportPoint((Vector3)x.InWorld(p));
+                    b.Append(' ').Append(v.x.ToString("F4", inv)).Append(',').Append(v.y.ToString("F4", inv)).Append(',').Append(v.z.ToString("F1", inv));
+                }
+            }
+            BoxLog.WriteLine(b.ToString()); BoxLog.Flush();
+        }
+#endif
 
         /// <summary>(p143) The missile trails alone over the game's picture, where no window is awake to lay them into its smoke.</summary>
         bool DrawTubesAlone(Camera cam, RenderTexture src, RenderTexture dst, int w, int h, Texture depth, bool linear)
@@ -4977,7 +5682,7 @@ namespace SmokeLab
                 var scene = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
                 Graphics.Blit(src, scene);
                 var done = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
-                Tubes.Composite(scene, acc, done, S.Ev100, linear, S.Glare, aux, depth,
+                Tubes.Composite(scene, acc, done, Shown, linear, S.Glare, aux, depth,
                                 new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f),
                                 HisLaid, WeatherLaid, TanHalf(cam));
                 Graphics.Blit(done, dst);
@@ -5001,9 +5706,14 @@ namespace SmokeLab
 
         // (p254, Tune.SeaFlakes) a blast at sea's flakes this frame: their samples (light and cover; depth and 1 / shade), the host's
         // depth with them in it, the part of the smoke's picture they cover and that picture's size and samples a pixel across
-        RenderTexture flakeC, flakeZ, flakeM;
+        RenderTexture flakeC, flakeZ;
         Vector4 flakeRect, flakePic;
-        Kernel flakeMerge, flakeLay;
+        // (2026-12-29) what of this frame's flakes is a veil, how far spread and which way up (SprayParts.Veil), and the host's own depth, with nothing of ours in it
+        Vector4 flakeVeil, flakeUp, flakeHostPar;
+        Texture flakeHost;
+        RenderTexture flakeV0, flakeV1;                         // the veils alone, small and spread (seaflake.comp MODE 0, 3), and how many pixels of the smoke's picture a texel is across
+        int flakeCoarse = 2;
+        Kernel flakeLay, flakeSmall, flakeSpread;
         bool flakesSaid;
         int flakeProbeNext;
         float flakeProbeAge;
@@ -5012,29 +5722,38 @@ namespace SmokeLab
         /// <summary>
         /// (p254, Tune.SeaFlakes) A blast at sea's water drawn as its flakes before the smoke (SprayParts.DrawFlakes) in the part
         /// of the smoke's picture (<paramref name="w"/> by <paramref name="h"/>) its blasts' boxes fall in, Tune.SeaFlakesSS samples
-        /// a pixel across (fewer where that would be more than Tune.SeaFlakesBudget samples); and the host's depth with them in it
-        /// (seaflake.comp MODE 0), which the march and all after it take for the host's, so that the smoke stops at them as at a
-        /// surface. LayFlakes lays them under the smoke's picture. The host's depth as it was where none is drawn; after an error,
-        /// never again this game (logged once).
+        /// a pixel across (fewer where that would be more than Tune.SeaFlakesBudget samples). LayFlakes lays them into the smoke's
+        /// picture. After an error, never again this game (logged once).
         /// </summary>
-        Texture DrawSeaFlakes(Camera cam, Texture depth, int w, int h)
+        void DrawSeaFlakes(Camera cam, Texture depth, int w, int h)
         {
             FreeFlakes();
-            if (!SprayParts.FlakesOn || Kernels == null) return depth;
-            float x0 = w, y0 = h, x1 = 0f, y1 = 0f, zn = 1e9f, zf = 0f, age = 0f;
+            if (!SprayParts.FlakesOn || Kernels == null) return;
+            float x0 = w, y0 = h, x1 = 0f, y1 = 0f, zn = 1e9f, zf = 0f, age = 0f, veils = 0f;
             bool any = false;
+            flakeVeil = Vector4.zero; flakeUp = new Vector4(0f, 1f, 0f, 0f);
             foreach (var sp in Spouts)
             {
                 if (sp == null || sp.Parts == null || !sp.Parts.Flakes) continue;
                 float a0, b0, a1, b1, n0, f0;
                 if (!sp.Parts.FlakeBox(cam, w, h, out a0, out b0, out a1, out b1, out n0, out f0)) continue;
                 any = true; age = sp.Parts.Age;
+                float high = sp.Parts.High;
+                if (sp.Parts.Veil > 0.003f && high > veils)
+                {
+                    // (the largest's: spread by its height, as large as that is seen halfway through its box)
+                    float tanH = Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad), rain = sp.Parts.Rain, px = h / 720f;
+                    Vector2 u2 = sp.Parts.UpSeen(cam);
+                    veils = high; flakeUp = new Vector4(u2.x, u2.y, tanH * w / Mathf.Max(h, 1), tanH);
+                    float seen = high * h / (Mathf.Max(n0 + f0, 1f) * tanH);
+                    flakeVeil = new Vector4(1f, Mathf.Clamp(Mathf.Lerp(Tune.SeaSoftWide, Tune.SeaRainWide, rain) * seen, 0.5f, 14f * px), Mathf.Clamp(Mathf.Lerp(Tune.SeaSoftLong, Tune.SeaRainLong, rain) * seen, 0.5f, 48f * px), 0f);
+                }
                 x0 = Mathf.Min(x0, a0); y0 = Mathf.Min(y0, b0); x1 = Mathf.Max(x1, a1); y1 = Mathf.Max(y1, b1); zn = Mathf.Min(zn, n0); zf = Mathf.Max(zf, f0);
             }
-            if (!any) return depth;
+            if (!any) return;
             try
             {
-                if (flakeMerge == null) { flakeMerge = Kernels.Get("seaflake_mode0"); flakeLay = Kernels.Get("seaflake_mode1"); }
+                if (flakeLay == null) { flakeSmall = Kernels.Get("seaflake_mode0"); flakeLay = Kernels.Get("seaflake_mode1"); flakeSpread = Kernels.Get("seaflake_mode3"); }
                 // (the part in steps of 128 pixels: a temporary picture of a new size is made afresh, and the box grows each frame)
                 int qx0 = Mathf.Clamp(Mathf.FloorToInt(x0 / 128f) * 128, 0, w - 1), qy0 = Mathf.Clamp(Mathf.FloorToInt(y0 / 128f) * 128, 0, h - 1);
                 int qx1 = Mathf.Clamp(Mathf.CeilToInt(x1 / 128f) * 128, qx0 + 1, w), qy1 = Mathf.Clamp(Mathf.CeilToInt(y1 / 128f) * 128, qy0 + 1, h);
@@ -5046,7 +5765,7 @@ namespace SmokeLab
                 flakeRect = new Vector4(x0, y0, rw, rh);
                 flakePic = new Vector4(w, h, ss, rev ? 1f : 0f);
                 flakeC = RenderTexture.GetTemporary(rw * ss, rh * ss, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
-                flakeZ = RenderTexture.GetTemporary(rw * ss, rh * ss, 0, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+                flakeZ = RenderTexture.GetTemporary(rw * ss, rh * ss, 0, RenderTextureFormat.RHalf, RenderTextureReadWrite.Linear);
                 flakeC.filterMode = FilterMode.Point; flakeZ.filterMode = FilterMode.Point;
                 Graphics.SetRenderTarget(flakeZ); GL.Clear(false, true, Color.clear);
                 Graphics.SetRenderTarget(flakeC); GL.Clear(true, true, Color.clear);
@@ -5060,51 +5779,75 @@ namespace SmokeLab
                               + zf.ToString("F0") + " m deep" + (depth != null ? ", the host's depth " + depth.width + " by " + depth.height : ", no host depth")
                               + (rev ? ", reversed" : ""));
                 }
+                flakeHost = depth; flakeHostPar = dpar;
+                if (flakeVeil.x > 0.5f)
+                {
+                    // (as coarse as the spread allows: the samples of its two passes lie at most two texels apart)
+                    int d = 2; while (d < 32 && flakeVeil.z > 6f * d) d *= 2;
+                    flakeCoarse = d;
+                    int sw = (rw + d - 1) / d, sh = (rh + d - 1) / d;
+                    Func<RenderTextureFormat, RenderTexture> small = f =>
+                    {
+                        var rt = RenderTexture.GetTemporary(sw, sh, 0, f, RenderTextureReadWrite.Linear);
+                        rt.filterMode = FilterMode.Bilinear; rt.wrapMode = TextureWrapMode.Clamp;
+                        return rt;
+                    };
+                    flakeV0 = small(RenderTextureFormat.ARGBHalf); flakeV1 = small(RenderTextureFormat.RGFloat);
+                    RenderTexture t0 = small(RenderTextureFormat.ARGBHalf), t1 = small(RenderTextureFormat.RGFloat);
+                    flakeSmall.Flat("uFlakeC", flakeC).Flat("uFlakeZ", flakeZ).V("uPic", new Vector4(w, h, ss * d, 0f)).I3("uRes", sw, sh, 0).RunFlat(flakeV0, flakeV1);
+                    // (each less what the coarseness itself spreads: half a texel)
+                    float up_ = Mathf.Sqrt(Mathf.Max(flakeVeil.z * flakeVeil.z / (d * d) - 0.25f, 0f)), side = Mathf.Sqrt(Mathf.Max(flakeVeil.y * flakeVeil.y / (d * d) - 0.25f, 0f));
+                    flakeSpread.Flat("uVeilC", flakeV0).Flat("uVeilZ", flakeV1).V("uAlong", new Vector4(flakeUp.x, flakeUp.y, up_, 1f / sw)).F("uTall", 1f / sh).I3("uRes", sw, sh, 0).RunFlat(t0, t1);
+                    flakeSpread.Flat("uVeilC", t0).Flat("uVeilZ", t1).V("uAlong", new Vector4(flakeUp.y, -flakeUp.x, side, 1f / sw)).F("uTall", 1f / sh).I3("uRes", sw, sh, 0).RunFlat(flakeV0, flakeV1);
+                    RenderTexture.ReleaseTemporary(t0); RenderTexture.ReleaseTemporary(t1);
+                }
                 try { ProbeFlakes(age); } catch (Exception e) { Debug.LogWarning("[SmokeLab] the flakes' probe (p254): " + e.Message); }
-                if (depth == null) return null;
-                flakeM = RenderTexture.GetTemporary(depth.width, depth.height, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
-                flakeM.filterMode = FilterMode.Point;
-                flakeMerge.Flat("uFlakeC", flakeC).Flat("uFlakeZ", flakeZ).V("uRect", flakeRect).V("uPic", flakePic).I3("uRes", depth.width, depth.height, 0)
-                          .Flat("uDepth", depth).V("uDepthPar", dpar).RunFlat(flakeM);
-                return flakeM;
             }
             catch (Exception e)
             {
                 SprayParts.FlakesBroken = true;
                 Debug.LogError("[SmokeLab] a blast at sea's water is no longer drawn as its flakes, after an error (p254): " + e);
                 FreeFlakes();
-                return depth;
             }
         }
 
-        /// <summary>(p254) The smoke's picture <paramref name="acc"/> with this frame's flakes under it (seaflake.comp MODE 1): a new
-        /// picture in its place (acc released), or acc as it was where none were drawn.</summary>
-        RenderTexture LayFlakes(RenderTexture acc, int w, int h)
+        /// <summary>(p254) This frame's flakes into the smoke's picture <paramref name="acc"/> (seaflake.comp MODE 1) and into what is told of it (<paramref name="aux"/>: where along each line it lies): new pictures in their places,
+        /// or as they were where none are drawn. <paramref name="told"/>: aux says that.</summary>
+        void LayFlakes(ref RenderTexture acc, ref RenderTexture aux, int w, int h, bool told)
         {
-            if (acc == null || flakeC == null || flakeLay == null) return acc;
-            RenderTexture next = null;
+            if (acc == null || flakeC == null || flakeLay == null) return;
+            RenderTexture next = null, known = null;
             try
             {
                 next = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
-                next.filterMode = acc.filterMode;
-                flakeLay.Flat("uSmoke", acc).Flat("uFlakeC", flakeC).Flat("uFlakeZ", flakeZ).V("uRect", flakeRect).V("uPic", flakePic).I3("uRes", w, h, 0).RunFlat(next);
-                RenderTexture.ReleaseTemporary(acc);
-                return next;
+                known = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                next.filterMode = acc.filterMode; known.filterMode = FilterMode.Point;
+                told &= aux != null;
+                flakeLay.Flat("uSmoke", acc).Flat("uAux", told ? (Texture)aux : Texture2D.whiteTexture).F("uAuxOn", told ? 1f : 0f).Flat("uFlakeC", flakeC).Flat("uFlakeZ", flakeZ).V("uRect", flakeRect).V("uPic", flakePic)
+                        .V("uVeil", flakeV0 != null ? new Vector4(1f, 1f / (flakeCoarse * flakeV0.width), 1f / (flakeCoarse * flakeV0.height), 0f) : Vector4.zero).V("uVeilUp", flakeUp)
+                        .Flat("uVeilC", flakeV0 != null ? (Texture)flakeV0 : Texture2D.blackTexture).Flat("uVeilZ", flakeV1 != null ? (Texture)flakeV1 : Texture2D.blackTexture)
+                        .Flat("uDepth", flakeHost != null ? flakeHost : Texture2D.whiteTexture).V("uDepthPar", flakeHost != null ? flakeHostPar : Vector4.zero)
+                        .V("uDepthSize", flakeHost != null ? new Vector4(flakeHost.width, flakeHost.height, 0f, 0f) : Vector4.one)
+                        .I3("uRes", w, h, 0).RunFlat(next, known);
+                var was = acc; acc = next; next = was;
+                if (told) { was = aux; aux = known; known = was; }
             }
             catch (Exception e)
             {
                 SprayParts.FlakesBroken = true;
                 Debug.LogError("[SmokeLab] a blast at sea's flakes are no longer laid with the smoke, after an error (p254): " + e);
-                if (next != null) RenderTexture.ReleaseTemporary(next);
-                return acc;
             }
+            if (next != null) RenderTexture.ReleaseTemporary(next);
+            if (known != null) RenderTexture.ReleaseTemporary(known);
         }
 
         void FreeFlakes()
         {
             if (flakeC != null) { RenderTexture.ReleaseTemporary(flakeC); flakeC = null; }
             if (flakeZ != null) { RenderTexture.ReleaseTemporary(flakeZ); flakeZ = null; }
-            if (flakeM != null) { RenderTexture.ReleaseTemporary(flakeM); flakeM = null; }
+            if (flakeV0 != null) { RenderTexture.ReleaseTemporary(flakeV0); flakeV0 = null; }
+            if (flakeV1 != null) { RenderTexture.ReleaseTemporary(flakeV1); flakeV1 = null; }
+            flakeHost = null;
         }
 
         /// <summary>(p254, for tests: Tune.SeaFlakesProbe) At a blast's FlakeProbeAt ages, its flakes' samples read back (slow) and
@@ -5183,7 +5926,7 @@ namespace SmokeLab
                     occV.y = 1f;
                 }
                 if (any) foreach (var sp in Spouts) if (sp != null && sp.Parts != null && sp.Parts.Dots) sp.Parts.DrawDots(cam, front, back, depth, dpar, occV, bins);
-                if (foam) foreach (var fo in Foams) if (fo != null && !fo.Done && fo.Body == FlightGlobals.currentMainBody) fo.Draw(cam, front, back, depth, dpar, FoamLight(fo), bins, occ);
+                if (foam) foreach (var fo in Foams) if (fo != null && !fo.Done && fo.Body == FlightGlobals.currentMainBody) fo.Draw(cam, front, back, depth, dpar, FoamLight(fo), bins, occ, S.OnePass && !any);
                 next = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
                 next.filterMode = acc.filterMode;
                 underlay.Flat("uSmoke", acc).Flat("uFront", front).Flat("uBack", back).I3("uRes", w, h, 0).V("uLay", new Vector4(occ ? 1f : 0f, 0f, 0f, 0f)).RunFlat(next);
@@ -5500,6 +6243,8 @@ namespace SmokeLab
               .Append("; guns' frames laid ").Append(GunsLaid).Append(" (as puffs ").Append(GunPuffs).Append(", streams ").Append(GunStreams).Append(", into windows ").Append(GunWindows).Append(")")
               .Append("; light table ").Append(SmokeLab.Tubes.TableNote)
               .Append("; ").Append(SmokeLab.Tubes.LumpNote).Append(")");
+            sb.Append("; the craft's own trail: ").Append(Climb.Report()).Append(Climb.Failed ? ", STOPPED after an error" : Riding ? ", riding" : "");
+            sb.Append("; blasts with no air round them ").Append(Airless.Told());
             return sb.ToString();
         }
     }
@@ -5542,7 +6287,7 @@ namespace SmokeLab
             HisCloud = cloud; HisDist = dist; HisFrame = Time.frameCount;
         }
         /// <summary>Whether this frame's picture may hold smoke: his clouds' pictures are copied only then.</summary>
-        internal bool AnySmoke { get { return !broken && HostOn && S != null && S.Enabled && S.Draw && (Windows.Count > 0 || S.OnePass && Tubes.Any && !Tubes.Failed); } }
+        internal bool AnySmoke { get { return !broken && HostOn && S != null && S.Enabled && S.Draw && (Windows.Count > 0 || S.OnePass && (Tubes.Any && !Tubes.Failed || Climb.Any) || Airless.Any); } }
 
         // (0.14.4) Natural Weather's clouds, the same way: laid on among the see-through things, their pictures handed to every
         // shader and taken back after them, before the air's smoke is laid on. Its Clouds.Laid (after its 0.8.0) says what it
@@ -5649,6 +6394,7 @@ namespace SmokeLab
         {
             if (cam == null) return;
             drawnAt = cam.transform.position; drawnTurn = cam.transform.rotation; drawnFrame = Time.frameCount;
+            VolumetricExplosions.Riders.Note();
             SetTake();
         }
 
@@ -5698,6 +6444,33 @@ namespace SmokeLab
             if (cam != null && Camera.current == cam) SmokeFlight.TakeHis(cam, taking ? takenCloud : null, taking ? takenDist : null);
         }
 
+#if DEV
+        SmokeDots dotsWhole; readonly Dictionary<Window, float> picTimes = new Dictionary<Window, float>();
+        /// <summary>(Development build, Tune.DotsBoth) Each frame's smoke drawn twice, by dots and whole (Tune.PicDots): the middle half of the one on the left of the screen, of the other on its right.
+        /// (session 614) DotsBoth 2: whole both times, computed over 3-D textures and drawn from the atlases (Tune.PicCard).</summary>
+        /// (DotsBoth 3: with the lines the smoke asks for, and with the screen's: Tune.PicCells.)
+        bool DrawBoth(SmokeFlight f, RenderTexture src, RenderTexture to)
+        {
+            float was = Tune.PicDots, wasCard = Tune.PicCard, wasCells = Tune.PicCells; bool lines = Tune.DotsBoth > 2.5f, cards = !lines && Tune.DotsBoth > 1.5f;
+            var dotsWas = f.Dots;
+            RenderTexture a = RenderTexture.GetTemporary(src.width, src.height, 0, src.format), b = RenderTexture.GetTemporary(src.width, src.height, 0, src.format), both = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+            bool drew = false;
+            try
+            {
+                Tune.PicDots = cards ? 0f : 1f; if (cards) Tune.PicCard = 1f;
+                picTimes.Clear(); foreach (var x in f.Windows) picTimes[x] = x.PicTime;
+                if (f.Draw(cam, src, a)) drew = true; else Graphics.Blit(src, a);
+                Tune.PicDots = lines ? 1f : 0f; if (cards) Tune.PicCard = 0f;
+                if (lines) { Tune.PicCells = 0f; f.Dots = dotsWhole ?? (dotsWhole = new SmokeDots()); float at; foreach (var x in f.Windows) if (picTimes.TryGetValue(x, out at)) x.PicTime = at; }
+                if (f.Draw(cam, src, b)) drew = true; else Graphics.Blit(src, b);
+                int w = src.width / 2, h = src.height;
+                Graphics.CopyTexture(a, 0, 0, w / 2, 0, w, h, both, 0, 0, 0, 0); Graphics.CopyTexture(b, 0, 0, w / 2, 0, w, h, both, 0, 0, w, 0);
+                if (drew) Graphics.Blit(both, to);
+            }
+            finally { Tune.PicDots = was; Tune.PicCard = wasCard; Tune.PicCells = wasCells; f.Dots = dotsWas; RenderTexture.ReleaseTemporary(a); RenderTexture.ReleaseTemporary(b); RenderTexture.ReleaseTemporary(both); }
+            return drew;
+        }
+#endif
         void OnRenderImage(RenderTexture src, RenderTexture dst)
         {
             var f = SmokeFlight.Instance;
@@ -5717,8 +6490,25 @@ namespace SmokeLab
             moved &= Tune.DrawnCamera > 0.5f;
             if (moved) t.SetPositionAndRotation(drawnAt, drawnTurn);
             bool drew = false;
-            try { drew = f.Draw(cam, src, dst); }
-            finally { if (moved) t.SetPositionAndRotation(at, turn); }
+            // (session 612) the blasts with no air round them over it all
+            RenderTexture mid = f.Airless.Any ? RenderTexture.GetTemporary(src.width, src.height, 0, src.format) : null;
+            try
+            {
+#if DEV
+                if (Tune.DotsBoth > 0.5f) drew = DrawBoth(f, src, mid != null ? mid : dst); else
+#endif
+                drew = f.Draw(cam, src, mid != null ? mid : dst);
+                if (mid != null)
+                {
+                    if (f.DrawAirless(cam, drew ? mid : src, dst)) drew = true;
+                    else if (drew) Graphics.Blit(mid, dst);
+                }
+            }
+            finally
+            {
+                if (moved) t.SetPositionAndRotation(at, turn);
+                if (mid != null) RenderTexture.ReleaseTemporary(mid);
+            }
             if (!drew) Graphics.Blit(src, dst);
         }
     }

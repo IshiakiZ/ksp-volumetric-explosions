@@ -1,0 +1,23 @@
+// What a level's pressure leaves over, the mean over the eight cells of each of the coarser level's, four of these to a texel (mg4.glsl): mg_residual.comp's MODE 1, times four for the
+// coarser cells' size squared.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "mg4.glsl"
+layout(rgba16f, binding = 0) uniform writeonly image3D oR;
+vec4 residual4(ivec3 t) {
+    if (outsideT(t)) return vec4(0.0);
+    vec4 bc = texelFetch(uBeta, t, 0);
+    if (bc.x + bc.y + bc.z + bc.w <= 0.0) return vec4(0.0);
+    vec4 pc = pAt4(t), sum, wsum;
+    stencil4(t, bc, pc, sum, wsum);
+    return step(vec4(1e-30), bc) * (texelFetch(uRhs, t, 0) - (sum - wsum * pc));
+}
+void main() {
+    ivec3 T = ivec3(gl_GlobalInvocationID);
+    if (8 * T.x >= uLN.x || 2 * T.y >= uLN.y || 2 * T.z >= uLN.z) return;
+    vec4 a = vec4(0.0), b = vec4(0.0);
+    for (int k = 0; k < 4; k++) {
+        ivec3 t = 2 * T + ivec3(0, k & 1, k >> 1);
+        a += residual4(t); b += residual4(t + ivec3(1, 0, 0));
+    }
+    imageStore(oR, T, 0.5 * vec4(a.x + a.y, a.z + a.w, b.x + b.y, b.z + b.w));
+}

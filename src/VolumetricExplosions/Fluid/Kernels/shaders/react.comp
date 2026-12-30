@@ -10,6 +10,8 @@ layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
 #include "spray.glsl"
 #include "taken.glsl"
 #include "seamheld.glsl"
+#include "skin.glsl"
+uniform sampler3D uStir;        // (p265) how fast the air's own small eddies turn, r, m/s, a wind cell each (sgs.comp)
 uniform sampler3D uVelStart;    // the wind as this step began, before its carrying: in those boxes as taken
 // (the divergence of that wind in wind cell c, 1/s, as divergence.comp finds it: a far face this cell keeps in w)
 float startDiv(ivec3 c) {
@@ -54,11 +56,16 @@ uniform float uEvap;        // 1/s loss of droplets (rain-out of the coarse spra
 uniform float uOxy;
 uniform float uDustFall;    // dust over what hangs falls out, the heavier the load the faster: g/kg times seconds (0 = never)
 uniform float uDustHang;    // the load of dust fine enough to hang, g/kg: that much does not fall
+// ((0.14.4), Tune.WindDust) Loose ground gives its dust to the wind that goes over it, in the cells lying on it: x how much, g/kg a
+// second for each (m/s)^3 (0: this ground gives none; under 0: the sea, its spray); y the least wind that lifts any, m/s, in air at the air's own warmth; z the
+// most a cell takes, g/kg; w how far the wind strays from the grid's in gusts and the ground in how loose it lies.
+uniform vec4 uRaise;
 uniform float uDropFall;    // (p169e) a blast at sea's spray over what hangs falls back as rain, as dust does: g/kg times seconds (0 = never)
 uniform float uDropHang;    // (p169e) the load of its drops fine enough to hang, g/kg
 uniform sampler3D uSprayD;  // (p173, Tune.SeaParts) a blast at sea's drops in the window's air cells (spraysmooth.comp): y the mist they shed, kg/s
 uniform vec4 uSprayMist;    // x 1: there are some, y g/kg a kg of it makes in an air cell (1000 over the air's mass in one),
-                            // z (p225) 1: they are an explosive's earth (sprayparts.comp), what they shed the air's dust
+                            // z (p225) 1: they are an explosive's earth (sprayparts.comp), what they shed the air's dust, w ((2026-12-29), Tune.SeaPartsWet) how fast
+                            // the drops wet the air they fall through, 1/s for each m2 of light their faces stop in a cell (uSprayD's x)
 uniform vec4 uSpall;        // (since session 295) w 1: the shock's white disc on the sea (below), x how wide, m, y how high its
                             // layer, m, z its load, g/kg
 uniform float uSootOx;      // 1/s soot burn-out in hot oxygen-rich gas
@@ -228,9 +235,13 @@ float roundHalf(float x, float r) {
     float lo = floor(x / s) * s;
     return x - lo > r * s ? lo + s : lo;
 }
+#define IDLE_OF g
+#include "idle.glsl"
+uniform float uBare;            // (session 614, Tune.ReactBare) 1 = cool air with nothing in it to burn is handed on after the mixing
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(c, uM))) return;
+    if (idleCube(c / 4)) return;
     vec3 uvw = (vec3(c) + 0.5) / vec3(uM);
     if (texture(uSolid, uvw).r > 0.5) {
         // Solid: nothing lives here. But the advection of smoke and heat knows nothing of solid cells, and a cell lying on
@@ -265,7 +276,8 @@ void main() {
             return;
         }
     }
-    if (uHoldOn > 0.5) {
+    // ((session 614) in a block where the hold changed nothing there is nothing to take back)
+    if (uHoldOn > 0.5 && dot(abs(texelFetch(uHDA, c / 4, 0)) + abs(texelFetch(uHDB, c / 4, 0)), vec4(1.0)) > 0.0) {
         ivec3 hb = c / 4;
         float w0 = uTAmb / max(uTAmb + A.x, 0.25 * uTAmb);      // (p223: per kilogram to per volume, as holdsum.comp)
         vec2 fb0 = A.yz;                                        // (p223, HoldCap 2 and 3: the fuel and burnt before it)
@@ -328,7 +340,9 @@ void main() {
     }
     float S = 0.0;
     float grown = 1.0;          // the room this cell's gas has grown to in this step, by the made sources so far
-    for (int i = 0; i < uNumEm; i++) {
+    // ((session 614) none of them reaches into a block busy.comp found none in: four in five of a blast's cells asked each source)
+    int near = uBusyOn > 0.5 && busyBits(c / 4) < 256 ? 0 : uNumEm;
+    for (int i = 0; i < near; i++) {
         vec3 v; float w = emWeight(i, P, v);
         // (A burning pool lies on the ground it has. As a level disc at the highest ground near the wreck's middle
         // it hung a cell over the ground under most of itself, wherever that ground was uneven: a fire on a
@@ -470,6 +484,25 @@ void main() {
         }
         S += vol * w;
     }
+    // ((0.14.4), Tune.WindDust) What the wind lifts off loose ground: sand set hopping by a wind over its threshold knocks the
+    // fine dust out of the ground, the more of it the harder it blows, as the cube of the wind's speed: White's rule for the
+    // sand, (1 + ut/u)(1 - ut^2/u^2) u^3 of the wind's pull on the ground, and a share of it for the dust. By the kilogram of
+    // the air it goes into, so the air's weight drops out, but for the threshold, which is higher in thin air.
+    // ((session 624) x under 0: the sea, that gives its spray by the same rule)
+    if (uRaise.x != 0.0) {
+        ivec3 under = c - ivec3(0, 1, 0);
+        bool lies = under.y < 0 && uGround == 1;
+        if (under.y >= 0) lies = texture(uSolid, (vec3(under) + 0.5) / vec3(uM)).r > 0.5;
+        if (lies) {
+            vec3 pw = (vec3(c) + 0.5) * vec3(uN) / vec3(uM);
+            vec3 wind = velOwn(vec3(pw.x, floor(pw.y) + 0.5, pw.z));
+            float gust = 1.0 + uRaise.w * vnoise(P / (4.0 * uH) + vec3(3.7, 0.0, 8.1)).x;
+            float U = length(wind.xz) * gust, Ut = uRaise.y * sqrt(max(uTAmb + A.x, 0.5 * uTAmb) / uTAmb);
+            float lifts = abs(uRaise.x) * (U + Ut) * max(U * U - Ut * Ut, 0.0), has = uRaise.x > 0.0 ? B.w : B.z;
+            if (lifts > 0.0 && has < uRaise.z) has = uRaise.z - (uRaise.z - has) * exp(-lifts * uDt / uRaise.z);
+            if (uRaise.x > 0.0) B.w = has; else B.z = has;
+        }
+    }
     // The mixing by the eddies a wind cell cannot hold (mix.comp). Before T0, the temperature the swelling below is
     // reckoned from: what was swapped is volume for volume, the kilograms have changed places already, every cell
     // still fills its own room and nothing swells or shrinks by it. (Reckoned as gas that cools where it is, the
@@ -499,6 +532,18 @@ void main() {
         float wz = texture(uVel, (pv + OFF[1]) / vec3(uN)).y;
         A.x -= uStrat * wz * uDt;
         A.w = max(A.w - envQ * dlnq * wz * uDt, -envQ);
+    }
+    // (session 614, Tune.ReactBare) Four in five of the cells worked on in a blast hold clear or merely smoky air (react_empty.py). In air within ten
+    // kelvins of the rest, with no fuel, no drops, no more dust than hangs and room for its damp, nothing burns, glows, falls or condenses: it is done.
+    if (uBare > 0.5 && uBusyOn > 0.5 && abs(A.x) < 10.0 && A.y < 1e-6 && B.z < 1e-6 && (uDustFall <= 0.0 || B.w <= uDustHang) && S == 0.0 && grown == 1.0) {
+        if (uMoist < 0.5 || max(envQ + A.w, 0.0) <= qsatP(uTAmb + A.x + envT, envP)) {
+            B.z *= exp(-uEvap * uDt);
+            if (uZRef > 0.0) { A.x = roundHalf(A.x, chance(c, 0)); A.w = roundHalf(A.w, chance(c, 1)); }
+            imageStore(ioA, c, toHalf(A, c, 6));
+            imageStore(ioB, c, toHalf(B, c, 7));
+            imageStore(oS, c, vec4(0.0));
+            return;
+        }
     }
     float T0 = uTAmb + A.x, T = T0;
     // Diffusion flame: fuel burns only with the fresh air actually mixed into this cell.
@@ -558,7 +603,9 @@ void main() {
         float kf = kirOf(A, B, wOwn);
         // the velocity cell radiates as a surface, sigma T^4 on its open face; each of its smoke cells gives its share
         float rho = uRhoAmb * uTAmb / T;
-        k4 += wOwn * uRad * 5.67e-8 * length(o) * (1.0 - exp(-kc * uH)) * (kf / max(kc, 1e-6)) * own / (rho * 1100.0 * hf * float(R));
+        float face = 1.0;                                       // (p265: by its skin's heat, not by its own)
+        if (uSkin.x > 0.0 && uSkin.w > 0.5) { face = skinOf(Tp, texture(uStir, (vec3(c) + 0.5) / vec3(uM)).r, kc); face *= face; face *= face; }
+        k4 += face * wOwn * uRad * 5.67e-8 * length(o) * (1.0 - exp(-kc * uH)) * (kf / max(kc, 1e-6)) * own / (rho * 1100.0 * hf * float(R));
     }
     if (Tp > uTAmb + 1e-3) {
         // it is the cell's own gas that cools, from its own temperature; the cell loses the same share of its excess
@@ -597,8 +644,14 @@ void main() {
     // and dries or keeps by its own state (above, next step).
     // (p225, uSprayMist.z: an explosive's earth: the fines its clods shed and splash up are the air's dust, which falls out)
     if (uSprayMist.x > 0.5) {
-        float shed = max(texelFetch(uSprayD, c * textureSize(uSprayD, 0) / uM, 0).y, 0.0) * uDt * uSprayMist.y;
+        vec4 laid = max(texelFetch(uSprayD, c * textureSize(uSprayD, 0) / uM, 0), vec4(0.0));
+        float shed = laid.y * uDt * uSprayMist.y;
         if (uSprayMist.z > 0.5) B.w += shed; else B.z += shed;
+        // ((2026-12-29) and the air they fly through takes up water from their faces, laid.x, until it holds what it can at the heat that leaves it: want, by the slope of the saturation there)
+        if (uSprayMist.w > 0.0) {
+            float qs = qsatP(T + envT, envP), want = max(qs - max(envQ + A.w, 0.0), 0.0) / (1.0 + 0.16 * qs), dq = want * (1.0 - exp(-uSprayMist.w * laid.x * uDt));
+            A.w += dq; T -= 2.488 * dq;
+        }
     }
     B.z *= exp(-uEvap * uDt);
     // Dust falls out, the coarse first. What a collapse or a blow on the ground throws up is of every size at once, and

@@ -2091,7 +2091,7 @@ namespace VolumetricExplosions
             t.Append(" ").Append(count).Append(" puffs, ").Append(time.ToString("F2")).Append(" s old, shown ").Append(Shown);
             t.Append(", sun ").Append(sunR.ToString("F3")).Append(" ").Append(sunG.ToString("F3")).Append(" ").Append(sunB.ToString("F3"));
             t.Append(" (hidden ").Append(sunHidden.ToString("F2")).Append(", day ").Append(daylight.ToString("F2")).Append(", up ").Append(sunUp).Append(")");
-            if (boxMaterial != null)
+            if (boxMaterial != null && boxMaterial.HasProperty("_VolSun") && boxMaterial.HasProperty(fireWasSizeNote))
             {
                 t.Append(", drawn with sun ").Append(boxMaterial.GetVector("_VolSun").ToString("F3"));
                 t.Append(", sun's-eye ").Append(boxMaterial.GetVector("_VolSunMapAlong").w.ToString("F0"));

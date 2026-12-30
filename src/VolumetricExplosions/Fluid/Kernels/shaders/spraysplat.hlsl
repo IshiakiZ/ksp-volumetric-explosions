@@ -104,7 +104,7 @@ VOut vert(uint id : SV_VertexID)
     float3 w3 = float3(off.x == 1 ? f.x : 1.0 - f.x, off.y == 1 ? f.y : 1.0 - f.y, off.z == 1 ? f.z : 1.0 - f.z);
     float w = w3.x * w3.y * w3.z;
     float live = P.w > 0.0 ? 1.0 : 0.0;
-    float m = V.w * live;
+    float m = abs(V.w) * live;                                  // (2026-12-29: under 0 what has splashed up again)
     float mist = spread ? (here ? (S.x + S.y) * uSplatK.x : 0.0) : (S.x + S.y) * uSplatK.x / (float)nPath;
     if (!here && !spread && !(mist > 0.0)) return o;
     float ext = live * uSplatK.z * 1.5 * m / (uSplatK.y * max(P.w, 1e-6));

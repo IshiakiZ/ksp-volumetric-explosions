@@ -34,6 +34,14 @@ namespace SmokeLab
 
         public Atlas[] Mip;              // coarser levels, built by Kernels.BuildMips
 
+        /// <summary>(session 614) The last change of what this volume holds: a number no other change has. It goes with the picture (SwapWith).</summary>
+        public int Drawn;
+        static int drawings;
+        public void Changed() { Drawn = ++drawings; }
+        /// <summary>(session 614) The volume as a real 3-D texture, where a compute program reads it, and the change it was laid from (Volumes.cs).</summary>
+        public RenderTexture Solid;
+        public int SolidFrom = -1;
+
         public int Width { get { return Tiles * X; } }
         public int Height { get { return Rows * Y; } }
         public Vector4 Dim { get { return new Vector4(X, Y, Z, Tiles); } }
@@ -113,6 +121,7 @@ namespace SmokeLab
             spare.Clear(); spareCount = 0; spareBytes = 0;
             recipe.Clear(); asks.Clear(); asksCount = 0; asksFrame = -1;      // (p215: a new scene starts its own)
             SpareLimit = -1;                                                  // (p251: and the guard reads the card afresh)
+            Volumes.FreeSpare();
         }
 
         RenderTexture Make()
@@ -176,7 +185,7 @@ namespace SmokeLab
             if (asksCount >= 12) { var r = recipe; recipe = asks; asks = r; }
             asks.Clear(); asksCount = 0;
         }
-        static long BytesOf(int width, int height, RenderTextureFormat format)
+        internal static long BytesOf(int width, int height, RenderTextureFormat format)
         {
             int bpp = format == RenderTextureFormat.ARGBFloat ? 16 : format == RenderTextureFormat.ARGBHalf ? 8 : format == RenderTextureFormat.RGFloat ? 8
                     : format == RenderTextureFormat.RGHalf ? 4 : format == RenderTextureFormat.RFloat ? 4 : format == RenderTextureFormat.RHalf ? 2 : format == RenderTextureFormat.R8 ? 1 : 8;
@@ -212,6 +221,7 @@ namespace SmokeLab
             RenderTexture.active = Tex;
             GL.Clear(false, true, c);
             RenderTexture.active = old;
+            Changed();
             if (Mip != null) foreach (var m in Mip) m.Clear(c);
         }
 
@@ -252,10 +262,12 @@ namespace SmokeLab
         public void SwapWith(Atlas other)
         {
             var t = Tex; Tex = other.Tex; other.Tex = t;
+            int d = Drawn; Drawn = other.Drawn; other.Drawn = d;
         }
 
         public void Release()
         {
+            Volumes.Let(this);
             if (Tex != null)
             {
                 // kept for the next volume of the same make, up to two windows' worth
@@ -282,11 +294,64 @@ namespace SmokeLab
         }
     }
 
+    /// <summary>(session 614, development builds) The processor's time from one mark to the next, added up by the mark's name (Lab.Proc): each pass marks its own end,
+    /// so that what is set on it counts as its own, and the parts of a frame mark where they begin.</summary>
+    public static class Proc
+    {
+#if DEV
+        public static bool On;
+        static long last;
+        static readonly Dictionary<string, double[]> sums = new Dictionary<string, double[]>();
+        public static string Part = "";
+        public static string Say(int frames)
+        {
+            var l = new List<KeyValuePair<string, double[]>>(sums); l.Sort((a, b) => b.Value[0].CompareTo(a.Value[0]));
+            var s = new System.Text.StringBuilder(); double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency / Math.Max(frames, 1);
+            foreach (var kv in l) s.Append(kv.Key).Append(" | ").Append((kv.Value[0] * k).ToString("F4")).Append(" | ").Append((kv.Value[1] / Math.Max(frames, 1)).ToString("F2")).Append('\n');
+            sums.Clear(); return s.ToString();
+        }
+#endif
+        /// <summary>What went before is nobody's: a part of the frame's work begins.</summary>
+        [System.Diagnostics.Conditional("DEV")]
+        public static void From(string part)
+        {
+#if DEV
+            if (!On) return;
+            Part = part; last = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
+        }
+        [System.Diagnostics.Conditional("DEV")]
+        public static void Mark(string what)
+        {
+#if DEV
+            if (!On) return;
+            string key = Part + " / " + what; double[] a;
+            if (!sums.TryGetValue(key, out a)) sums[key] = a = new double[2];
+            long now = System.Diagnostics.Stopwatch.GetTimestamp(); a[0] += now - last; a[1] += 1; last = System.Diagnostics.Stopwatch.GetTimestamp();
+#endif
+        }
+    }
+
     /// <summary>One kernel: a material on one of the bundle's shaders, drawn as a full-screen triangle into atlases.</summary>
     public sealed class Kernel
     {
         public readonly Material Mat;
         public readonly string Name;
+        /// <summary>(session 614) The same kernel as a compute program over real 3-D textures, where one is packed (pack.py's CARD), and whether
+        /// this kernel runs as that now: told by Way, before anything is set on it for a run.</summary>
+        public ComputeShader Cs;
+        bool card;
+        public bool CsReady;                       // (every texture it names has been set once)
+        /// <summary>(session 614) Which of a volume's coarser levels the compute program reads, a bit each from the first: the others are not laid into 3-D textures for it.</summary>
+        public int Levels = -1;
+        public bool Way(bool computed)
+        {
+            bool to = computed && Cs != null; Kernel last = null;
+            if (to && (!lastOn.TryGetValue(Cs, out last) || !ReferenceEquals(last, this))) lastOn[Cs] = this;       // (a compute program is one for all passes of its name: another's values are on it)
+            if (to != card || to && !ReferenceEquals(last, this)) { card = to; Forget(); }
+            return card;
+        }
+        static readonly Dictionary<ComputeShader, Kernel> lastOn = new Dictionary<ComputeShader, Kernel>();
         // (up to 8 volumes at once, Direct3D 11's targets: p205's holdsum.comp writes five, session 405; with four arrays here
         // its fifth threw in Run and stopped the simulated air, session 404)
         static readonly RenderBuffer[][] buffers = { null, new RenderBuffer[1], new RenderBuffer[2], new RenderBuffer[3], new RenderBuffer[4],
@@ -301,23 +366,63 @@ namespace SmokeLab
 
         // Property ids are looked up once per name: no strings are built while the game runs (that would feed the
         // garbage collector every frame, and a collection is a visible hitch).
-        sealed class TexIds { public int Tex, Dim, Wrap; public string WrapName; public int[] MipTex = new int[Kernels.Mips - 1], MipDim = new int[Kernels.Mips - 1]; public string[] MipName = new string[Kernels.Mips - 1]; }
+        // (session 614) And what is set on the pass is kept beside them: a value, a volume or a picture is handed to the engine only where it is
+        // another than the one there. Most of what a pass is given is what it was given the last time, and a value handed over costs the
+        // processor 70 ns, a volume with its coarser levels 900 (Lab.SetCost): more than half of what the smoke cost it.
+        sealed class Slot { public int Id; public Vector4 V; public Texture T; public bool Set; }
+        sealed class TexIds
+        {
+            public int Tex, Dim, Wrap; public string WrapName; public int[] MipTex = new int[Kernels.Mips - 1], MipDim = new int[Kernels.Mips - 1]; public string[] MipName = new string[Kernels.Mips - 1];
+            public Texture On; public Vector4 DimOn; public float WrapOn; public Texture[] MipOn = new Texture[Kernels.Mips - 1]; public Vector4[] MipDimOn = new Vector4[Kernels.Mips - 1];
+            public void Forget() { On = null; DimOn = Vector4.zero; WrapOn = -1f; for (int i = 0; i < MipOn.Length; i++) { MipOn[i] = null; MipDimOn[i] = Vector4.zero; } }
+        }
+        /// <summary>(session 614) Nothing is taken as set any more: its material was put back as it was made, or it runs the other way from here on.</summary>
+        public void Forget()
+        {
+            foreach (var s in ids.Values) { s.Set = false; s.T = null; }
+            foreach (var s in intIds.Values) { s.Set = false; s.T = null; }
+            foreach (var x in texIds.Values) x.Forget();
+        }
+        /// <summary>(for tests, Tune.SetAll 1) Everything handed over each time, as until session 614.</summary>
+        public static bool SetAll;
+        static bool Same(Vector4 a, Vector4 b) { return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w; }
         readonly Dictionary<string, TexIds> texIds = new Dictionary<string, TexIds>();
-        readonly Dictionary<string, int> ids = new Dictionary<string, int>(), intIds = new Dictionary<string, int>();
+        readonly Dictionary<string, Slot> ids = new Dictionary<string, Slot>(), intIds = new Dictionary<string, Slot>();
         static readonly int outDim = Shader.PropertyToID("uOutDim_f");
 
-        int Id(string name)
+        Slot Id(string name)
         {
-            int id;
-            if (!ids.TryGetValue(name, out id)) ids[name] = id = Shader.PropertyToID(name);
-            return id;
+            Slot s;
+            if (!ids.TryGetValue(name, out s)) ids[name] = s = new Slot { Id = Shader.PropertyToID(name) };
+            return s;
         }
-        int IntId(string name)
+        Slot IntId(string name)
         {
-            int id;
-            if (!intIds.TryGetValue(name, out id)) intIds[name] = id = Shader.PropertyToID(name + "_f");
-            return id;
+            Slot s;
+            if (!intIds.TryGetValue(name, out s)) intIds[name] = s = new Slot { Id = Shader.PropertyToID(name + "_f") };
+            return s;
         }
+        Kernel One(Slot s, string name, float v)
+        {
+            if (JitterMask != 0) v = J(name, s.Id, v);
+            if (s.Set && s.V.x == v && !Watched && !SetAll) return this;
+            s.V.x = v; s.Set = true; SetF(s.Id, v);
+            if (Fixed != null) Held(s.Id, name, null, new Vector4(v, 0f, 0f, 0f));
+            if (Watch && Watched) Saw(name, s.Id, new Vector4(v, 0f, 0f, 0f), null);
+            return this;
+        }
+        Kernel Four(Slot s, string name, Vector4 v)
+        {
+            if (JitterMask != 0) v = J(name, s.Id, v);
+            if (s.Set && Same(s.V, v) && !Watched && !SetAll) return this;
+            s.V = v; s.Set = true; SetV(s.Id, v);
+            if (Fixed != null) Held(s.Id, name, null, v);
+            if (Watch && Watched) Saw(name, s.Id, v, null);
+            return this;
+        }
+
+        void SetF(int id, float v) { if (card) Cs.SetFloat(id, v); else Mat.SetFloat(id, v); }
+        void SetV(int id, Vector4 v) { if (card) Cs.SetVector(id, v); else Mat.SetVector(id, v); }
 
         /// <summary>Bind a volume as an input: its picture, its shape, its edge behaviour, and its mip levels if it has them.</summary>
         public Kernel Tex(string name, Atlas a)
@@ -332,27 +437,33 @@ namespace SmokeLab
                     t.MipDim[i] = Shader.PropertyToID(name + "_m" + (i + 1) + "_dim_f");
                     t.MipName[i] = name + "_m" + (i + 1);
                 }
-                texIds[name] = t;
+                t.Forget(); texIds[name] = t;
             }
-            Mat.SetTexture(t.Tex, a.Tex);
-            Mat.SetVector(t.Dim, J(name, t.Dim, a.Dim));
+            Keep(name, a, null);
+            bool all = SetAll || Watched || JitterMask != 0;                     // (each handed over whatever is there)
+            Texture on = card ? Volumes.Of(a) : a.Tex;                           // (asked for each time: what the volume holds may be new)
+            if (all || !ReferenceEquals(t.On, on)) { t.On = on; if (card) Cs.SetTexture(0, t.Tex, on); else Mat.SetTexture(t.Tex, on); }
+            bool other = all;                                                    // (its shape or edges are not what they were)
+            if (all || !Same(t.DimOn, a.Dim)) { other = true; t.DimOn = a.Dim; SetV(t.Dim, J(name, t.Dim, a.Dim)); }
             // (p179b: turned too, ViewJitter 16; the name kept with the ids since 2026-12-23: built here for every volume bound,
             // it was a new string each time, a few hundred a step, most of the 50 KB of garbage a tick the steps made, session 600)
             float wrap = J(t.WrapName, t.Wrap, (float)a.Wrap);
-            Mat.SetFloat(t.Wrap, wrap);
-            if (Fixed != null)                                          // (p180)
+            if (all || t.WrapOn != wrap) { other = true; t.WrapOn = wrap; SetF(t.Wrap, wrap); }
+            if (a.Mip != null)
+                for (int i = 0; i < a.Mip.Length && i < t.MipTex.Length; i++)
+                {
+                    if (card && (Levels >> i & 1) == 0) continue;
+                    var lv = a.Mip[i]; on = card ? Volumes.Of(lv) : lv.Tex;
+                    if (all || !ReferenceEquals(t.MipOn[i], on)) { t.MipOn[i] = on; if (card) Cs.SetTexture(0, t.MipTex[i], on); else Mat.SetTexture(t.MipTex[i], on); }
+                    if (all || !Same(t.MipDimOn[i], lv.Dim)) { other = true; t.MipDimOn[i] = lv.Dim; SetV(t.MipDim[i], J(t.MipName[i], t.MipDim[i], lv.Dim)); }
+                }
+            if (Fixed != null && other)                                          // (p180)
             {
                 Held(t.Dim, name, " shape", a.Dim);
                 Held(t.Wrap, name, " edge mode", new Vector4(wrap, 0f, 0f, 0f));
                 if (a.Mip != null)
                     for (int i = 0; i < a.Mip.Length && i < t.MipTex.Length; i++) Held(t.MipDim[i], t.MipName[i], " shape", a.Mip[i].Dim);
             }
-            if (a.Mip != null)
-                for (int i = 0; i < a.Mip.Length && i < t.MipTex.Length; i++)
-                {
-                    Mat.SetTexture(t.MipTex[i], a.Mip[i].Tex);
-                    Mat.SetVector(t.MipDim[i], J(t.MipName[i], t.MipDim[i], a.Mip[i].Dim));
-                }
             if (Watch && Watched)
             {
                 Saw(name, t.Tex, a.Dim, a.Tex);
@@ -363,25 +474,40 @@ namespace SmokeLab
             return this;
         }
 
-        public Kernel Flat(string name, Texture t) { int id = Id(name); Mat.SetTexture(id, t); if (Watch && Watched) Saw(name, id, Vector4.zero, t); return this; }
+        [System.Diagnostics.Conditional("DEV")]
+        void Kind(string name, char k)
+        {
+#if DEV
+            kinds[name] = k;
+#endif
+        }
+        public Kernel Flat(string name, Texture t)
+        {
+            var s = Id(name); Kind(name, 't'); Keep(name, null, t);
+            if (Watched || SetAll || !s.Set || !ReferenceEquals(s.T, t)) { s.T = t; s.Set = true; if (card) Cs.SetTexture(0, s.Id, t); else Mat.SetTexture(s.Id, t); }
+            if (Watch && Watched) Saw(name, s.Id, Vector4.zero, t);
+            return this;
+        }
         /// <summary>Another volume in the place of one of a volume's coarser levels (after Tex has bound the volume itself):
         /// level is 1 for cells twice the size, 2 for four times, and so on.</summary>
         public Kernel LevelAs(string name, int level, Atlas a)
         {
             TexIds t;
             if (!texIds.TryGetValue(name, out t) || level < 1 || level > t.MipTex.Length) return this;
-            Mat.SetTexture(t.MipTex[level - 1], a.Tex);
-            Mat.SetVector(t.MipDim[level - 1], J(t.MipName[level - 1], t.MipDim[level - 1], a.Dim));
+            Keep(t.MipName[level - 1], a, null);
+            int at = level - 1; Texture on = card ? Volumes.Of(a) : a.Tex; t.MipOn[at] = on; t.MipDimOn[at] = a.Dim;
+            if (card) Cs.SetTexture(0, t.MipTex[at], on); else Mat.SetTexture(t.MipTex[at], on);
+            SetV(t.MipDim[at], J(t.MipName[at], t.MipDim[at], a.Dim));
             if (Fixed != null) Held(t.MipDim[level - 1], t.MipName[level - 1], " shape", a.Dim);     // (p180)
             if (Watch && Watched) Saw(t.MipName[level - 1], t.MipTex[level - 1], a.Dim, a.Tex);
             return this;
         }
-        public Kernel F(string name, float v) { int id = Id(name); v = J(name, id, v); Mat.SetFloat(id, v); if (Fixed != null) Held(id, name, null, new Vector4(v, 0f, 0f, 0f)); if (Watch && Watched) Saw(name, id, new Vector4(v, 0f, 0f, 0f), null); return this; }
-        public Kernel V(string name, Vector4 v) { int id = Id(name); v = J(name, id, v); Mat.SetVector(id, v); if (Fixed != null) Held(id, name, null, v); if (Watch && Watched) Saw(name, id, v, null); return this; }
-        public Kernel V(string name, Vector3 v) { int id = Id(name); var v4 = J(name, id, new Vector4(v.x, v.y, v.z, 0f)); Mat.SetVector(id, v4); if (Fixed != null) Held(id, name, null, v4); if (Watch && Watched) Saw(name, id, v4, null); return this; }
+        public Kernel F(string name, float v) { Kind(name, 'f'); return One(Id(name), name, v); }
+        public Kernel V(string name, Vector4 v) { Kind(name, 'v'); return Four(Id(name), name, v); }
+        public Kernel V(string name, Vector3 v) { Kind(name, 'v'); return Four(Id(name), name, new Vector4(v.x, v.y, v.z, 0f)); }
         /// <summary>An integer value: Unity materials carry floats, so the kernels read "name_f" and round.</summary>
-        public Kernel I(string name, int v) { int id = IntId(name); float f = J(name, id, (float)v); Mat.SetFloat(id, f); if (Fixed != null) Held(id, name, null, new Vector4(f, 0f, 0f, 0f)); if (Watch && Watched) Saw(name, id, new Vector4(f, 0f, 0f, 0f), null); return this; }
-        public Kernel I3(string name, int x, int y, int z) { int id = IntId(name); var v4 = J(name, id, new Vector4(x, y, z, 0f)); Mat.SetVector(id, v4); if (Fixed != null) Held(id, name, null, v4); if (Watch && Watched) Saw(name, id, v4, null); return this; }
+        public Kernel I(string name, int v) { Kind(name, 'i'); return One(IntId(name), name, (float)v); }
+        public Kernel I3(string name, int x, int y, int z) { Kind(name, 'w'); return Four(IntId(name), name, new Vector4(x, y, z, 0f)); }
 
         // ---- (p180, 2026-12-08) A release program's values packed in as constants (kgen's release.json, ReleaseValues.cs):
         // each value set on it is held against its constant, and one that differs (a test's Tune, a volume of another shape
@@ -519,6 +645,122 @@ namespace SmokeLab
         /// Repeat draws it over (p90). A small window's step costs by its passes, not its cells (METHOD.md 7zm).</summary>
         public static int Runs;
 
+        /// <summary>(development builds) What went by since the last pass's end was none of ours: the card waiting for the next to be handed to it, or the game's own.
+        /// Before SetPass, never between it and the draw: Unity forgets what it has set at a plugin's event, and the draw then hung the card (twice, 2026-12-28).</summary>
+        [System.Diagnostics.Conditional("DEV")]
+        static void Gap()
+        {
+#if DEV
+            if (CardParts.On) CardParts.After("waiting", 0);
+#endif
+        }
+        [System.Diagnostics.Conditional("DEV")]
+        static void StampOf(string name, int cells)
+        {
+#if DEV
+            if (CardParts.On) CardParts.After(name, cells);
+            if (Proc.On) Proc.Mark(name);
+#endif
+        }
+        /// <summary>(session 613, development builds) Every pass timed on the card's own clock while a test asks for it: CardParts.cs.</summary>
+        [System.Diagnostics.Conditional("DEV")]
+        void Stamp(int cells)
+        {
+#if DEV
+            if (CardParts.On) CardParts.After(Name, cells);
+            if (Proc.On) Proc.Mark(Name);
+            if (Verifying && !card) Verify();
+            if (CatchOf != null && !card && (Name == CatchOf || Name.StartsWith(CatchOf, StringComparison.Ordinal)) && CatchSkip-- <= 0) Catch();
+#endif
+        }
+#if DEV
+        /// <summary>(session 614, development builds) After each pass, whether its material holds the values and the volumes' shapes that are taken to be set on it (Slot):
+        /// how many were asked after, how many differed, and the last that did. (Of a picture the engine does not tell which one is set.)</summary>
+        public static bool Verifying; public static long Verified, Wrong; public static string WrongSaid = "";
+        void Verify()
+        {
+            foreach (var kv in ids) { var s = kv.Value; char k; kinds.TryGetValue(kv.Key, out k); if (s.Set && k != 't') Tell(kv.Key, k == 'f' ? Mat.GetFloat(s.Id) == s.V.x : Same(Mat.GetVector(s.Id), s.V)); }
+            foreach (var kv in intIds) { var s = kv.Value; char k; kinds.TryGetValue(kv.Key, out k); if (s.Set) Tell(kv.Key, k == 'i' ? Mat.GetFloat(s.Id) == s.V.x : Same(Mat.GetVector(s.Id), s.V)); }
+            foreach (var kv in texIds)
+            {
+                var t = kv.Value; if (ReferenceEquals(t.On, null)) continue;
+                Tell(kv.Key, Same(Mat.GetVector(t.Dim), t.DimOn) && Mat.GetFloat(t.Wrap) == t.WrapOn);
+                for (int i = 0; i < t.MipOn.Length; i++) if (!ReferenceEquals(t.MipOn[i], null)) Tell(t.MipName[i], Same(Mat.GetVector(t.MipDim[i]), t.MipDimOn[i]));
+            }
+        }
+        void Tell(string what, bool right) { Verified++; if (!right) { Wrong++; WrongSaid = Name + " " + what; } }
+        static string Mean(Texture x)
+        {
+            var r = UnityEngine.Rendering.AsyncGPUReadback.Request(x, 0, TextureFormat.RGBAFloat); r.WaitForCompletion(); if (r.hasError) return "error";
+            var d = r.GetData<float>(); var m = new double[4]; for (int i = 0; i < d.Length; i++) m[i & 3] += d[i]; return (4 * m[0] / d.Length).ToString("G4") + " " + (4 * m[1] / d.Length).ToString("G4") + " " + (4 * m[2] / d.Length).ToString("G4") + " " + (4 * m[3] / d.Length).ToString("G4");
+        }
+        /// <summary>(session 614, development builds) The next pass of this kernel (its name or how it begins), after so many of it, writes all it was
+        /// drawn from to CatchTo.txt and .bin: every value, volume and picture set on it, and what it is drawn into (Lab.Catch).</summary>
+        public static string CatchOf, CatchTo, CatchSaid = "";
+        public static int CatchSkip;
+        void Catch()
+        {
+            CatchOf = null;
+            var ci = System.Globalization.CultureInfo.InvariantCulture; var said = new System.Text.StringBuilder("kernel " + Name + "\n"); long at = 0;
+            using (var f = new System.IO.BinaryWriter(System.IO.File.Create(CatchTo + ".bin")))
+            {
+                System.Action<string, string, Texture, string> tex = (kind, name, t, more) =>
+                {
+                    if (t == null) { said.Append(kind).Append(' ').Append(name).Append(" none\n"); return; }
+                    bool whole = !(t is RenderTexture) || ((RenderTexture)t).format == RenderTextureFormat.ARGBFloat || ((RenderTexture)t).format == RenderTextureFormat.RFloat || ((RenderTexture)t).format == RenderTextureFormat.RGFloat;
+                    if (t.dimension != UnityEngine.Rendering.TextureDimension.Tex2D) { said.Append(kind).Append(' ').Append(name).Append(" not flat\n"); return; }
+                    var into = RenderTexture.GetTemporary(t.width, t.height, 0, whole ? RenderTextureFormat.ARGBFloat : RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                    var old = RenderTexture.active; Graphics.Blit(t, into); RenderTexture.active = into;
+                    var read = new Texture2D(t.width, t.height, whole ? TextureFormat.RGBAFloat : TextureFormat.RGBAHalf, false, true); read.ReadPixels(new Rect(0, 0, t.width, t.height), 0, 0, false);
+                    RenderTexture.active = old; RenderTexture.ReleaseTemporary(into); var raw = read.GetRawTextureData(); UnityEngine.Object.Destroy(read); f.Write(raw);
+                    said.Append(kind).Append(' ').Append(name).Append(' ').Append(t.width).Append(' ').Append(t.height).Append(' ').Append(t is RenderTexture ? ((RenderTexture)t).format.ToString() : t is Texture2D ? "t2_" + ((Texture2D)t).format : "other")
+                        .Append(' ').Append(whole ? 16 : 8).Append(' ').Append(at).Append(' ').Append((int)t.filterMode).Append(' ').Append((int)t.wrapMode).Append(more).Append('\n'); at += raw.LongLength;
+                };
+                System.Func<Vector4, string> V = v => " " + v.x.ToString("R", ci) + " " + v.y.ToString("R", ci) + " " + v.z.ToString("R", ci) + " " + v.w.ToString("R", ci);
+                foreach (var kv in volumesOn)
+                {
+                    tex("volume", kv.Key, kv.Value.Tex, V(kv.Value.Dim) + " " + kv.Value.Wrap);
+                    if (kv.Value.Mip != null) for (int i = 0; i < kv.Value.Mip.Length; i++) if (!volumesOn.ContainsKey(kv.Key + "_m" + (i + 1))) tex("volume", kv.Key + "_m" + (i + 1), kv.Value.Mip[i].Tex, V(kv.Value.Mip[i].Dim) + " 0");
+                }
+                foreach (var kv in ids)
+                {
+                    char k; kinds.TryGetValue(kv.Key, out k);
+                    if (k == 't') { Texture on; picturesOn.TryGetValue(kv.Key, out on); tex("picture", kv.Key, on, ""); }
+                    else said.Append("value ").Append(kv.Key).Append(k == 'f' ? " " + Mat.GetFloat(kv.Value.Id).ToString("R", ci) : V(Mat.GetVector(kv.Value.Id))).Append('\n');
+                }
+                foreach (var kv in intIds) { char k; kinds.TryGetValue(kv.Key, out k); said.Append("value ").Append(kv.Key).Append("_f").Append(k == 'i' ? " " + Mat.GetFloat(kv.Value.Id).ToString("R", ci) : V(Mat.GetVector(kv.Value.Id))).Append('\n'); }
+                said.Append("value uOutDim_f").Append(V(Mat.GetVector(outDim))).Append('\n');
+                tex("into", "out0", RenderTexture.active, "");
+            }
+            System.IO.File.WriteAllText(CatchTo + ".txt", said.ToString()); CatchSaid = Name + " " + (at >> 20) + " MB";
+        }
+        readonly Dictionary<string, char> kinds = new Dictionary<string, char>();
+        readonly Dictionary<string, Atlas> volumesOn = new Dictionary<string, Atlas>(); readonly Dictionary<string, Texture> picturesOn = new Dictionary<string, Texture>();
+#endif
+        [System.Diagnostics.Conditional("DEV")]
+        void Keep(string name, Atlas a, Texture t)
+        {
+#if DEV
+            if (a != null) volumesOn[name] = a; else picturesOn[name] = t;
+#endif
+        }
+        /// <summary>(session 613, development builds) What the passes from here on are for; how many cells, where it goes by them.</summary>
+        [System.Diagnostics.Conditional("DEV")]
+        public static void StampFor(string what, float cells = 0f)
+        {
+#if DEV
+            if (CardParts.On) CardParts.For = cells > 0f ? what + " " + cells.ToString("0.##") + " m" : what;
+#endif
+        }
+        /// <summary>(session 613, development builds) A frame of stamps begins; and: what came since the last stamp was not the smoke's.</summary>
+        [System.Diagnostics.Conditional("DEV")]
+        public static void StampFrame(bool begins)
+        {
+#if DEV
+            if (begins) CardParts.Frame(); else CardParts.Between();
+#endif
+        }
+
         /// <summary>(Tune.BoxTakes, session 384) Packed with box.hlsl's vertex program (pack.py's BOXED, Kernels.BoxedKernel): drawn
         /// over a box of the volume's cells (RunBox); Run draws it over all of them.</summary>
         public bool Boxed;
@@ -543,9 +785,73 @@ namespace SmokeLab
                 for (int i = 0; i < outs.Length; i++) b[i] = outs[i].Tex.colorBuffer;
                 Graphics.SetRenderTarget(b, o.Tex.depthBuffer);
             }
+            Gap();
             Mat.SetPass(0);
             Runs++;
             for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 6 * n.z, 1);
+            foreach (var o1 in outs) o1.Changed();
+            Stamp(outs[0].X);
+        }
+
+        /// <summary>(Tune.Busy, session 613) Packed with blocks.hlsl's vertex program (pack.py's BLOCKS, Kernels.BlocksKernel): drawn
+        /// over the blocks of cells a map marks (RunBlocks); Run draws it over all of the volume.</summary>
+        public bool Blocks;
+        static readonly int blockMap = Shader.PropertyToID("uBlockMap"), blockN = Shader.PropertyToID("uBlockN"), blockOut = Shader.PropertyToID("uBlockOut"), blockAt = Shader.PropertyToID("uBlockAt");
+
+        /// <summary>
+        /// (Tune.Busy, session 613) Draw into one to eight volumes of the same shape over the blocks marked in <paramref name="map"/>
+        /// only, each <paramref name="cells"/> of their cells a side; what is not marked is nothing in them after it, as this pass would
+        /// have written there. By the map's first channel, or its <paramref name="second"/>. Only for a kernel packed with blocks.hlsl's vertex program (Blocks).
+        /// </summary>
+        public void RunBlocks(Atlas map, int cells, Atlas[] outs, bool second = false)
+        {
+            var o = outs[0];
+            Mat.SetVector(outDim, o.Dim);
+            Mat.SetTexture(blockMap, map.Tex);
+            Keep("uBlockMap", map, null);
+            Mat.SetVector(blockN, new Vector4(map.X, map.Y, map.Z, map.Tiles));
+            Mat.SetVector(blockOut, new Vector4(o.Width, o.Height, o.X, o.Y));
+            Mat.SetVector(blockAt, new Vector4(cells, o.Tiles, o.Z, second ? 1f : 0f));
+            if (outs.Length == 1) Graphics.SetRenderTarget(o.Tex);
+            else
+            {
+                var b = buffers[outs.Length];
+                for (int i = 0; i < outs.Length; i++) b[i] = outs[i].Tex.colorBuffer;
+                Graphics.SetRenderTarget(b, o.Tex.depthBuffer);
+            }
+            GL.Clear(false, true, Color.clear);
+            Gap();
+            Mat.SetPass(0);
+            Runs++;
+            for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 6 * cells * map.X * map.Y * map.Z, 1);
+            foreach (var o1 in outs) o1.Changed();
+            Stamp(outs[0].X);
+        }
+        public void RunBlocks(Atlas map, int cells, Atlas a, Atlas b) { var o = Outs(a, b); RunBlocks(map, cells, o); Let(o); }
+        public void RunBlocks(Atlas map, int cells, Atlas a, Atlas b, Atlas c, bool second) { var o = Outs(a, b, c); RunBlocks(map, cells, o, second); Let(o); }
+        public void RunBlocks(Atlas map, int cells, Atlas a, Atlas b, Atlas c, Atlas d) { var o = Outs(a, b, c, d); RunBlocks(map, cells, o); Let(o); }
+
+        static readonly int piecesN = Shader.PropertyToID("uPieces"), pieceVol = Shader.PropertyToID("uPieceVol"), pieceOut = Shader.PropertyToID("uPieceOut");
+        /// <summary>
+        /// (session 614) Draw into two volumes round each of the pieces kParams holds (pieces.hlsl: rows 11 and 12, brands.comp's own), <paramref name="deep"/> the
+        /// slices the deepest of their boxes has, <paramref name="cell"/> the volume's cells' size. Nothing else of the volumes is touched. Only for a kernel packed
+        /// with that vertex program (pack.py PIECES).
+        /// </summary>
+        public void RunPieces(int count, int deep, float cell, Atlas first, Atlas second)
+        {
+            Mat.SetVector(outDim, first.Dim);
+            Mat.SetVector(piecesN, new Vector4(count, deep, cell, first.Tiles));
+            Mat.SetVector(pieceVol, new Vector4(first.X, first.Y, first.Z, 0f));
+            Mat.SetVector(pieceOut, new Vector4(first.Width, first.Height, 0f, 0f));
+            var b = buffers[2];
+            b[0] = first.Tex.colorBuffer; b[1] = second.Tex.colorBuffer;
+            Graphics.SetRenderTarget(b, first.Tex.depthBuffer);
+            Gap();
+            Mat.SetPass(0);
+            Runs++;
+            for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 6 * deep * count, 1);
+            first.Changed(); second.Changed();
+            Stamp(first.X);
         }
 
         // (2026-12-23) Run and RunBox with one to five volumes named take them in an array of their own, used again: through the
@@ -573,6 +879,7 @@ namespace SmokeLab
         public void Run(params Atlas[] outs)
         {
             if (Boxed) { RunBox(Vector3Int.zero, new Vector3Int(outs[0].X, outs[0].Y, outs[0].Z), outs); return; }
+            if (Blocks) Mat.SetVector(blockN, Vector4.zero);
             Mat.SetVector(outDim, outs[0].Dim);
             if (outs.Length == 1) Graphics.SetRenderTarget(outs[0].Tex);
             else
@@ -581,20 +888,55 @@ namespace SmokeLab
                 for (int i = 0; i < outs.Length; i++) b[i] = outs[i].Tex.colorBuffer;
                 Graphics.SetRenderTarget(b, outs[0].Tex.depthBuffer);
             }
+            Gap();
             Mat.SetPass(0);
             Runs++;
             for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1);
+            foreach (var o1 in outs) o1.Changed();
+            Stamp(outs[0].X);
         }
 
         /// <summary>Draw into two plain pictures of one size at once.</summary>
         public void RunFlat(RenderTexture first, RenderTexture second)
         {
+            if (card) { Compute(first, second, first.width, first.height); return; }
             var b = buffers[2];
             b[0] = first.colorBuffer; b[1] = second.colorBuffer;
             Graphics.SetRenderTarget(b, first.depthBuffer);
+            Gap();
             Mat.SetPass(0);
             Runs++;
             for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1);
+            Stamp(first.width);
+        }
+
+        internal static readonly int to0 = Shader.PropertyToID("kTo0"), to1 = Shader.PropertyToID("kTo1");
+        /// <summary>(session 614) The compute program run over the first w x h pixels of two plain pictures, what it reads laid into its 3-D
+        /// textures first. A picture it may not write into (not made by Volumes.Picture) is written by way of one it may.</summary>
+        void Compute(RenderTexture first, RenderTexture second, int w, int h)
+        {
+            Graphics.SetRenderTarget(null);                                  // (nothing is bound to be drawn into that it reads or writes)
+            Proc.Mark("the picture's values set");
+            Gap(); Volumes.Flush(); StampOf("volumes", w);
+            bool able = first.enableRandomWrite && second.enableRandomWrite;
+            RenderTexture a = able ? first : Volumes.Picture(first.width, first.height), b = able ? second : Volumes.Picture(first.width, first.height);
+            Cs.SetVector(outDim, new Vector4(w, h, 1f, 1f));
+            Cs.SetTexture(0, to0, a); Cs.SetTexture(0, to1, b);
+            Runs++;
+            Gap();
+            for (int i = 0; i < Repeat; i++) Cs.Dispatch(0, (w + 7) / 8, (h + 7) / 8, 1);
+            if (!able)
+            {
+                Graphics.CopyTexture(a, 0, 0, 0, 0, w, h, first, 0, 0, 0, 0); Graphics.CopyTexture(b, 0, 0, 0, 0, w, h, second, 0, 0, 0, 0);
+                RenderTexture.ReleaseTemporary(a); RenderTexture.ReleaseTemporary(b);
+            }
+            StampOf(Name + "_card", w);
+#if DEV
+            if (CatchOf == "card")
+            {
+                CatchOf = null; CatchSaid = Name + " " + w + "x" + h + " into " + first.width + "x" + first.height + " able " + able + ": " + Mean(first) + " | " + Mean(second) + " | made " + first.IsCreated() + " " + first.format;
+            }
+#endif
         }
 
         /// <summary>
@@ -604,25 +946,41 @@ namespace SmokeLab
         /// </summary>
         public void RunFlat(RenderTexture first, RenderTexture second, Rect part)
         {
+            if (card && part.x == 0f && part.y == 0f) { Compute(first, second, (int)part.width, (int)part.height); return; }
             var b = buffers[2];
             b[0] = first.colorBuffer; b[1] = second.colorBuffer;
             Graphics.SetRenderTarget(b, first.depthBuffer);
             GL.Viewport(part);
+            Gap();
             Mat.SetPass(0);
             Runs++;
             for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1);
+            Stamp(first.width);
             GL.Viewport(new Rect(0f, 0f, first.width, first.height));
         }
 
         /// <summary>(p173) Draw into three plain pictures of one size at once (a blast at sea's drops, sprayparts.comp).</summary>
+        public void RunFlat(RenderTexture first, RenderTexture second, RenderTexture third, RenderTexture fourth)
+        {
+            var b = buffers[4];
+            b[0] = first.colorBuffer; b[1] = second.colorBuffer; b[2] = third.colorBuffer; b[3] = fourth.colorBuffer;
+            Graphics.SetRenderTarget(b, first.depthBuffer);
+            Gap();
+            Mat.SetPass(0);
+            Runs++;
+            for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1);
+            Stamp(first.width);
+        }
         public void RunFlat(RenderTexture first, RenderTexture second, RenderTexture third)
         {
             var b = buffers[3];
             b[0] = first.colorBuffer; b[1] = second.colorBuffer; b[2] = third.colorBuffer;
             Graphics.SetRenderTarget(b, first.depthBuffer);
+            Gap();
             Mat.SetPass(0);
             Runs++;
             for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1);
+            Stamp(first.width);
         }
 
         /// <summary>(p173) Draw <paramref name="count"/> points into one to four volumes of the same shape, each put where its
@@ -638,9 +996,12 @@ namespace SmokeLab
                 for (int i = 0; i < outs.Length; i++) b[i] = outs[i].Tex.colorBuffer;
                 Graphics.SetRenderTarget(b, outs[0].Tex.depthBuffer);
             }
+            Gap();
             Mat.SetPass(0);
             Runs++;
             Graphics.DrawProceduralNow(MeshTopology.Points, count, 1);
+            foreach (var o1 in outs) o1.Changed();
+            Stamp(outs[0].X);
         }
 
         /// <summary>(p226) Draw <paramref name="vertices"/> vertices as triangles into two plain pictures of one size at once, each
@@ -651,9 +1012,11 @@ namespace SmokeLab
             var b = buffers[2];
             b[0] = first.colorBuffer; b[1] = second.colorBuffer;
             Graphics.SetRenderTarget(b, first.depthBuffer);
+            Gap();
             Mat.SetPass(0);
             Runs++;
             Graphics.DrawProceduralNow(MeshTopology.Triangles, vertices, 1);
+            Stamp(first.width);
         }
 
         /// <summary>(p235b) Draw <paramref name="vertices"/> vertices as triangles into one plain picture, each put where its vertex
@@ -662,18 +1025,22 @@ namespace SmokeLab
         public void RunTris(int vertices, RenderTexture target)
         {
             Graphics.SetRenderTarget(target);
+            Gap();
             Mat.SetPass(0);
             Runs++;
             Graphics.DrawProceduralNow(MeshTopology.Triangles, vertices, 1);
+            Stamp(target.width);
         }
 
         /// <summary>Draw into a plain picture (the on-screen pass).</summary>
         public void RunFlat(RenderTexture target)
         {
             Graphics.SetRenderTarget(target);
+            Gap();
             Mat.SetPass(0);
             Runs++;
             for (int i = 0; i < Repeat; i++) Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1);
+            Stamp(target.width);
         }
     }
 
@@ -689,8 +1056,35 @@ namespace SmokeLab
             var bundle = AssetBundle.LoadFromFile(bundlePath);
             if (bundle == null) throw new Exception("the kernel bundle could not be loaded: " + bundlePath);
             foreach (var s in bundle.LoadAllAssets<Shader>()) shaders[s.name] = s;
+            Computes(bundle);
             bundle.Unload(false);
+#if DEV
+            // (a development build's: a few kernels being worked on, laid over the bundle's own; pack.py --only ... --try ...)
+            var tries = System.IO.Directory.GetFiles(System.IO.Path.GetDirectoryName(bundlePath), "kernels-try*.bundle"); Array.Sort(tries, StringComparer.Ordinal);      // (kernels-try-a.bundle before kernels-try.bundle)
+            foreach (string trying in tries)
+            {
+                var some = AssetBundle.LoadFromFile(trying);
+                if (some != null)
+                {
+                    string said = "";
+                    foreach (var s in some.LoadAllAssets<Shader>()) { shaders[s.name] = s; said += " " + s.name; }
+                    said += Computes(some);
+                    some.Unload(false);
+                    Debug.Log("[SmokeLab] kernels being tried, over the bundle's own:" + said);
+                }
+            }
+#endif
             mipdown = Get("mipdown");
+        }
+
+        // (session 614) the kernels packed as compute programs as well, by name (Kernel.Cs)
+        readonly Dictionary<string, ComputeShader> computes = new Dictionary<string, ComputeShader>();
+        string Computes(AssetBundle bundle)
+        {
+            if (!Volumes.Can) return "";
+            string said = "";
+            foreach (var c in bundle.LoadAllAssets<ComputeShader>()) { computes[c.name] = c; Volumes.Program(c.name, c); said += " " + c.name + " (compute)"; }
+            return said;
         }
 
         public int Count { get { return shaders.Count; } }
@@ -713,6 +1107,7 @@ namespace SmokeLab
                 if (s == null || !s.isSupported) continue;
                 // (p180: nor a generic picture program whose release twin is drawn in its place)
                 if (Tune.ViewRelease > 0.5f && shaders.ContainsKey(s.name + "_release")) continue;
+                if (Volumes.On && computes.ContainsKey(s.name)) continue;             // (session 614: nor one that runs as a compute program)
                 var m = new Material(s);
                 Graphics.SetRenderTarget(rt);
                 m.SetPass(0);
@@ -721,6 +1116,13 @@ namespace SmokeLab
             }
             Graphics.SetRenderTarget(null);
             RenderTexture.ReleaseTemporary(rt);
+            if (Volumes.On)
+            {
+                var first = Volumes.Picture(8, 8); var second = Volumes.Picture(8, 8);
+                foreach (var c in computes)
+                    if (!(Tune.ViewRelease > 0.5f && computes.ContainsKey(c.Key + "_release"))) Volumes.Try(c.Key, c.Value, first, second);
+                RenderTexture.ReleaseTemporary(first); RenderTexture.ReleaseTemporary(second);
+            }
         }
 
         // Kernels given back by windows that were dropped, kept for the next window (Give). Until 2026-11-25 every
@@ -732,6 +1134,13 @@ namespace SmokeLab
         /// <summary>For the log: the time spent handing kernels out, and how many were made new and how many were kept ones.</summary>
         public static double GetMs;
         public static int GetNew, GetKept;
+
+        /// <summary>(Tune.Busy, session 613) The kernels pack.py packs with blocks.hlsl's vertex program (its BLOCKS: the same list): the
+        /// smoke's own passes, drawn over the blocks of cells that hold something (Kernel.RunBlocks).</summary>
+        public static bool BlocksKernel(string kernel)
+        {
+            return kernel == "cons" || kernel == "react" || kernel == "holdsum" || kernel.StartsWith("advect_scalar_", StringComparison.Ordinal);
+        }
 
         /// <summary>(Tune.BoxTakes, session 384) The kernels pack.py packs with box.hlsl's vertex program (its BOXED: the same
         /// list), drawn over a box of cells (Kernel.RunBox): the hand-overs between windows and the box's copy back.</summary>
@@ -759,7 +1168,7 @@ namespace SmokeLab
                         first.hideFlags = HideFlags.HideAndDontSave;
                         asMade[kernel] = first;
                     }
-                    old.Mat.CopyPropertiesFromMaterial(first);
+                    old.Mat.CopyPropertiesFromMaterial(first); old.Forget();
                     old.WatchForget();                                  // (p178b)
                     got = old; GetKept++;
                 }
@@ -768,7 +1177,8 @@ namespace SmokeLab
                 Shader s;
                 if (!shaders.TryGetValue("SmokeLab/" + kernel, out s)) throw new Exception("no kernel called " + kernel);
                 if (!s.isSupported) throw new Exception("this graphics system cannot run the kernel " + kernel);
-                got = new Kernel(kernel, s) { Boxed = BoxedKernel(kernel) && Has("boxcopy_pair0") }; GetNew++;
+                got = new Kernel(kernel, s) { Boxed = BoxedKernel(kernel) && Has("boxcopy_pair0"), Blocks = BlocksKernel(kernel) && Has("busywide_mode0") }; GetNew++;
+                computes.TryGetValue("SmokeLab/" + kernel, out got.Cs);
                 if (kernel.EndsWith("_release", StringComparison.Ordinal))         // (p180)
                 {
                     got.Fixed = ReleaseValues.Ids();

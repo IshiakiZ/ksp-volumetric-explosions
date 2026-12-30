@@ -44,7 +44,7 @@ namespace SmokeLab
         bool dumped;
 
         static readonly string[] O = Names("uO"), Lv = Names("uLv"), PS = Names("uPS"), PJ = Names("uPJ"), PN = Names("uPN"), Lo = Names("uLo"), CutLo = Names("uCutLo"), CutHi = Names("uCutHi"),
-                                 Box = Names("uBox"), Hf = Names("uHf"), Lc = Names("uLc"), FadeLo = Names("uFadeLo"), FadeHi = Names("uFadeHi"), FadeM = Names("uFadeM"), FadeTop = Names("uFadeTop"), Bk = Names("uBk"), Fr = Names("uFr"),
+                                 Box = Names("uBox"), Hf = Names("uHf"), Lc = Names("uLc"), Tw = Names("uTw"), FadeLo = Names("uFadeLo"), FadeHi = Names("uFadeHi"), FadeM = Names("uFadeM"), FadeTop = Names("uFadeTop"), Bk = Names("uBk"), Fr = Names("uFr"),
                                  TcA = Names("uTcA"), TcB = Names("uTcB"), DeepOk = Names("uDeepOk"), ClearM = Names("uClearM"), RagM = Names("uRagM");
         static readonly string[] SLv = Names("uLv", MaxShade), SLo = Names("uLo", MaxShade), SBox = Names("uBox", MaxShade), SHf = Names("uHf", MaxShade);
         static string[] Names(string stem, int count = Max)
@@ -66,6 +66,8 @@ namespace SmokeLab
         public float GlowKeep = 1f;                         // view.comp uGlowKeep (p100): thin smoke that glows keeps its light
         public int GlowMost = 24;                           // (p103) how many fragments' flames are drawn, at most 48 (view.comp MAX_GL)
         public float GlowSub = 3f;                          // view.comp uGlowSub (p102, p102b, p102d): where smoke glows, the points along a step its own light is marched at
+        public float FireAges;                             // ages.glsl uFireAges (p266)
+        public float FireBend, FireSmooth;                  // view.comp uFireBend, uFireSmooth (p264)
         public float GlowNear = 0.45f;                      // view.comp uGlowNear (p102b, p102c): smoke this warm (heat over soot) is marched finely
         public float GlowFine = 0f;                         // view.comp uGlowFine (p102c): such smoke marched in quarter steps (dear: p102d does it instead)
         public float GlowEdges = 2f;                        // view.comp uGlowEdges (p102e): where smoke is read with one look, its own light marched from cell plane to cell plane (2: in pieces of a third of a cell at most)
@@ -79,6 +81,7 @@ namespace SmokeLab
         public float ChainTie = 1f;                         // of windows the sun's ray starts in, the one it leaves last first (Tune.ChainTie, p80)
         public bool SunChain = true;                        // the scene's shadow adds up the windows the sun's ray passes through one after another (view.comp uSunChain)
         public bool Blocks = true;                          // empty air told block by block and gone over a block at a time (view.comp uBlocks)
+        public float CoreShare = 1f;                       // how thick the cores drawn beside the host's own flames are (Draw's smokyFlames), of what they would be
         public float FineK = 1.5f;                          // optical depth of a march step above which a ray goes on in quarter steps (0 = never)
         public float Ragged = 0f, RagLen = 2f;              // view.comp uRagged, uRagLen: the handover between windows starts up to so many margins in from a face, by billows so many margins across (Tune.SeamRagged, p170; 0 = a flat plane)
         public float SoftGive = 1f;                        // 1 = thin smoke gives way to the coarser window by the coarse level blended (view.comp, uSoftGive)
@@ -379,6 +382,11 @@ namespace SmokeLab
                 if (k != null) { baked = k; view = k; viewSlots = slots; }
             }
             view.Watched = Kernel.Watch || Kernel.JitterMask != 0;
+            if (view.Way(Volumes.On) && !view.CsReady)
+            {
+                Named(view.Cs, viewSlots); view.CsReady = true; view.Forget();
+                view.Levels = 1 << 2;                                    // (the third, blocks of eight cells: view.comp's coarse; or LevelAs' blocks of four in its place)
+            }                        // (session 614: as a compute program over real 3-D textures, where the card can)
             if (alone && Tune.ViewPauseTo > Tune.ViewPauseFrom && since >= Tune.ViewPauseFrom && since < Tune.ViewPauseTo)
             {
                 if (testSaid != 1) { testSaid = 1; Debug.Log("[SmokeLab] test: the picture pass left out " + since.ToString("F1") + " s after its first draw (Tune.ViewPauseFrom " + Tune.ViewPauseFrom + ", ViewPauseTo " + Tune.ViewPauseTo + ")"); }
@@ -453,7 +461,7 @@ namespace SmokeLab
                     fLo = Vector3.Scale(fLo, Vector3.one + hfL); fHi = Vector3.Scale(fHi, Vector3.one + hfH);
                 }
                 view.Tex(TcA[i], w.Sim.TcA).Tex(TcB[i], w.Sim.TcB).Tex(O[i], w.Light.O).Tex(Lv[i], w.Light.Lv).Tex(PS[i], w.Light.PS).Tex(PJ[i], w.Light.PJ).Tex(PN[i], w.Light.PN)
-                    .V(Lo[i], lo).V(Box[i], w.Size).F(Hf[i], w.Sim.H / w.Sim.R).F(Lc[i], w.LumpCell > 0f ? w.LumpCell : w.Sim.H / w.Sim.R)
+                    .V(Lo[i], lo).V(Box[i], w.Size).F(Hf[i], w.Sim.H / w.Sim.R).F(Lc[i], w.LumpCell > 0f ? w.LumpCell : w.Sim.H / w.Sim.R).F(Tw[i], w.Sim.LumpsWeight(Time.time))
                     // (rays are marched only in the part of a standing window that holds smoke: SmokeLight.AskDensest)
                     .V(CutLo[i], lo + (w.Cut ? Vector3.Scale(w.Light.BoundsLo, w.Size) : Vector3.zero))
                     .V(CutHi[i], lo + (w.Cut ? Vector3.Scale(w.Light.BoundsHi, w.Size) : w.Size))
@@ -499,11 +507,11 @@ namespace SmokeLab
                     foreach (var p in w.Light.Plumes)
                     {
                         if (np >= 8) break;
-                        if (!(drawFlames && !p.Elsewhere) && !(smokyFlames && p.Smoky)) continue;
+                        if (p.Beyond || (!(drawFlames && !p.Elsewhere) && !(smokyFlames && p.Smoky))) continue;
                         Vector3 pos = p.Pos + shift, d = p.Dir.normalized;
                         pars.SetPixel(np, 7, new Color(pos.x, pos.y, pos.z, p.R0));
                         pars.SetPixel(np, 8, new Color(d.x, d.y, d.z, p.Length));
-                        pars.SetPixel(np, 9, new Color(p.T0, p.T1, p.Kappa, p.Spread));
+                        pars.SetPixel(np, 9, new Color(p.T0, p.T1, p.Kappa * (drawFlames && !p.Elsewhere ? 1f : CoreShare), p.Spread));
                         pars.SetPixel(np, 10, new Color(p.Shock, p.Contrast, p.Speed, 0f));
                         np++;
                     }
@@ -547,7 +555,7 @@ namespace SmokeLab
                 .V("uSunDir", light.SunDir).V("uSunE", light.SunE).V("uDustTint", light.DustTint)
                 .F("uG1", light.G1).F("uG2", light.G2).F("uGMix", light.GMix).V("uBBRange", light.BlackbodyRange).F("uTAmb", first.Sim.TAmb)
                 .I("uFrame", frame).F("uGeff", light.GEff).F("uFd", light.FDelta).F("uB2w", 1f - light.FDelta).F("uG2b", light.GStar)
-                .F("uShadowAmb", light.ShadowFloor).F("uStepK", StepK).F("uBlocks", Blocks ? 1f : 0f).F("uSunChain", SunChain ? 1f : 0f).F("uChainTie", ChainTie).F("uSkip", Skip).F("uThin", Skip > 0f ? Thin : 0f).F("uPixK", PixK).F("uLodK", LodK).F("uTiny", Tiny).F("uJit", Jitter ? 1f : 0f).F("uBudget", Budget).F("uGlowStep", GlowStep).F("uGlowKeep", GlowKeep).F("uGlowSub", GlowSub).F("uGlowNear", GlowNear).F("uGlowFine", GlowFine).F("uGlowEdges", GlowEdges).F("uDeep", Deep).F("uThinStep", ThinStep).F("uThinMost", ThinMost).F("uBlockMost", BlockMost).F("uLumpDeep", LumpDeep).F("uStopT", StopT).F("uLinK", LinK).F("uSplit", Split).F("uFineK", FineK).F("uPlStep", 0.5f).I("uNumWin", n).I("uNumPl", np).F("uPlTime", light.Time);
+                .F("uShadowAmb", light.ShadowFloor).F("uStepK", StepK).F("uBlocks", Blocks ? 1f : 0f).F("uSunChain", SunChain ? 1f : 0f).F("uChainTie", ChainTie).F("uSkip", Skip).F("uThin", Skip > 0f ? Thin : 0f).F("uPixK", PixK).F("uLodK", LodK).F("uTiny", Tiny).F("uJit", Jitter ? 1f : 0f).F("uBudget", Budget).F("uGlowStep", GlowStep).F("uGlowKeep", GlowKeep).F("uGlowSub", GlowSub).F("uGlowNear", GlowNear).F("uFireBend", FireBend).F("uFireSmooth", FireSmooth).F("uFireAges", FireAges).F("uGlowFine", GlowFine).F("uGlowEdges", GlowEdges).F("uDeep", Deep).F("uThinStep", ThinStep).F("uThinMost", ThinMost).F("uBlockMost", BlockMost).F("uLumpDeep", LumpDeep).F("uStopT", StopT).F("uLinK", LinK).F("uSplit", Split).F("uFineK", FineK).F("uPlStep", 0.5f).I("uNumWin", n).I("uNumPl", np).F("uPlTime", light.Time);
             // (p169e, since session 298: the foam on the sea, in this pass's frame; the sky's light on the sea's face is Lighting's
             // sky, SkyHor + (SkyZen - SkyHor) mu^0.42, over the half of the sky above it: SkyHor pi + (SkyZen - SkyHor) 2 pi / 2.42)
             if (FoamOn && FoamWide > 0f && FoamCover > 0f)
@@ -571,6 +579,7 @@ namespace SmokeLab
                 keyNow[21] = SameDeep > 0f ? 1 : 0; keyNow[22] = Skip > 0f ? 1 : 0; keyNow[23] = GlowFine > 0f ? 1 : 0;
                 TellKey();
             }
+            if (SmokeDots.Drawing != null) SmokeDots.Drawing.Eye(view, first.DirToWin);
             if (Kernel.Watch) view.WatchDrawn();                // (p178b)
             if (Kernel.Watch && Tune.ValueDump > 0f && !dumped && since >= Tune.ValueDump)
             { dumped = true; view.WatchDump(since.ToString("F1") + " s after the pass's first draw"); }      // (p179)
@@ -641,8 +650,9 @@ namespace SmokeLab
             Texture dtex = hasDepth ? depth : Texture2D.whiteTexture;
             shade.Flat("uDepth", dtex).I3("uDepthSize", dtex.width, dtex.height, 0).V("uDepthPar", dpar).I3("uRes", dst.width, dst.height, 0)
                 .V("uCamPos", first.ToFrame(t.position)).V("uCamR", first.DirToWin(t.right)).V("uCamU", first.DirToWin(t.up)).V("uCamF", first.DirToWin(t.forward))
-                .F("uTanHalf", Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad)).V("uSunDir", first.Light.SunDir).I("uNumWin", n).F("uChainTie", ChainTie)
-                .RunFlat(dst);
+                .F("uTanHalf", Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad)).V("uSunDir", first.Light.SunDir).I("uNumWin", n).F("uChainTie", ChainTie);
+            if (SmokeDots.Drawing != null) SmokeDots.Drawing.Eye(shade, first.DirToWin);
+            shade.RunFlat(dst);
         }
 
         /// <summary>(p211) Of the box lo..hi, the faces box a..b holds on past (1 in hLo and hHi): the whole face, to tol,
@@ -653,6 +663,18 @@ namespace SmokeLab
             if (sy && sz) { if (a.x < lo.x - tol) hLo.x = 1f; if (b.x > hi.x + tol) hHi.x = 1f; }
             if (sx && sz) { if (a.y < lo.y - tol) hLo.y = 1f; if (b.y > hi.y + tol) hHi.y = 1f; }
             if (sx && sy) { if (a.z < lo.z - tol) hLo.z = 1f; if (b.z > hi.z + tol) hHi.z = 1f; }
+        }
+
+        /// <summary>(session 614) Every texture a compute program names has to be set before it runs, read or not: those a draw may not set.</summary>
+        public static void Named(ComputeShader c, int slots)
+        {
+            foreach (string n in new[] { "uBehind", "uShadeIn", "uBehindAt", "uBB", "uDepth", "kParams" }) c.SetTexture(0, Shader.PropertyToID(n), Texture2D.blackTexture);
+            for (int i = 0; i < slots; i++)
+            {
+                foreach (var n in new[] { TcA, TcB, O, Lv, PS, PJ, PN }) c.SetTexture(0, Shader.PropertyToID(n[i]), Volumes.None);
+                c.SetTexture(0, Shader.PropertyToID(O[i] + "_m3"), Volumes.None);
+            }
+            c.SetTexture(0, Shader.PropertyToID("uNoise"), Volumes.None);
         }
 
         public void Release() { Object.Destroy(pars); if (ownNoise) noise.Release(); kernels.Give(mine); }     // (p141: the shared noise stays; p177: the kernels kept for the next flight's pass)
@@ -676,7 +698,7 @@ namespace SmokeLab
                 case "uG2b": case "uShadowAmb": case "uPlTime": case "uFoamAt": case "uFoamUp": case "uFoamLit": case "uFoamPatch": case "uDepthPar":
                 case "uDepthSize": case "uRes": case "uTanHalf":
                     return 4;
-                case "uCamPos": case "uCamR": case "uCamU": case "uCamF": case "uFrame": case "uDetail":
+                case "uTw": case "uCamPos": case "uCamR": case "uCamU": case "uCamF": case "uFrame": case "uDetail":
                     return 8;
                 default:
                     return 1;
@@ -727,7 +749,7 @@ namespace SmokeLab
             if (!drawFlames && !smokyFlames) return false;
             for (int wi = 0; wi < n; wi++)
                 foreach (var p in wins[wi].Light.Plumes)
-                    if ((drawFlames && !p.Elsewhere) || (smokyFlames && p.Smoky)) return true;
+                    if (!p.Beyond && ((drawFlames && !p.Elsewhere) || (smokyFlames && p.Smoky))) return true;
             return false;
         }
 

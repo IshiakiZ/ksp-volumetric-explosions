@@ -51,7 +51,7 @@ namespace SmokeLab
         SeaFoam(Spout s, SprayParts p, int n, float side)
         {
             Body = s.Body; Lat = s.Lat; Lon = s.Lon; Alt = s.Alt; N = n; Side = side;
-            W3 = Mathf.Pow(Mathf.Max(p.W, 0.01f), 1f / 3f); depth = Mathf.Max(p.DepthThrow, 0.05f);
+            W3 = Mathf.Pow(Mathf.Max(p.W * Mathf.Clamp01(s.Shock), 0.01f), 1f / 3f); depth = Mathf.Max(p.DepthThrow, 0.05f);
             bool vents = p.VentSpeed > 0f && p.VentWater > 0f;
             ventWide = vents ? p.VentWide : 0f; ventAt = p.VentAt; ventFor = Mathf.Max(p.VentFor, 0.05f); ventWater = vents ? p.VentWater : 0f;
             for (int i = 0; i < 2; i++) F[i] = Flat(n, n);
@@ -226,7 +226,9 @@ namespace SmokeLab
         /// Drawn as <paramref name="cam"/> sees it into <paramref name="back"/> (nothing into <paramref name="front"/>), lit as
         /// <paramref name="light"/>'s smoke is (its sun depth the smoke's shadow on it where the field lies under that window).
         /// </summary>
-        public void Draw(Camera cam, RenderTexture front, RenderTexture back, Texture depth, Vector4 dpar, Window light, Texture bins, bool occ)
+        /// ((2026-12-29) <paramref name="shaded"/>: the picture it is laid under holds the smoke's shadow on what lies behind it already, every box's (its alpha: dotlaid.comp's and
+        /// view.comp's "left"): none of its own then. With both it lay twice in the shade, and its own, of one box alone, ended in that box's outline on the sea.)
+        public void Draw(Camera cam, RenderTexture front, RenderTexture back, Texture depth, Vector4 dpar, Window light, Texture bins, bool occ, bool shaded = false)
         {
             if (Done || !(T > 0f) || light == null || light.Light == null || cam == null) return;
             var L = light.Light;
@@ -241,7 +243,7 @@ namespace SmokeLab
             Vector3 sun = L.SunE * cosSun;
             Vector3 sky = L.SkyHor * Mathf.PI + (L.SkyZen - L.SkyHor) * (2f * Mathf.PI / 2.42f);
             Texture dtex = depth != null ? depth : Texture2D.whiteTexture;
-            bool lv = L.Lv != null && L.Lv.Tex != null;
+            bool lv = L.Lv != null && L.Lv.Tex != null && !shaded;
             draw.Flat("uFoam", F[cur]).Flat("uDepth", dtex)
                 .Flat("uBins", bins != null ? bins : Texture2D.blackTexture).V("uLay", new Vector4(occ ? 1f : 0f, 0f, 0f, 0f));   // (p230b: under the dots)
             if (lv) draw.Tex("uLv", L.Lv); else draw.Flat("uLv", Texture2D.blackTexture);

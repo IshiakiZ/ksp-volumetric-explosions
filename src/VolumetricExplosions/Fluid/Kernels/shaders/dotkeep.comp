@@ -1,0 +1,182 @@
+// (session 613, Tune.PicDots) The kept samples carried to where they are now, and this frame's lines taken in (dots.glsl).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "dots.glsl"
+uniform ivec2 uRes;                 // the lines' picture
+uniform sampler2D uLit, uLine, uWent, uNews;        // dottold.comp's
+uniform sampler2D uKeptC, uKeptAt;
+uniform vec4 uKeep;                 // x the most lines a sample holds, y how far past what the lines round it saw it may stand (a share of their spread), z what lines spread from beside count for where nothing kept can be used, w 1: what was kept gives way where it foretells the lines much worse than their neighbours do
+uniform int uFrame;
+uniform float uFlash;               // 1: a change as large as the light itself is not spread over the pictures until the next step (Tune.DotFlash)
+layout(rgba16f, binding = 0) uniform writeonly image2D oC;
+layout(rgba16, binding = 1) uniform writeonly image2D oAt;
+vec4 toYCoCg(vec4 c) { return vec4(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b, c.a); }
+vec4 fromYCoCg(vec4 y) { return vec4(y.x + y.y - y.z, y.x + y.z, y.x - y.y - y.z, y.w); }
+// what is kept is let go between these two: how many times as far (squared) the lines are from what was kept as from the plane that lies best through them. (Lines that differ by nothing but their grain: 1.5 times.) And
+// how fine a difference counts at all: a share of the light, and of what shows through, squared
+const float WORSE0 = 2.5, WORSE1 = 8.0, FINE_L = 2e-4, FINE_A = 2e-5;
+// how much of the light there now a change must be to be a flash: from this share, and wholly at that
+const float FLASH0 = 0.3, FLASH1 = 0.6;
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uFull))) return;
+    vec2 mid = vec2(px) + 0.5;
+    ivec2 cell = min(px / 2, uRes - 1);
+    vec2 r2 = fract(vec2(52.9829189, 41.3718237) * fract(dot(mid + 5.588238 * float(uFrame % 64), vec2(0.06711056, 0.00583715))));
+
+    // ---- the nine lines round this pixel: what is there, how far off, and which of them say nothing of it
+    vec3 rd = wayOf(mid);
+    float here = min(aheadOf(px) / max(dot(rd, uEyeF), 1e-4), 1e6);
+    int bad = 0;
+    float most_ = 0.0;
+    vec4 nearOf = vec4(1e9);
+    for (int k = 0; k < 9; k++) {
+        ivec2 at = clamp(cell + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), uRes - 1);
+        vec4 T = texelFetch(uLine, at, 0);
+        if (strange(T.x, deepIn(T.w), T.z, here)) { bad |= 1 << k; continue; }
+        vec2 off = abs(vec2(2 * at + uDot) + 0.5 - mid);
+        if (T.x <= 0.0 || max(off.x, off.y) > 2.6) continue;
+        most_ = max(most_, T.y);
+        nearOf = min(nearOf, mix(vec4(1e9), vec4(T.x), step(vec4(0.0, 0.06, 0.16, 0.40), vec4(T.y))));
+    }
+    float bound = most_ >= 0.95 ? nearOf.w : most_ >= 0.40 ? nearOf.z : most_ >= 0.15 ? nearOf.y : nearOf.x;
+    if (bound > 1e8 && bad == 0) {
+        // (nothing round here)
+        imageStore(oC, px, vec4(0.0, 0.0, 0.0, 1.0));
+        imageStore(oAt, px, toFour(1e5, vec2(0.0), 0.0, 2.0, here, 1.0, r2));
+        return;
+    }
+    // and how far what bounds it has gone since the last picture
+    vec3 went = vec3(0.0);
+    float wentW = 0.0;
+    for (int k = 0; k < 9; k++) {
+        ivec2 at = clamp(cell + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), uRes - 1);
+        vec4 T = texelFetch(uLine, at, 0);
+        if (T.x <= 0.0 || T.x < 0.7 * bound || T.x > 1.42 * bound) continue;
+        vec2 off = vec2(2 * at + uDot) + 0.5 - mid;
+        float w = T.y * exp(-0.3 * dot(off, off));
+        went += texelFetch(uWent, at, 0).xyz * w; wentW += w;
+    }
+    went /= max(wentW, 1e-6);
+
+    // ---- what was kept, carried here: of the samples round where this pixel's smoke was, the one that comes nearest
+    vec4 held = vec4(0.0, 0.0, 0.0, 1.0);
+    vec2 heldO = vec2(0.0);
+    float heldD = 0.0, heldDeep = 0.0, heldN = 0.0;
+    if (uKept > 0.5 && bound < 1e8) {
+        vec3 s = seenWas(uEyeAt + rd * bound - went - uWasAt);
+        if (s.z > 0.0) {
+            ivec2 i0 = ivec2(floor(s.xy - 0.5)), best = ivec2(-1);
+            float eBest = 9.0;
+            for (int k = 0; k < 4; k++) {
+                ivec2 p = i0 + ivec2(k & 1, k >> 1);
+                if (p.x < 0 || p.y < 0 || p.x >= uWasFull.x || p.y >= uWasFull.y) continue;
+                vec4 v = whole(texelFetch(uKeptAt, p, 0));
+                if (v.r < 0.5) continue;
+                float kind = kindOf(v), D = kind > 0.5 ? bound : distOf(v), deep = kind > 0.5 ? 0.0 : deepOf(v);
+                vec3 Q = uWasAt + wayWas(vec2(p) + 0.5 + placeOf(v)) * D + went - uEyeAt;
+                vec3 q = seenNow(Q);
+                vec2 off = q.xy - mid;
+                float e = max(abs(off.x), abs(off.y)), Dn = length(Q);
+                if (strange(kind > 0.5 ? 0.0 : Dn, deep, stopOf(v), here)) continue;
+                // (one of another cloud, nearer or farther than what bounds the pixel, only where none of this comes near)
+                if (Dn < 0.7 * bound || Dn > 1.42 * bound) e += 0.6;
+                if (e < eBest) { eBest = e; best = p; heldO = off; heldD = kind > 0.5 ? 0.0 : Dn; heldDeep = deep; heldN = linesOf(v); }
+            }
+            if (eBest < 1.6) { held = texelFetch(uKeptC, best, 0) * vec4(uRe, uRe, uRe, 1.0); heldN *= 1.0 - smoothstep(0.6, 1.6, eBest); }
+            else heldN = 0.0;
+        }
+    }
+
+    // ---- what this frame's lines say: the one through this pixel; the nine spread by how near they went; the box of those at the kept sample's distance; and how they differ from what stood in their places
+    bool hit = 2 * cell + uDot == px;
+    vec4 own = vec4(0.0, 0.0, 0.0, 1.0), spread = vec4(0.0), lo = vec4(1e9), hi = vec4(-1e9), mean = vec4(0.0), change = vec4(0.0), square = vec4(0.0);
+    vec2 ownD = vec2(0.0);
+    float spreadW = 0.0, count = 0.0, changeW = 0.0, changeW2 = 0.0, dSum = 0.0, pSum = 0.0, dW = 0.0, partSum = 0.0, planeW = 1e-6;
+    vec2 planeO = vec2(0.0);
+    vec3 planeOO = vec3(0.0);
+    vec4 planeC = vec4(0.0), planeCC = vec4(0.0), planeX = vec4(0.0), planeY = vec4(0.0);
+    for (int k = 0; k < 9; k++) {
+        ivec2 at = clamp(cell + ivec2(k % 3 - 1, k / 3 - 1), ivec2(0), uRes - 1);
+        vec4 c = texelFetch(uLit, at, 0), T = texelFetch(uLine, at, 0);
+        vec2 off = vec2(2 * at + uDot) + 0.5 - mid;
+        if (k == 4 && hit) { own = c; ownD = vec2(T.x, deepIn(T.w)); }
+        if (((bad >> k) & 1) != 0) continue;
+        float far2 = dot(off, off), w = exp(-0.5 * far2);
+        spread += c * w; spreadW += w;
+        dSum += T.x * T.y * w; pSum += deepIn(T.w) * T.y * w; dW += T.x > 0.0 ? T.y * w : 0.0;
+        if (heldD > 0.0 && T.x > 0.0 && (T.x < 0.6 * heldD || T.x > 1.67 * heldD)) continue;
+        vec4 yc = toYCoCg(c);
+        lo = min(lo, yc); hi = max(hi, yc); mean += yc; count += 1.0;
+        vec4 r = texelFetch(uNews, at, 0);
+        float w2 = exp(-0.21 * far2);
+        planeW += w2; planeO += w2 * off; planeOO += w2 * vec3(off.x * off.x, off.x * off.y, off.y * off.y);
+        planeC += w2 * c; planeCC += w2 * c * c; planeX += (w2 * off.x) * c; planeY += (w2 * off.y) * c;
+        if (r.a < 4.0) { change += r * w2; square += r * r * w2; partSum += partIn(T.w) * w2; changeW += w2; changeW2 += w2 * w2; }
+    }
+    if (spreadW > 1e-5) spread /= spreadW; else { spread = texelFetch(uLit, cell, 0); dSum = 0.0; }
+    float trust = 1.0;
+    if (heldN > 0.0 && changeW > 1e-4) {
+        // (a fire that flares, a shade that passes: followed at once by every pixel, where the lines agree on it, and what is fine in the picture stays)
+        change /= changeW; square = max(square / changeW - change * change, vec4(0.0));
+        float sure = sureOf(vec2(dot(change.rgb, LUM), change.a), vec2(dot(square.rgb, LUM), square.a), changeW * changeW / changeW2);
+        {
+            // (a glow that stands still behind a rocket while its air goes by, a flame that is another one each frame: what was kept there is of no use, and shown beside new lines it is a weave)
+            vec4 rest = square + change * change * ((1.0 - sure) * (1.0 - sure)), m = planeC / planeW;
+            vec2 o1 = planeO / planeW;
+            vec3 o2 = planeOO / planeW - vec3(o1.x * o1.x, o1.x * o1.y, o1.y * o1.y) + vec3(0.05, 0.0, 0.05);
+            vec4 gX = planeX / planeW - m * o1.x, gY = planeY / planeW - m * o1.y;
+            float d2 = 1.0 / max(o2.x * o2.z - o2.y * o2.y, 1e-6);
+            vec4 beside = max(planeCC / planeW - m * m - ((gX * o2.z - gY * o2.y) * gX + (gY * o2.x - gX * o2.y) * gY) * d2, vec4(0.0));
+            float l = dot(m.rgb, LUM);
+            vec2 worse = vec2(dot(rest.rgb, LUM), rest.a) / (vec2(dot(beside.rgb, LUM), beside.a) + vec2(FINE_L * l * l + 1e-9, FINE_A));
+            trust = 1.0 - uKeep.w * smoothstep(WORSE0, WORSE1, max(worse.x, worse.y));
+        }
+        change *= sure;
+        // (what is left of it for the pictures until the air's next step is taken off the lines themselves)
+        float part = partSum / changeW;
+        // ((0.14.4) but a flash comes at once, as it does. Spread over two pictures, a blast's first light, tens of times what stood there, was half of itself wherever the lines agreed on it and the whole of it where they
+        // did not: bright and dark lines like a map's heights lay over the young ball for a picture or two, 2026-12-28)
+        part = mix(part, 1.0, max(smoothstep(FLASH0, FLASH1, abs(dot(change.rgb, LUM)) * planeW / max(dot(planeC.rgb, LUM), 1e-6)), smoothstep(FLASH0, FLASH1, abs(change.a))) * uFlash);
+        vec4 late = change * (1.0 - part), lateY = toYCoCg(late);
+        held = max(held + change * part, vec4(0.0));
+        held.a = min(held.a, 1.0);
+        own = max(own - late, vec4(0.0)); own.a = min(own.a, 1.0);
+        spread = max(spread - late, vec4(0.0)); spread.a = min(spread.a, 1.0);
+        lo -= lateY; hi -= lateY; mean -= lateY * count;
+    }
+    vec4 fresh = hit ? own : spread;
+    vec2 freshD = hit ? ownD : dW > 0.0 ? vec2(dSum, pSum) / dW : vec2(0.0);
+    if (heldN > 0.0) {
+        if (count < 0.5) heldN = 0.0;
+        else {
+            mean /= count;
+            vec4 widen = (hi - lo) * uKeep.y + vec4(vec3(0.02 * max(mean.x, 0.0) + 0.0005), min(0.01, 0.2 * max(mean.a, 0.0)));
+            vec4 e = toYCoCg(held) - mean, room = mix(mean - lo, hi - mean, step(0.0, e)) + widen, past = abs(e) / max(room, vec4(1e-6));
+            float over = max(max(past.x, past.y), max(past.z, past.w)), s = over > 1.0 ? 1.0 / over : 1.0;
+            held = fromYCoCg(mean + e * s);
+            held = vec4(max(held.rgb, vec3(0.0)), clamp(held.a, 0.0, 1.0));
+            heldN *= mix(0.5, 1.0, smoothstep(0.3, 0.8, s));
+        }
+    }
+
+    // ---- the two together
+    // (the near side of smoke that lets light through slides past its far side as the camera goes by: how many lines are held follows from how soon the two have parted)
+    float D = heldN > 0.0 && heldD > 0.0 ? heldD : freshD.x, deep = heldN > 0.0 && heldD > 0.0 ? heldDeep : freshD.y, most = uKeep.x;
+    if (D > 0.0) {
+        vec3 by = uEyeAt - uWasAt + went;
+        float slides = length(by - rd * dot(by, rd)) * (1.0 / max(D - deep, 0.2 * D) - 1.0 / (D + deep)) * 0.5 * float(uFull.y) / length(uEyeU);
+        most = clamp(1.5 / max(4.0 * slides, 1e-4), 1.0, most);
+    }
+    heldN = min(heldN, most) * trust;
+    float add = hit ? 1.0 : uKeep.z * clamp(1.0 - 2.0 * heldN, 0.0, 1.0);
+    float was = hit && heldN < 1.0 ? 0.3 * heldN : heldN;       // (what was only spread counts for little once a line of its own comes)
+    float n = min(was + add, most), take = was + add > most ? add / most : add / max(was + add, 1e-4);
+    if (was + add < 1e-3) { take = 1.0; n = 0.05; }
+    vec4 c = mix(held, fresh, clamp(take, 0.0, 1.0));
+    float cH = heldN > 0.0 && heldD > 0.0 ? (1.0 - held.a + 0.001) * (1.0 - take) : 0.0, cF = freshD.x > 0.0 ? (1.0 - fresh.a + 0.001) * take : 0.0;
+    vec2 far = cH + cF > 1e-6 ? (vec2(heldD, heldDeep) * cH + freshD * cF) / (cH + cF) : vec2(0.0);
+    vec2 place = mix(heldO, vec2(0.0), clamp(take, 0.0, 1.0));
+    if (!(c.a >= 0.0) || !(dot(c.rgb, vec3(1.0)) < 1e7)) { c = vec4(0.0, 0.0, 0.0, 1.0); n = 0.05; }
+    imageStore(oC, px, vec4(min(c.rgb, vec3(6e4)), c.a));
+    imageStore(oAt, px, far.x > 0.0 ? toFour(far.x, place, far.y, n, here, 0.0, r2) : toFour(1e5, vec2(0.0), 0.0, n, here, 1.0, r2));
+}

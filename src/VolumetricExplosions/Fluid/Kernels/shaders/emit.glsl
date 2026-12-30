@@ -8,7 +8,8 @@ uniform vec4 uEmA[MAX_EM];     // Tex, Yfuel, Yprod, water vapour excess (g/kg)
 uniform vec4 uEmB[MAX_EM];     // soot, white, liquid water droplets, dust (g/kg)
 uniform vec4 uEmNz[MAX_EM];    // x velocity noise m/s, y scalar noise fraction, z spatial frequency 1/m, w temporal rate 1/s
 uniform vec4 uEmFan[MAX_EM];   // (p166) x: a cone's fan, how far across its gas leaves at its sideways rim for 1 along (0 = none);
-                               // (p169e) y: a cone's push growing along it, m/s a metre from its speed at its root (0 = none)
+                               // (p169e) y: a cone's push growing along it, m/s a metre from its speed at its root (0 = none);
+                               // (0.14.4) z: how far a disc's rim, or a burst's, goes out in tongues, of its radius (0 = a circle), w: which ones
 uniform float uTime;
 uniform float uEmRamp;        // 1: a jet's own speed grows along its length (below; a trial, off)
 vec3 hash33(vec3 p) {
@@ -43,14 +44,28 @@ float emWeight(int i, vec3 P, out vec3 vel) {
         vec3 rad = rel - z * d;
         vel = rad / R0 * uEmPar[i].x;
         if (z < 0.0 || z > -L) return 0.0;
-        return (1.0 - smoothstep(0.75, 1.0, length(rad) / R0)) * (1.0 - smoothstep(0.6, 1.0, z / -L));
+        float far = length(rad), edge = R0;
+        // ((0.14.4), 2026-12-28: on open ground the sheet goes out in tongues, some twelve and thirty round, that come and go)
+        if (uEmFan[i].z > 0.0 && far < 2.0 * R0) {
+            vec3 way = rad / max(far, 1e-3);
+            float n = vnoise(way * 2.1 + vec3(uTime * 0.9, 31.0, 17.0 * float(i))).x + 0.6 * vnoise(way * 5.3 + vec3(7.0, uTime * 1.9, 17.0 * float(i))).y;
+            edge = R0 * (1.0 + uEmFan[i].z * n);
+        }
+        return (1.0 - smoothstep(0.75, 1.0, far / edge)) * (1.0 - smoothstep(0.6, 1.0, z / -L));
     }
     if (L == 0.0) {
         float r = length(rel) / R0;
         // (and the speed it carries, its axis row's: a blast's wreck's as its puff goes on, Tune.BlastCarry, p126;
         // nought for every other sphere)
         vel = rel / R0 * uEmPar[i].x + d;
-        return 1.0 - smoothstep(0.75, 1.0, r);
+        // ((0.14.4), 2026-12-29: a tank bursts along its seams and throws its gas out in lobes; made in a ball, the first tenth of a
+        // second of every fireball was a disc as round as a lamp)
+        float edge = 1.0;
+        if (uEmFan[i].z > 0.0 && r < 2.0) {
+            vec3 way = rel / max(r * R0, 1e-3);
+            edge += uEmFan[i].z * (vnoise(way * 1.7 + vec3(uEmFan[i].w, 31.0, 5.0)).x + 0.6 * vnoise(way * 4.3 + vec3(7.0, uEmFan[i].w, 3.0)).y);
+        }
+        return 1.0 - smoothstep(0.75, 1.0, r / edge);
     }
     float t = dot(rel, d);
     // (uEmRamp 1, a trial of 2026-12-03 that is OFF: the jet's own speed, uEmPar.w times L, laid growing from the

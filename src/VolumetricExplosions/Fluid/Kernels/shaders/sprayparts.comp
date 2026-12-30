@@ -67,6 +67,8 @@ uniform vec4 uPartJets;                 // x jets to the radian, y the least spe
 uniform vec4 uPartDrop;                 // x the spall's spray's diameter, m, y the vent's sheets', m, z their spread (log), w the most a falling drop holds together at, m
 uniform vec4 uPartBreak;                // x the Weber number over which drops break up, y their time to (in d / v (rho_w / rho_a)^1/2), z the share of what breaks off that is mist, w the diameter under which drops are mist, m
 uniform vec4 uPartSplash;               // x the share of the water coming down faster than y m/s that splashes up as mist, z the air's viscosity, Pa s, w water's surface tension, N/m
+uniform vec4 uPartSkirt;                // (2026-12-29, Tune.SeaPartsSkirt) x the share of what comes down on the sea fast that splashes up again as spray (0: none), y the least speed down that does, m/s, z how fast it goes up, of that speed, w the drops it comes up in, m
+uniform vec4 uPartFine;                 // (2026-12-29) x the share of a parcel broken too fine to fall that is seen as mist, y how high a splash throws its mist, of the height its speed down would take it back to, z the most of that, m
 uniform vec4 uPartMass;                 // x the spall's spray's share of its layer, y kg of water a vent's parcel, z the speed of sound in the sea, m/s, w the sea's density, kg/m3
 uniform vec4 uPartWind;                 // xyz the wind outside the windows (frame), w the air's step, s: the air a parcel feels is its cell's after the drops' pull over it (0: as it is)
 uniform vec4 uPartFoam;                 // (p235) x 1 / the speed down squared at which water churns its own weight of white water, (m/s)^-2 (0: no foam field), y the most it churns, z (p235b) the least speed that churns any, squared
@@ -305,11 +307,29 @@ void main() {
     uint id = uint(px.y) * uint(uPartDim.x) + uint(px.x);
     float nAll = uPartDim.x * uPartDim.y;
     vec4 P = texelFetch(uP, px, 0), V = texelFetch(uV, px, 0), S = texelFetch(uS, px, 0);
+    // ((2026-12-29) its water under 0: it has come down on the sea once and splashed up again. One that has just come down keeps its way and its water until it does, once the foam has it)
+    bool again = V.w < 0.0;
+    V.w = abs(V.w);
     if (uPartDim.z > 0.5) { S.x = 0.0; S.y = 0.0; S.w = P.w > 0.0 ? 1.0 : min(S.w, 0.0); }
     float t = uPartT.x, dt = uPartT.y, fly = dt;
     if (P.w < 0.0) {                                   // gone: kept where it went, its water and drag none (p235: when it came down kept)
-        imageStore(oP, px, P); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(S.x, S.y, S.z, S.w));
-        return;
+        float hit0 = -dot(V.xyz, uPartUp.xyz);
+        if (!(uPartSkirt.x > 0.0) || uPartDim.z < 0.5 || S.w > -0.5 || !(V.w > 0.0) || hit0 < uPartSkirt.y) {
+            imageStore(oP, px, P); imageStore(oV, px, uPartDim.z > 0.5 ? vec4(0.0) : V); imageStore(oS, px, vec4(S.x, S.y, S.z, S.w));
+            return;
+        }
+        // ((2026-12-29, Tune.SeaPartsSkirt) The sea a falling column strikes is thrown up again round its foot: the low white skirt of spray under every high waterfall and every mine's
+        // plume coming down. The share uPartSkirt.x of the parcel's water, the more the harder it struck, goes up at up to uPartSkirt.z of its speed down and out to every side, in fine drops
+        // the wind along the sea takes with it. Until then all that came down was gone at the surface, and the curtains ended on the foam as if cut off.)
+        vec3 up0 = uPartUp.xyz, ea, eb;
+        across(up0, ea, eb);
+        float ph0 = 2.0 * PI * rnd(id, 60u), high0 = dot(P.xyz, up0) - uPartT.z;
+        vec3 aside = cos(ph0) * ea + sin(ph0) * eb, sweep = V.xyz + hit0 * up0;
+        P = vec4(P.xyz + (0.1 - high0) * up0, max(uPartSkirt.w * exp(0.5 * gauss(id, 62u)), 1e-4));
+        V = vec4(0.5 * sweep + hit0 * (uPartSkirt.z * (0.3 + 0.7 * rnd(id, 61u)) * up0 + 0.25 * rnd(id, 64u) * aside), V.w * uPartSkirt.x * clamp((hit0 - uPartSkirt.y) / 15.0, 0.02, 1.0));
+        S = vec4(0.0);
+        again = true;
+        fly = dt * rnd(id, 65u);
     }
     if (P.w == 0.0) {
         if (t < birthOf(id, nAll) || (S.w < -0.5 && t < S.z)) {      // not yet (or waiting for its time, p173e)
@@ -424,26 +444,31 @@ void main() {
     }
     if (dot(V.xyz, up) < 0.0) d = min(d, uPartDrop.w);      // (falling, a drop holds together no bigger; going up it is a sheet)
     float gone = 0.0;
-    if (d < uPartBreak.w) {                            // too fine to fall: mist, carried by its air
-        S.x += V.w; V.w = 0.0; gone = 1.0;
+    // ((2026-12-29) too fine to fall: mist, carried by its air; for a blast at sea only the share uPartFine.x of it. A parcel is a hundred kilograms and more, spread over many metres of a jet:
+    // all of it mist in the one cell it was in stood in the air as a hard white ball, 1.4 kg of water to the kg of air, for as long as one looked. What else it was is a rain too thin to see.)
+    if (d < uPartBreak.w) {
+        S.x += V.w * uPartFine.x; V.w = 0.0; gone = 1.0;
     }
     float over = dot(P.xyz, up) - uPartT.z;
     vec2 landed = vec2(0.0);                           // (p235) the white water it churns, and when it came down (S.zw)
+    vec4 struck = vec4(0.0);                           // ((2026-12-29) its way as it struck and its water, kept for its splash)
     if (gone < 0.5 && over < 0.0) {                    // back in the sea: a share of what comes down fast splashes up as mist
         float hit = max(-dot(V.xyz, up), 0.0);
         float sh = hit > uPartSplash.y ? uPartSplash.x * min((hit - uPartSplash.y) / max(uPartSplash.y, 0.5), 1.0) : 0.0;
         S.y += V.w * sh;
         landed = vec2(V.w * min(max(hit * hit - uPartFoam.z, 0.0) * uPartFoam.x, uPartFoam.y), -1.0 - t);   // (p235b: past the least)
-        P.xyz -= over * up;
+        // ((2026-12-29) its mist thrown up some way with the splash: all laid in the lowest cells it lay on the foam as a carpet, white on white, and no surge was seen)
+        P.xyz += (min(uPartFine.y * hit * hit / (2.0 * max(g, 0.1)), uPartFine.z) * rnd(id, 66u) - over) * up;
+        if (!again && uPartSkirt.x > 0.0) struck = V;
         V.w = 0.0; gone = 1.0;
     }
     if (gone > 0.5) {
         S.x += pLeft;
-        imageStore(oP, px, vec4(P.xyz, -1.0)); imageStore(oV, px, vec4(0.0)); imageStore(oS, px, vec4(S.x, S.y, landed));
+        imageStore(oP, px, vec4(P.xyz, -1.0)); imageStore(oV, px, struck); imageStore(oS, px, vec4(S.x, S.y, landed));
         return;
     }
     P.w = d;
     imageStore(oP, px, P);
-    imageStore(oV, px, V);
+    imageStore(oV, px, vec4(V.xyz, again ? -V.w : V.w));
     imageStore(oS, px, vec4(S.x, S.y, sh < 1.0 ? (tau + dta) / sh - dta : tau, S.w));
 }

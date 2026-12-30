@@ -27,6 +27,8 @@ uniform float uHoldOpen;
 // (p206, Tune.CopySwell) and the cells this window holds as a finer window's copy this step (taken.glsl, in wind cells of
 // uN): react.comp leaves them as taken, out of its take-back, and the next take writes them over; counted here they set
 // how much the rest of a block the copy's edge cuts gave back.
+#define IDLE_OF r
+#include "idle.glsl"
 #include "taken.glsl"
 #include "seamheld.glsl"
 uniform ivec3 uN;
@@ -53,6 +55,7 @@ layout(rgba32f, binding = 7) uniform writeonly image3D oHTA;
 void main() {
     ivec3 h = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(h, uHN))) return;
+    if (idleCube(h)) return;
     vec4 dA = vec4(0.0), dB = vec4(0.0), pA = vec4(0.0), pB = vec4(0.0), pC = vec4(0.0);
     vec2 least = vec2(0.0), under = vec2(0.0);         // (p205) the least heat and vapour per volume, and how many cells under nothing
     vec4 most = vec4(-1e30);                           // (p223) the most per volume

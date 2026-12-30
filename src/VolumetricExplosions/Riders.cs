@@ -19,6 +19,7 @@ namespace VolumetricExplosions
         static Func<Vessel, Vector3, Vector3> carryWith;
         static Func<Vessel, Quaternion, Quaternion> turnWith;
         static Func<Vessel, Vector3> aheadOf;
+        static Func<float> since;
 
         static void Look()
         {
@@ -41,9 +42,28 @@ namespace VolumetricExplosions
                 carryWith = (Func<Vessel, Vector3, Vector3>)Delegate.CreateDelegate(typeof(Func<Vessel, Vector3, Vector3>), with);
                 turnWith = (Func<Vessel, Quaternion, Quaternion>)Delegate.CreateDelegate(typeof(Func<Vessel, Quaternion, Quaternion>), turning);
                 aheadOf = (Func<Vessel, Vector3>)Delegate.CreateDelegate(typeof(Func<Vessel, Vector3>), ahead);
+                PropertyInfo after = t.GetProperty("Since", any);
+                if (after != null) since = (Func<float>)Delegate.CreateDelegate(typeof(Func<float>), after.GetGetMethod());
                 now = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), t.GetProperty("Now", any).GetGetMethod());
             }
             catch (Exception) { now = null; }
+        }
+
+        /// <summary>
+        /// ((0.14.4)) How long after the last physics step the frame being drawn stands, where craft are carried on to it (s; 0: they are not). What
+        /// goes with a craft and is kept by its place and speed, the newest end of a missile's trail or of the fuel a torn tank pours out, is
+        /// drawn that much further on: at 300 m/s a stream began up to six metres behind its tank, a capsule standing in the air by itself.
+        /// Noted as the smoke's camera begins to draw (Note): the moment it has drawn, before the smoke is laid on, Keystone has let go of it.
+        /// </summary>
+        public static float Since { get { return notedAt == Time.frameCount ? noted : 0f; } }
+        static float noted;
+        static int notedAt = -1;
+
+        public static void Note()
+        {
+            if (!looked) Look();
+            noted = now != null && since != null && now() ? Mathf.Clamp(since(), 0f, 0.1f) : 0f;
+            notedAt = Time.frameCount;
         }
 
         /// <summary>A thing that rides with the ship v, placed as at v's last physics step, carried on to where v is drawn this frame.</summary>

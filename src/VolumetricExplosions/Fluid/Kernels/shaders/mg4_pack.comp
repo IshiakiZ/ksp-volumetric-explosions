@@ -1,0 +1,15 @@
+// The open shares over the densities, four cells of a row put into a texel (mg4.glsl).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uLN;
+uniform sampler3D uBeta;
+layout(rgba16f, binding = 0) uniform writeonly image3D oBeta;
+void main() {
+    ivec3 t = ivec3(gl_GlobalInvocationID);
+    if (4 * t.x >= uLN.x || t.y >= uLN.y || t.z >= uLN.z) return;
+    vec4 b = vec4(0.0);
+    for (int i = 0; i < 4; i++) {
+        ivec3 c = ivec3(4 * t.x + i, t.yz);
+        if (c.x < uLN.x) b += vec4(i == 0 ? 1.0 : 0.0, i == 1 ? 1.0 : 0.0, i == 2 ? 1.0 : 0.0, i == 3 ? 1.0 : 0.0) * texelFetch(uBeta, c, 0).r;
+    }
+    imageStore(oBeta, t, b);
+}

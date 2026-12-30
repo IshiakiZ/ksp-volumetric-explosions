@@ -1,0 +1,15 @@
+// A sweep of the pressure's solver, four cells to a texel (mg4.glsl): mg_smooth.comp's.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "mg4.glsl"
+uniform float uOmega;
+layout(rgba16f, binding = 0) uniform writeonly image3D oP;
+void main() {
+    ivec3 t = ivec3(gl_GlobalInvocationID);
+    if (outsideT(t)) return;
+    vec4 bc = texelFetch(uBeta, t, 0);
+    if (bc.x + bc.y + bc.z + bc.w <= 0.0) return;
+    vec4 pc = pAt4(t), sum, wsum;
+    stencil4(t, bc, pc, sum, wsum);
+    vec4 on = step(vec4(1e-30), wsum) * step(vec4(1e-30), bc);
+    imageStore(oP, t, on * mix(pc, (sum - texelFetch(uRhs, t, 0)) / max(wsum, vec4(1e-30)), uOmega));
+}

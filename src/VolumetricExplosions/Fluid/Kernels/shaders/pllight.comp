@@ -23,11 +23,12 @@ void main() {
         float tau = 0.0, t = 2.0 * uDH, step = 1.5 * uDH;
         for (int k = 0; k < 10 && t < d; k++) {
             vec3 q = (P + ld * t) / uBox;
+            if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) break;   // (0.14.4: a flame outside the window: nothing to read past its faces)
             vec2 o = textureLod(uO, q, log2(float(uDR)) + log2(step / uDH)).rg;
             tau += (o.r - uGeff * max(o.r - o.g, 0.0)) * min(step, d - t);
             t += step; step *= 1.5;
         }
         E += ld * seg.w / (d * d) * exp(-tau);
     }
-    imageStore(oPL, c, vec4(E, 0.0));
+    imageStore(oPL, c, vec4(clamp(E * (1.0 / 1024.0), vec3(-6.0e4), vec3(6.0e4)), 0.0));    // (in units of 1,024 lux, as difgather.comp's; 0.14.4: what the half floats it is kept in can hold)
 }

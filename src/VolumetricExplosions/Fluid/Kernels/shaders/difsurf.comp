@@ -53,7 +53,7 @@ void main() {
     float tauG = texture(uLv, vec3((float(c.x) + 0.5) / float(uDN.x), 0.5 / float(textureSize(uLv, 0).y), (float(c.z) + 0.5) / float(uDN.z))).b;
     vec3 Bg = uGroundAlb * (uSunE * max(uSunDir.y, 0.0) * exp(-tauG) + uFsky[2]);
     float ka[6]; vec3 F = vec3(0.0); float nOpen = 0.0;
-    vec3 plv = texelFetch(uPL, c, 0).xyz;
+    vec3 plv = 1024.0 * texelFetch(uPL, c, 0).xyz;            // (kept in units of 1,024 lux, as uGA: difgather.comp)
     for (int k = 0; k < 6; k++) {
         ivec3 n = c + DIR[k];
         bool ground = n.y < 0 && uGroundY > -0.5;
@@ -69,7 +69,7 @@ void main() {
     vec3 J = vec3(0.0), phis = phi;
     float cap = ri;
     if (nOpen > 0.0) {
-        vec4 ga = texelFetch(uGA, c, 0);
+        vec4 ga = texelFetch(uGA, c, 0) * vec4(1024.0, 1024.0, 1024.0, 1.0);
         float Rb = 2.0;
         vec3 Fm = ga.a * F / nOpen + ga.rgb;
         // same 1-D absorbing line as the solver's boundary: surface fluence without the direct sunlight ...
@@ -127,6 +127,9 @@ void main() {
 }
 #else
 uniform sampler3D uPS, uPJ, uPN;
+// (p266) for the fire's patches (ages.glsl) the normals carry a fourth number to the picture: skin.glsl's uSkin.x over how fast the air's small eddies turn here
+#include "skin.glsl"
+uniform sampler3D uStir;
 vec3 enc(vec3 x) { return log(1.0 + max(x, vec3(0.0))); }
 // Clear-air cells take the mean of the surface cells around them. Smoke cells just INSIDE a dense surface cell
 // take that surface cell's values too (weighted by how opaque the surface cell is): the camera never sees their
@@ -136,7 +139,8 @@ void main() {
     if (any(greaterThanEqual(c, uDN))) return;
     vec4 ps0 = texelFetch(uPS, c, 0), pj0 = texelFetch(uPJ, c, 0), pn0 = texelFetch(uPN, c, 0);
     bool smoke = pj0.a > 0.5, boundary = pn0.a > 0.5;
-    if (boundary) { imageStore(oPS, c, vec4(enc(ps0.rgb), ps0.a)); imageStore(oPJ, c, vec4(enc(pj0.rgb), 1.0)); imageStore(oPN, c, pn0); return; }
+    float stir = uSkin.x > 0.0 ? uSkin.x / max(texture(uStir, (vec3(c) + 0.5) / vec3(uDN)).r, uSkin.y) : 0.0;
+    if (boundary) { imageStore(oPS, c, vec4(enc(ps0.rgb), ps0.a)); imageStore(oPJ, c, vec4(enc(pj0.rgb), 1.0)); imageStore(oPN, c, vec4(pn0.xyz, stir)); return; }
     vec4 s = vec4(0.0); vec3 j = vec3(0.0), n = vec3(0.0); float w = 0.0, thick = 0.0;
     for (int dz = -1; dz <= 1; dz++) for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
         ivec3 q = c + ivec3(dx, dy, dz);
@@ -153,9 +157,9 @@ void main() {
         vec4 pm = mix(ps0, s / w, beta);
         imageStore(oPS, c, vec4(enc(pm.rgb), pm.a));
         imageStore(oPJ, c, vec4(enc(mix(pj0.rgb, j / w, beta)), smoke ? 1.0 : 0.0));
-        imageStore(oPN, c, vec4(mix(pn0.xyz, n / w, beta), 0.0));
+        imageStore(oPN, c, vec4(mix(pn0.xyz, n / w, beta), stir));
     } else {
-        imageStore(oPS, c, vec4(enc(ps0.rgb), ps0.a)); imageStore(oPJ, c, vec4(enc(pj0.rgb), smoke ? 1.0 : 0.0)); imageStore(oPN, c, vec4(pn0.xyz, 0.0));
+        imageStore(oPS, c, vec4(enc(ps0.rgb), ps0.a)); imageStore(oPJ, c, vec4(enc(pj0.rgb), smoke ? 1.0 : 0.0)); imageStore(oPN, c, vec4(pn0.xyz, stir));
     }
 }
 #endif

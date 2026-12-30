@@ -29,19 +29,31 @@ uniform sampler3D uSolid;
 uniform float uLightSolid;
 uniform vec4 uSprayL;      // x 1: counted, y 1 / an air cell's room, m-3, z the share of the clods' light absorbed, w the powder's
                            // (p255: x 2, a blast at sea's drops: water, kept out of the dust's share and so untinted)
+// (p266) What a fire's face sends out on the mean over its patches (ages.glsl), which is several times its mean heat's light: five ages, each for a share of them
+// (within 2% of the lumps' own spread, card/skinages.py)
+#include "skin.glsl"
+#include "ages.glsl"
+uniform sampler3D uStir;
+vec3 skinLight(float T, float p) {
+    return 0.02 * blackbody(skinAged(T, p, -2.573)) + 0.08 * blackbody(skinAged(T, p, -1.667)) + 0.20 * blackbody(skinAged(T, p, -0.892))
+         + 0.30 * blackbody(skinAged(T, p, -0.111)) + 0.40 * blackbody(skinAged(T, p, 0.914));
+}
 float sinhc(float x) { return x < 1e-3 ? 1.0 : sinh(x) / x; }
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(c, uDN))) return;
     vec3 sa = vec3(0.0), ssp = vec3(0.0), em = vec3(0.0), q = vec3(0.0);
     float solidN = 0.0;                                // (p238) the fine cells of ground in this cell
+    float stir = uSkin.x / max(texture(uStir, (vec3(c) + 0.5) / vec3(uDN)).r, max(uSkin.y, 1e-3));
     float chord = uHf / (abs(uSunDir.x) + abs(uSunDir.y) + abs(uSunDir.z));   // mean chord of a cell along the beam
     for (int k = 0; k < uDR; k++) for (int j = 0; j < uDR; j++) for (int i = 0; i < uDR; i++) {
         ivec3 f = c * uDR + ivec3(i, j, k);
         vec4 o = texelFetch(uO, f, 0);
         float glows = uLightSolid > 0.5 && texture(uSolid, (vec3(f) + 0.5) / vec3(uDN * uDR)).r > 0.5 ? 0.0 : 1.0;
         solidN += 1.0 - glows;
-        em += glows * absRGB(o) * blackbody(hotK(o));  // (what glows, before the earth's cold cover is counted)
+        // (what glows, before the earth's cold cover is counted)
+        if (uFireAges > 0.0 && uSkin.x > 0.0 && o.g > 1e-5 && o.a > 0.6 * o.g) em += glows * absRGB(o) * skinLight(hotK(o), skinLost(hotK(o), stir, 1.0 - exp(-4.0 * uHf * o.g)));
+        else em += glows * absRGB(o) * blackbody(hotK(o));
         if (uSprayL.x > 0.5) {
             vec3 u = (vec3(f) + 0.5) / vec3(uDN * uDR);
             float ec = max(texture(uSprayD0, u).x, 0.0) * uSprayL.y, ep = max(texture(uSprayD1, u).w, 0.0) * uSprayL.y;

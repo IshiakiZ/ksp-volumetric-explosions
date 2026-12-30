@@ -131,11 +131,15 @@ float joinFade(vec3 p) {
     if (uFineN > 1) { vec3 q = max(max(uFineLo1 - p, p - uFineHi1), vec3(0.0)); d = min(d, max(q.x, max(q.y, q.z))); }
     return clamp(d / uJoinFade, 0.0, 1.0);
 }
+// ((0.14.4), 2026-12-28, Tune.SgsStay) uSgsFrom: the window's corner over the ground, whole tiles of the noise off (m). The noise is laid
+// by the ground's metres; until then by the window's own, and in a window that follows a craft it went along with the craft, past
+// the trail at rest in it.
+uniform vec3 uSgsFrom;
 vec3 sgsVel(vec3 p) {
     float us = texture(uSgs, p / vec3(uN)).r * uSgsGain * joinFade(p);
     if (uSgsCap > 0.0) us = min(us, uSgsCap);
     if (us <= 1e-4) return vec3(0.0);
-    vec3 P = p * uH;
+    vec3 P = p * uH + uSgsFrom;
     vec3 v = vec3(0.0);
     float L = uSgsLmax * 6.0, a = 1.0, sp = 1.0;
     for (int i = 0; i < uSgsOct; i++) {

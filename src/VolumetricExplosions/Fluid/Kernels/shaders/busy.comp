@@ -1,0 +1,85 @@
+// (session 613, Tune.Busy) What each block of eight smoke cells a side holds before a step: where in it anything worth carrying lies, whether something is about to be made in it,
+// and how far its air goes in the step. busywide.comp says from that which cells there is something to do in. As the window will stand in the step (uShift: its pending move).
+// (session 614, Tune.BusyTight) Where: its 4 x 4 x 4 cubes of two cells a side, sixteen bits to a channel, a layer (z) each; until then only whether.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+#include "grid.glsl"
+#include "emit.glsl"
+uniform ivec3 uM, uBN;
+uniform sampler3D uA, uB, uSolid;
+uniform vec4 uLeastA, uLeastB;  // what counts: heat (K), fuel, burnt gas, vapour (g/kg) either way of the air's; soot, white, drops, dust (g/kg)
+uniform float uLiftSees;        // the wind up or down (m/s) from which a block counts in damp air, whose lifting makes cloud (0 = never)
+uniform vec4 uRaise;            // react.comp's: dust the wind lifts off the ground
+uniform float uOutBusyOn;       // the coarser window's own map, spread: whether anything may come in through a face
+uniform sampler3D uOutBusy;
+uniform ivec3 uOutBN;
+uniform vec3 uOutBAt;           // this window's low corner in that map's blocks
+uniform float uOutBScale;       // and one of this map's blocks in them
+uniform sampler3D uEddy;        // the speed of the eddies made up below the wind's cells (sgs.comp's, smoothed), m/s, and
+uniform vec2 uEddyMost;         // their gain and the most it may come to (advect_scalar.comp's uSgsGain, uSgsCap): they carry smoke as the wind does
+layout(rgba32f, binding = 0) uniform writeonly image3D oBusy;    // the cubes that hold something
+layout(rg16f, binding = 1) uniform writeonly image3D oReach;     // x how far the air goes in the step, smoke cells; y 1 = something is made in the block, or may come in through a face
+void main() {
+    ivec3 b = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(b, uBN))) return;
+    ivec3 r = uM / uN;                                      // smoke cells in a wind cell
+    ivec3 base = b * 8 + uShift * r;
+    vec4 holds = vec4(0.0);
+    float has = 0.0;
+    // (eight cells at a reading, between them: their mean)
+    for (int k = 0; k < 64; k++) {
+        vec3 q = (vec3(base) + 2.0 * vec3(k & 3, (k >> 2) & 3, k >> 4) + 1.0) / vec3(uM);
+        if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) continue;
+        vec4 A = abs(texture(uA, q)), B = abs(texture(uB, q));
+        if (any(greaterThan(A, uLeastA)) || any(greaterThan(B, uLeastB))) {
+            float bit = float(1 << (k & 15));
+            int layer = k >> 4;
+            holds += vec4(layer == 0 ? bit : 0.0, layer == 1 ? bit : 0.0, layer == 2 ? bit : 0.0, layer == 3 ? bit : 0.0);
+        }
+    }
+    // the wind in it, and the ground
+    ivec3 w0 = b * 8 / r;
+    ivec3 st = max(ivec3(8) / r / 4, ivec3(1));
+    float most = 0.0, along = 0.0, lift = 0.0, land = uGround == 1 && b.y == 0 ? 1.0 : 0.0;
+    for (int k = 0; k < 64; k++) {
+        ivec3 w = w0 + st * ivec3(k & 3, (k >> 2) & 3, k >> 4);
+        if (any(greaterThanEqual(w, uN))) continue;
+        vec3 v = abs(texelFetch(uVel, clamp(w + uShift, ivec3(0), uN - ivec3(1)), 0).xyz);
+        most = max(most, max(v.x, max(v.y, v.z))); along = max(along, length(v.xz)); lift = max(lift, v.y);
+        if (uRaise.x != 0.0) {
+            if (texelFetch(uSolid, w, 0).r > 0.5) land = 1.0;
+            if (w.y > 0 && (k & 12) == 0) { if (texelFetch(uSolid, w - ivec3(0, 1, 0), 0).r > 0.5) land = 1.0; }
+        }
+    }
+    float eddy = 0.0;
+    for (int k = 0; k < 8; k++) eddy = max(eddy, texture(uEddy, (vec3(w0 + uShift + st) + 2.0 * vec3(st) * vec3(k & 1, (k >> 1) & 1, k >> 2)) / vec3(uN)).r);
+    eddy = min(eddy * uEddyMost.x, uEddyMost.y > 0.0 ? uEddyMost.y : 1e9);
+    if (uLiftSees > 0.0 && lift > uLiftSees) has = 1.0;
+    if (uRaise.x != 0.0 && land > 0.5 && along * (1.0 + 1.1 * uRaise.w) > 0.9 * uRaise.y) has = 1.0;
+    // what the sources make in it
+    float hs = uH * float(uN.y) / float(uM.y), rb = 7.0 * hs;    // (half a block's diagonal)
+    vec3 P = (vec3(b) + 0.5) * 8.0 * hs;
+    for (int i = 0; i < uNumEm; i++) {
+        vec3 d = uEmDir[i].xyz, rel = P - uEmPos[i].xyz;
+        float L = uEmDir[i].w, R0 = uEmPos[i].w, t = dot(rel, d);
+        if (L == 0.0) { if (length(rel) < R0 * (1.0 + 1.6 * uEmFan[i].z) + rb) has = 1.0; }
+        else {
+            float far = length(rel - t * d);
+            if (L < 0.0) { if (t > -rb - max(4.0 * hs, 8.0) && t < -L + rb + max(4.0 * hs, 8.0) && far < R0 * (uEmFan[i].z > 0.0 ? 2.0 : 1.0) + rb) has = 1.0; }
+            else if (t > -rb && t < L + rb) {
+                float sp = uEmPar[i].y < -0.5 && uEmPar[i].y > -1.5 ? -1.0 - uEmPar[i].y : uEmPar[i].y;
+                if (far < max(R0, R0 + sp * clamp(t + rb, 0.0, L)) + rb) has = 1.0;
+            }
+        }
+    }
+    // what may come in through a face
+    if (uOut == 1 && (any(equal(b, ivec3(0))) || any(greaterThanEqual(b, uBN - ivec3(1))))) {
+        if (uOutBusyOn < 0.5) has = 1.0;
+        else {
+            ivec3 o = ivec3(floor(uOutBAt + (vec3(b) + 0.5) * uOutBScale));
+            if (any(lessThan(o, ivec3(0))) || any(greaterThanEqual(o, uOutBN)) || texelFetch(uOutBusy, clamp(o, ivec3(0), uOutBN - ivec3(1)), 0).r > 0.5) has = 1.0;
+        }
+    }
+    // (the noise the eddies are made of is of unit mean square: 3.2 times it covers all but its rarest places)
+    imageStore(oBusy, b, holds);
+    imageStore(oReach, b, vec4(min((1.1 * most + 3.2 * eddy) * uDt / hs, 1000.0), has, 0.0, 0.0));
+}

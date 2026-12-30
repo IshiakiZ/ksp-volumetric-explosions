@@ -24,5 +24,9 @@ void main() {
                   textureLod(uO, (P + e.yyx) / uBox, lod).r - textureLod(uO, (P - e.yyx) / uBox, lod).r);
     float gl = length(g);
     if (gl < 1e-9 || uOpen < 0.5) { imageStore(oGA, c, vec4(0.0, 0.0, 0.0, 1.0)); return; }
-    imageStore(oGA, c, hemiGather(P, -g / gl, 1.5, 0.0));
+    // ((session 615) in units of 1,024 lux: the store's half floats end at 65,504, and a fireball lights the smoke that faces it with a million. Red
+    // and green both stood at that end, and blue not far under it: white smoke beside a night's fireball was grey, then yellow-green as the fire
+    // cooled, over a ground its light turned orange; and by day the launch cloud beside a blast went cream and lime.)
+    vec4 got = hemiGather(P, -g / gl, 1.5, 0.0);
+    imageStore(oGA, c, vec4(got.rgb * (1.0 / 1024.0), got.a));
 }

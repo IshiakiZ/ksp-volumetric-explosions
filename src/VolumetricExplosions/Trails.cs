@@ -64,6 +64,16 @@ namespace VolumetricExplosions
             return tookBefore.Contains(trail.id);
         }
 
+        /// <summary>
+        /// (Since Level 11.) Fuel pouring out of a torn tank of a craft going through the air, not alight, this frame: so many kilograms a
+        /// second from there (the scene's axes), the craft going so over the ground (as a vessel's srf_velocity), the stream so wide where it
+        /// leaves the tank (its half, metres), and how much of the air the craft holds up (its drag's area, square metres: 0, a thin
+        /// stream's own width goes by the air's eddies alone). The air tears the stream into a mist, which hangs behind as a white trail, as
+        /// wide as the craft's wake, and dries up. The same id every frame for the same tear. False where nothing can be drawn of it: no
+        /// simulated air running, hardly any air there, or going too slowly for the air to break the stream up.
+        /// </summary>
+        public static bool Leaking(int id, Vector3d at, Vector3d going, float kilograms, float wide, float drag) => Lab.On && Lab.Pouring(id, at, going, kilograms, wide, drag);
+
         internal static void Took(int id) { Answering(Time.frameCount); tookNow.Add(id); }
 
         // (the ids taken in the frame before are the answer given in this one: turned over by the first of a frame to ask or to tell)

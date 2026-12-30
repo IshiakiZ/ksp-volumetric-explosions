@@ -1,0 +1,318 @@
+// (session 612, 2026-12-27) A blast where there is no air: its flash, the frozen cloud its tanks let out and the dust it
+// throws, marched through the picture of speeds (airfn.glsl). Two pictures, for aircomb.comp: its light in rgb (cd/m2) and what it
+// lets through in a; then the scene's depth there, what its shadow leaves of the scene's light, how far the march could go (m) and
+// how far off what is seen lies.
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+layout(rgba16f, binding = 0) uniform writeonly image2D oPic;
+layout(rgba32f, binding = 1) uniform writeonly image2D oAux;
+uniform ivec2 uRes;
+uniform sampler2D uDepth;
+uniform ivec2 uDepthSize;
+uniform vec4 uDepthPar;                  // x 1 = there is a depth, y near plane, z far plane, w 1 = reversed
+uniform sampler2D uLight;                // airlight.comp's
+uniform vec3 uCamR, uCamU, uCamF;        // the camera's right, up and forward, in the blast's own frame
+uniform vec3 uEye;                       // from where the blast is centred by now (fallen as far as what it threw) to the camera, m
+uniform vec3 uFireAt;                    // the fire's middle from there
+uniform float uTanHalf;
+uniform vec3 uSun;                       // the way to the sun, in the blast's own frame
+uniform vec3 uSunE;                      // its light, lux
+uniform vec3 uGnd;                       // the light from all round it, the ground's or the world's below, cd/m2
+uniform vec3 uGndD;                      // and what its dust sends on of that
+uniform float uWay;                      // t: the way gone by what left at 1 m/s, m
+uniform vec3 uGoI;                       // the wreck's own motion that its ice keeps, and its dust, m/s: along the ground, or none
+uniform vec3 uGoD;                       // (a free blast's middle goes with the wreck instead)
+uniform vec3 uCore;                      // where the fingers' lines meet, from the blast's middle, m: the ice's own middle, gone along with its share of that motion (the dust's, of a blast without ice)
+uniform vec4 uMuch;                      // x the ice's shadow by now (its grains' cross-section in all, m2), y the dust's
+uniform vec3 uDustA;                     // how much of the light that meets it the dust sends on, by colour
+uniform vec4 uFire;                      // x the fire's radius now, m (0: none), y its light at the middle, cd/m2, z its heat there, K, w how thick it is across that radius
+uniform vec4 uFire2;                     // x how streaked, y how much of its light is its own colour (not its heat's), z how far out it goes, radii, w free
+uniform vec3 uFireC;                     // that colour
+uniform float uFireI;                    // the light it throws, candela
+uniform vec4 uFlash;                     // another blast's fire within this one's cloud, the brightest of them: xyz from the blast's middle, m, w candela (0: none)
+uniform vec4 uFlashC;                    // its colour, and its radius, m
+uniform vec4 uHorizon;                   // xyz the way to the sun laid level, w the sun's sine: what of the cloud the ground's edge hides from it
+uniform float uBodyR;                    // the world's radius, m
+uniform int uSteps;
+uniform vec4 uPhase;                     // where the middle lies on the picture, pixels, times .6180340 (x, y) and times .7548777 (z, w), without their whole turns
+uniform float uShadow;                   // how dark its shadow on the scene may be (0: none)
+uniform vec4 uIceMore;                   // x how much of the light that came by more than one way the ice keeps (clean ice: 1; with soot in it less); y how much of the vapour's cloud is left against the coarser frost (it is gone in seconds, that falls back to the ground), z and so of the shadow of all the ice (the light's picture has it as it was); w free
+uniform float uClear;                    // from the eye out to there what flies is seen thinner, m (0: as it is)
+uniform vec4 uNear;                      // x how far toward the sun a finger's own shade is asked for (shares of its speed; 0: not), y how much it counts, z how much of it stands for the whole
+#include "airfn.glsl"
+#include "airtold.glsl"
+// How much of the light a step can hold back at the most: under LEAST it is passed over, under ONCE it is taken in one sample,
+// under TWICE in two, under FOUR in four, else in eight. What a sample then does hold back: under FAINT it is dark, under OWN it
+// has no shade of its own asked for. FULL: the ice's outermost speeds, which no finger reaches (airjets.comp, uIce.x of them).
+// Sixteen steps so are nearer the truth than forty blind ones were, for less.
+const float LEAST = 1e-3, ONCE = 0.15, TWICE = 0.8, FOUR = 2.0, FAINT = 3e-4, OWN = 0.03, FULL = 0.86;
+
+float hg(float mu, float g) { return (1.0 - g * g) / (12.566371 * pow(max(1.0 + g * g - 2.0 * g * mu, 1e-4), 1.5)); }
+// Frozen droplets: most of the light goes on nearly straight, some comes back.
+float iceWay(float mu) { return 0.55 * hg(mu, 0.78) + 0.45 * hg(mu, -0.10); }
+// Grains of rock: the coarse of them small dull balls, brightest with the sun behind the eye (the phase law of one), the fine send
+// most of it on toward where it was going, and some of it goes anywhere. In all half as much again as falls on it: ground rock is
+// paler than the ground it came off. (It was nearly three times as much, by a slip in the ball's own law, and the Mun's grey
+// dust stood over the Mun's grey ground as a white fog.)
+float dustWay(float mu) { float a = acos(clamp(-mu, -1.0, 1.0)); return 0.05 * (sin(a) + (3.14159265 - a) * cos(a)) + 0.5 * hg(mu, 0.55) + 0.02; }
+
+// The light's picture (airlight.comp): the ways unfolded onto squares of 96, one for each of 24 speeds S q^2, in 6 by 4.
+vec4 litAt(vec3 v, float S) {
+    float s = max(length(v), 1e-3), q = sqrt(min(s / S, 1.0)) * 24.0 - 0.5;
+    q = clamp(q, 0.0, 23.0);
+    float k0 = min(floor(q), 22.0), f = q - k0, k1 = k0 + 1.0;
+    vec2 p = (folded(v / s) * 95.0 + 0.5) / 96.0;
+    vec4 a = textureLod(uLight, (vec2(mod(k0, 6.0), floor(k0 / 6.0)) + p) / vec2(6.0, 4.0), 0.0);
+    vec4 b = textureLod(uLight, (vec2(mod(k1, 6.0), floor(k1 / 6.0)) + p) / vec2(6.0, 4.0), 0.0);
+    return mix(a, b, f);
+}
+// How much lies between v and the sun, and the middle; from outside the ball of speeds, from where the sun's way comes into it,
+// and toward the middle all there is that way. (That was nothing, once: the ice just outside the dust's ball had no dust behind
+// it, the ice just inside had all of it, and the ball stood in the white as a dome with a rim.)
+vec4 litFrom(vec3 v, float S) {
+    float r2 = dot(v, v), S2 = S * S * 0.998;
+    vec4 l = litAt(v, S);
+    if (r2 > S2) {
+        float b = dot(v, uSun), q = b * b - r2 + S2;
+        l.xy = vec2(0.0);
+        if (b < 0.0 && q > 0.0) l.xy = litAt(v - uSun * (b + sqrt(q)), S).xy;
+    }
+    return l;
+}
+// The light a fire throws on what stands at x: from its middle, no nearer than its own radius, through so much ice and dust.
+// (The ice round a fire is a lamp's milk glass: it turns the light about until nearly all of it has come out, and the outside of so
+// much of it shines the brighter for it. The dust swallows what comes to it)
+// round_: how much there is round x itself (a thin rim has the lamp's light once, however much of it lies behind).
+// x for the ice, y for the dust: behind the sheet of dust that runs out along the ground the ice is lit all the same, through the ice round about, where there is
+// much of that. (By the straight way alone, a dark band ran across the burning cloud.)
+vec2 lampAt(vec3 x, vec3 from_, float cd, float radius, float iceF, float dustF, float round_) {
+    vec3 f = x - from_;
+    float past = exp(-1.2 * dustF);
+    return cd / max(dot(f, f), radius * radius) * 0.0796 * (2.2 - 1.2 * exp(-0.5 * min(iceF, round_))) / (1.0 + 0.02 * iceF) * vec2(mix(past, max(past, 0.6), 1.0 - exp(-0.25 * iceF)), past);
+}
+float eyeDepth(vec2 uv) {
+    if (uDepthPar.x < 0.5) return 1e9;
+    float d = texelFetch(uDepth, ivec2(uv * vec2(uDepthSize)), 0).r;
+    bool rev = uDepthPar.w > 0.5;
+    if (rev ? d <= 1e-7 : d >= 0.9999999) return 1e9;
+    float nf = uDepthPar.y * uDepthPar.z, span = uDepthPar.z - uDepthPar.y;
+    return min(rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span), 1e9);
+}
+// How much of the sun a place that high over the blast's ground and that far along sees over the world's edge.
+float risen(vec3 x) {
+    if (uHorizon.w > 0.12) return 1.0;
+    float h = max(dot(x, uUp), 0.0), s = uHorizon.w + dot(x, uHorizon.xyz) / uBodyR;
+    return smoothstep(-0.006, 0.006, s + sqrt(2.0 * h / uBodyR));
+}
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec2 uv = (vec2(px) + 0.5) / vec2(uRes);
+    vec2 nd = (uv * 2.0 - 1.0) * vec2(uTanHalf * float(uRes.x) / float(uRes.y), uTanHalf);
+    vec3 ray = uCamF + uCamR * nd.x + uCamU * nd.y;
+    float len = length(ray);
+    ray /= len;
+    float z = eyeDepth(uv), end = z * len;
+    vec3 sum = vec3(0.0);
+    float T = 1.0, shade = 1.0, gone = 0.0, left = 0.0;              // (these two: how far off what is seen lies, and how much of it there is)
+    vec3 a = uEye / uWay, b = ray / uWay;                            // the ray in speeds: v = a + b s
+    float SI = uMuch.x > 0.0 ? iceFar() : 0.0, SD = uMuch.y > 0.0 ? dustFar() : 0.0, S = max(SI, SD);
+    float mu = dot(ray, uSun);
+    // Where the samples of this ray stand in their steps. All the cloud's fingers are lines through its middle, on the picture too,
+    // and rays through one such line cut the same fingers at the same angles: so along the line, pixel by pixel, the samples move on
+    // by the golden section of a step, and aircomb.comp, which takes the mean along it, has as good as twenty-six times as many of them.
+    // Counted from the middle, in rows or in columns, whichever the line crosses more of: the two agree on the diagonals. (Counted
+    // from the picture's corner they did not, and one could see a straight line there.) No frame's own chance in it: a game that
+    // is paused stands still.
+    // (The middle of what flies is where its lines meet. A wreck that strikes at a hundred metres a second gives its ice half of that:
+    // counted from where the blast was, every long finger came out with teeth.)
+    vec3 eyeC = uEye - uCore, mid3 = vec3(-dot(eyeC, uCamR), -dot(eyeC, uCamU), -dot(eyeC, uCamF));
+    vec2 line2 = mid3.xy / uTanHalf * 0.5 * float(uRes.y) - (vec2(px) + 0.5 - 0.5 * vec2(uRes)) * mid3.z;
+    bool rows = abs(line2.y) >= abs(line2.x);
+    float along = (rows ? float(px.y) : float(px.x)) + 0.5, turn = (rows ? line2.y : line2.x) * mid3.z < 0.0 ? 1.0 : -1.0;
+    // (and every other line half a step on: the comb takes its samples between two lines, and so has them twice as close. A finger's faint
+    // end, thinner than a fifth of a step, was met by two of its thirteen here and three there: it came out as a row of bricks.)
+    float pair = 0.5 * float((rows ? px.x : px.y) & 1);
+    float noise = fract(turn * (0.6180340 * along - (rows ? uPhase.y : uPhase.x)) + pair);
+    float w3 = 1.0 / (uWay * uWay * uWay), over = 1.0 / (uWay * uWay);
+    float two_ = fract(turn * (0.7548777 * along - (rows ? uPhase.w : uPhase.z)) + 0.31), pixel = 2.0 * uTanHalf / float(uRes.y);      // (a second share of chance; and a pixel's width, radians)
+    float pI = iceWay(mu), pD = dustWay(mu);
+    // ---- where the fire is on this ray, so that what lies before it and behind it is told apart
+    float fireS = dot(uFireAt - uEye, ray);
+    vec3 fire = vec3(0.0);
+    float fireT = 1.0;
+    if (uFire.x > 0.0) {
+        vec3 o = uEye - uFireAt;
+        float Rf = uFire.x * uFire2.z;
+        vec3 n2 = o + ray * fireS;
+        float h2 = Rf * Rf - dot(n2, n2);
+        if (h2 > 0.0) {
+            float h = sqrt(h2), s0 = max(fireS - h, 0.0), s1 = min(fireS + h, end), of = max(length(n2), 0.30 * uFire.x);
+            if (s1 > s0) {
+                float t0 = atan((s0 - fireS) / of), t1 = atan((s1 - fireS) / of), dt = (t1 - t0) / 16.0;
+                for (int k = 0; k < 16; k++) {
+                    float th = t0 + (float(k) + noise) * dt, c = cos(th), s = fireS + of * tan(th), ds = of * dt / (c * c);
+                    vec3 p = (o + ray * s) / uFire.x;
+                    float r = max(length(p), 0.02);
+                    vec3 d = p / r;
+                    if (uIce.w > 0.5 && dot(o + ray * s, uUp) < -uFire.x) continue;
+                    vec3 dj = vec3(dot(d, uTurnB), dot(d, uTurnA), -dot(d, cross(uTurnA, uTurnB)));
+                    vec2 j = jetsAt(dj, 0.0).rg;
+                    // (streaks: the gas runs out farther and thicker along some ways than others, and thins as it goes. By the narrow
+                    // fingers alone: with the map's few broad lobes in it the white of a flash had corners, and looked like a box)
+                    float reach = max(0.35 + 1.5 * (j.x - 0.85 * (jetsAt(dj, 5.0).r - 0.42)), 0.2);
+                    float rr = r / mix(1.0, reach, uFire2.x), out_ = max(rr, 1.0);
+                    float dens = mix(1.0, min(0.25 + j.y, 3.0), uFire2.x * clamp(r, 0.0, 1.0)) / (out_ * out_) * (1.0 - smoothstep(0.55 * uFire2.z, uFire2.z, r));
+                    float heat = uFire.z * pow(out_, -0.44);
+                    vec3 hot = exp(vec3(-23600.0, -26160.0, -30940.0) * (1.0 / heat - 1.0 / uFire.z));
+                    vec3 own = mix(hot * vec3(1.0, 0.80, 0.52), uFireC * hot.y, uFire2.y);
+                    float tf = exp(-dens * ds / uFire.x * uFire.w);
+                    fire += fireT * own * uFire.y * (1.0 - tf);
+                    fireT *= tf;
+                }
+            }
+        }
+    }
+    bool fired = uFire.x <= 0.0;
+    // ---- the frozen cloud and the dust
+    float mid = -dot(eyeC, ray);                                     // where the ray passes nearest the middle, m
+    vec3 near = eyeC + ray * mid;
+    float off = max(length(near), 0.07 * S * uWay), R = max(SI > 0.0 ? max(FULL * uIce.x, uFog.x * max(FOGFAR, 1.15 * uFog2.x)) * uWay + length(uCore - uGoI * uWay) : 0.0, SD > 0.0 ? SD * uWay + length(uCore - uGoD * uWay) : 0.0), half2 = R * R - dot(near, near);
+    if (S > 0.0 && half2 > 0.0) {
+        float h = sqrt(half2), s0 = max(mid - h, 0.0), s1 = min(mid + h, end);
+        if (s1 > s0) {
+            // Steps at even angles seen from the middle: close together where the ray passes it, where the matter is thickest. Each is
+            // first asked how much there can be in it at the most (airfn.glsl): nothing, and it is passed over; little, and one sample
+            // anywhere in it will do, one ray's here and the next one's there; much, and it is taken in two to eight: what a step holds
+            // back goes by the power of what is in it, and the mean of many rays is no cure for that. (Taken finer
+            // where a sample had met something, as it was at first, it was wrong: the many samples that just missed a finger counted
+            // as they were and the few that met it were taken again, so every finger came out too faint.)
+            // The angles are counted from the eye's own, as seen from the middle: every ray through one line then has its steps at the same
+            // ways out from the middle, and a finger lies in the same part of the same step all along. (Counted from where each ray
+            // comes into the cloud they slid over the fingers, and every finger was laid with leaves, some thirty pixels long.)
+            float te = atan(-mid / off), t0 = atan((s0 - mid) / off), t1 = atan((s1 - mid) / off), dt = 3.14159265 / float(uSteps);
+            float first = floor((t0 - te) / dt);
+            int whole = int(ceil((t1 - te) / dt) - first), done = 0, parts = 0;
+            // (What a ray's samples add up to jumps, as they all move on together, by what there is at its ends times a step: at the eye,
+            // where one stands inside the cloud, and before the ground. And where the steps change their width, by that. The comb takes
+            // the mean of such a saw's teeth, but not all of it: upright hairlines in the sky, rows of little bricks on the ground.
+            // So the steps next to such a place are weighed by where in them the samples stand, as if each sample had the room halfway to the next.)
+            float st = dt, at = t0, mostI = 0.0, mostF = 0.0, mostD = 0.0, was_ = 0.0, weigh = 1.0;
+            bool inside = s0 <= 0.0;
+            for (int k = 0; k < whole * 9; k++) {
+                if (parts == 0) {
+                    if (done >= whole) break;
+                    at = te + (first + float(done)) * dt; done++;
+                    float from_ = max(at, t0), to_ = min(at + dt, t1), span = max(to_ - from_, 1e-5);
+                    // (the scene cuts the last step short, and its samples stand in what is left of it)
+                    bool last = done >= whole;
+                    if (!inside) was_ = -1.0;
+                    inside = true;
+                    float th = 0.5 * (from_ + to_), c = cos(th), s = mid + off * tan(th), wide = off * span / (c * c);
+                    vec3 v = a + b * s, vI = v - uGoI, vD = v - uGoD;
+                    // (half the step, in speeds, along each one's way out and across it: how much slower its slowest is, and how far round it goes)
+                    float si = max(length(vI), 1e-3), sd = max(length(vD), 1e-3), hw = 0.5 * wide / uWay, outI = dot(ray, vI) / si, outD = dot(ray, vD) / sd;
+                    float loI = 1.0 - min(hw / si * abs(outI) + 0.02, 0.5), loD = 1.0 - min(hw / sd * abs(outD) + 0.02, 0.5);
+                    mostI = 0.0; mostF = 0.0; mostD = 0.0;
+                    if (uFog.x > 0.0 && si * loI < SI && (uIce.w < 0.5 || dot(vI, uUp) > -hw)) mostF = uIceMore.y * uMuch.x * w3 * wide * T * fogMost(si * loI);
+                    if (si * loI < uIce.x && SI > 0.0) mostI = uMuch.x * w3 * wide * T * iceMost(vI / si, si, si * loI, hw / si * sqrt(max(1.0 - outI * outI, 0.0)));
+                    if (sd * loD < SD) mostD = uMuch.y * w3 * wide * T * dustMost(vD / sd, sd, sd * loD, hw / sd * sqrt(max(1.0 - outD * outD, 0.0)));
+                    float most = mostI + mostF + mostD;
+                    if (most < LEAST) { was_ = -1.0; if (!fired && s + 0.5 * wide > fireS) { fired = true; sum += T * fire; gone += T * (1.0 - fireT) * fireS; left += T * (1.0 - fireT); T *= fireT; } continue; }
+                    parts = most < ONCE ? 1 : most < TWICE ? 2 : most < FOUR ? 4 : 8;
+                    st = (last ? to_ - at : dt) / float(parts);
+                    // (was_: the width of the steps before, nought at the eye; under nought: there was next to nothing there)
+                    float ends = was_ < 0.0 ? 0.0 : was_ - st;
+                    if (last && s1 >= end - 1e-3) ends += st;
+                    weigh = 1.0 + (0.5 - noise) * ends / (float(parts) * st);
+                    was_ = st;
+                }
+                float th = at + noise * st;
+                at += st; parts--;
+                if (th <= t0 || th >= t1) continue;                 // (before the eye or the cloud, or behind the scene)
+                float c = cos(th), s = mid + off * tan(th), ds = weigh * off * st / (c * c);
+                if (!fired && s > fireS) { fired = true; sum += T * fire; gone += T * (1.0 - fireT) * fireS; left += T * (1.0 - fireT); T *= fireT; }
+                vec3 v = a + b * s;
+                vec3 vI = v - uGoI, vD = v - uGoD;
+                float si = max(length(vI), 1e-3), sd = max(length(vD), 1e-3);
+                vec3 dI = vI / si, dD = vD / sd;
+                // (nothing finer than a pixel is there. Nor than a seventh of a step, at first, against the grain: that shortened the long thin
+                // fingers and left dashes of them, and the comb takes that grain out)
+                float kJ = 0.0, kI = 0.0, kD = 0.0, seen = pixel * s / (uWay * max(length(v), 1e-3)), lI = levelAt(si, seen, two_), lD = levelAt(4.0 * sd, seen, two_);
+                if (si < uIce.x && mostI > 0.2 * LEAST) kJ = uMuch.x * w3 * iceOf(si, dot(dI, uUp), iceJets(dI, si, lI));
+                kI = kJ;
+                if (si < SI && mostF > 0.2 * LEAST) kI += uIceMore.y * uMuch.x * w3 * fogOf(dI, si, smoothstep(0.02, 0.08, mostF));
+                if (sd < SD && mostD > 0.2 * LEAST) kD = uMuch.y * w3 * dustOf(sd, dot(dD, uUp), dustRays(dD, sd, lD));
+                // (One that goes off a hundred metres from the eye has it within the cloud a second later, and for three seconds more there was
+                // nothing but white: true, and nothing to look at. What passes close by the eye is let through, and one sees the rest from within.)
+                if (uClear > 0.0) { float far1 = smoothstep(0.0, 1.0, s / uClear); kJ *= far1; kI *= far1; kD *= far1; }
+                float kk = kI + kD;
+                if (kk * ds * T < FAINT) continue;
+                vec4 li = vec4(0.0), ld = vec4(0.0);
+                if (SI > 0.0) li = uIceMore.z * litFrom(vI, SI);
+                if (SD > 0.0) ld = litFrom(vD, SD);
+                float tauSun = (uMuch.x * li.x + uMuch.y * ld.y) * over, iceIn = uMuch.x * li.z * over, dustIn = uMuch.y * ld.w * over, tauFire = iceIn + dustIn, tauAll = tauSun;
+                if (uNear.x > 0.0 && (kJ + kD) * ds * T > OWN) {
+                    // (what stands just before it toward the sun, which the light's picture is too coarse to hold: each finger's own shade. Not the vapour's: that picture holds its billows, and their light is taught by it)
+                    float reach = uNear.x * (kD > kI ? sd : si), far_ = reach * (0.35 + 0.65 * noise), k2 = 0.0;
+                    if (kJ > 0.0) {
+                        vec3 v2 = vI + uSun * far_;
+                        float s2 = max(length(v2), 1e-3);
+                        if (s2 < uIce.x) k2 += uMuch.x * w3 * iceOf(s2, dot(v2, uUp) / s2, iceJets(v2 / s2, s2, lI));
+                    }
+                    if (kD > kI) {
+                        vec3 v2 = vD + uSun * far_;
+                        float s2 = max(length(v2), 1e-3);
+                        if (s2 < SD) k2 += uMuch.y * w3 * dustOf(s2, dot(v2, uUp) / s2, dustRays(v2 / s2, s2, lD));
+                    }
+                    tauSun = mix(tauSun, k2 * reach * uWay * uNear.y, uNear.z) + (1.0 - uNear.z) * max(k2 - kJ - kD, 0.0) * reach * uWay * uNear.y;
+                }
+                vec3 x = uEye + ray * s, E = uSunE * risen(x);
+                // (light that came by more than one way: only where there is enough round a place to turn it about)
+                // (the dust's, that takes most of it in. How much there is round a place: what it holds back in a metre, times the metres from the
+                // middle. By how much lies between it and the middle, as it was at first, the thinnest rim of any cloud shone as if it were deep in it)
+                float round_ = kk * (kD > kI ? sd : si) * uWay, thick = 1.0 - exp(-0.5 * min(round_, tauAll + tauFire));
+                float two = thick * 0.13 * exp(-0.5 * tauSun), more = thick * 0.23 * exp(-0.16 * tauSun);
+                vec3 dA2 = uDustA * uDustA, L = kD * E * uDustA * (pD * exp(-tauSun) + uDustA * two + dA2 * more);
+                // (the ice's, that takes in next to none: airtold.glsl. Until session 615 it had the dust's rule and more of it, and was
+                // twice as bright as light followed photon by photon through the same cloud, its veil five times, and as bright on its far side as before the sun)
+                float open_ = 0.5 * (0.35 + 0.65 * T);
+                if (kI > 0.0) {
+                    vec2 told_ = airTold(log2(1.0 + vec4(tauAll, tauFire, round_, uIce.w > 0.5 ? round_ * max(dot(dI, uUp), 0.0) : 31.0)), vec3(mu, dot(dI, uSun), dot(dI, ray)));
+                    float white_ = kI / kk;
+                    L += kI * E * (pI * exp(-tauSun) + uIceMore.x * told_.x * (0.36 + 0.64 * white_));
+                    // (and what the ground under it sends up, less where the cloud lies in its own shadow; of a free blast the world's below, that reaches what is seen of it from outside about as well as the eye does)
+                    L += kI * uGnd * (uIce.w > 0.5 ? told_.y * (0.4 + 0.6 * exp(-0.3 * tauAll)) : open_);
+                }
+                L += kD * uGndD * open_;
+                if (uFireI + uFlash.w > 0.0) {
+                    // (only what lies outside the fire stands in its light's way: the crater's dust is still packed under it by then, and
+                    // counted from the middle it left the whole cloud black before its own flash)
+                    float iceF = 0.0, dustF = 0.0, rim = max(uFireI > 0.0 ? uFire.x : 0.0, uFlash.w > 0.0 ? max(uFlashC.w, length(uFlash.xyz - uCore)) : 0.0) / uWay;
+                    if (SI > 0.0) iceF = max(iceIn - uIceMore.z * uMuch.x * litAt(dI * min(rim, si), SI).z * over, 0.0);
+                    if (SD > 0.0) dustF = max(dustIn - uMuch.y * litAt(dD * min(rim, sd), SD).w * over, 0.0);
+                    // (a craft goes part by part, and each new flash lights from within what the ones before it left)
+                    vec3 lampI = vec3(0.0), lampD = vec3(0.0);
+                    if (uFireI > 0.0) { vec2 l2 = lampAt(x, uFireAt, uFireI, uFire.x, iceF, dustF, round_); lampI += uFireC * l2.x; lampD += uFireC * l2.y; }
+                    if (uFlash.w > 0.0) { vec2 l2 = lampAt(x, uFlash.xyz, uFlash.w, uFlashC.w, iceF, dustF, round_); lampI += uFlashC.rgb * l2.x; lampD += uFlashC.rgb * l2.y; }
+                    L += kI * lampI + kD * uDustA * lampD;
+                }
+                float t = exp(-kk * ds);
+                sum += T * L * (1.0 - t) / kk;
+                gone += T * (1.0 - t) * s; left += T * (1.0 - t);
+                T *= t;
+                if (T < 0.004) { T = 0.0; break; }
+            }
+        }
+    }
+    if (!fired) { sum += T * fire; gone += T * (1.0 - fireT) * fireS; left += T * (1.0 - fireT); T *= fireT; }
+    // ---- its shadow on the scene: the same light, asked of the place the ray ends at
+    if (uShadow > 0.0 && S > 0.0 && end < 9e8) {
+        vec3 v = a + b * end;
+        float tau = 0.0;
+        if (SI > 0.0) tau += uIceMore.z * uMuch.x * litFrom(v - uGoI, SI).x * over;
+        if (SD > 0.0) tau += uMuch.y * litFrom(v - uGoD, SD).y * over;
+        shade = 1.0 - uShadow * (1.0 - exp(-tau));
+    }
+    imageStore(oPic, px, vec4(sum, T));
+    imageStore(oAux, px, vec4(z, shade, min(end, max(mid, 0.0) + max(S * uWay, uFire.x * uFire2.z)), left > 1e-5 ? gone / left : fire.g > 0.0 ? fireS : 1e30));
+}

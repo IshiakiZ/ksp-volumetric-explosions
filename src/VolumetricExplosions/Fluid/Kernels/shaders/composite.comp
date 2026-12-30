@@ -14,6 +14,8 @@ uniform sampler2D uDepth;                // the host's depth buffer
 uniform ivec2 uDepthSize, uLowRes;       // its size; the smoke picture's size
 uniform vec4 uDepthPar;                  // x unused, y near plane, z far plane, w 1 = reversed
 uniform float uJoint;                    // 1 = the smoke's picture is smaller than the host's: pick neighbours by depth
+uniform float uTold;                     // (session 614) 1 = uAux says too where along its way each line's smoke lies (a, m), how deep (g, m) and what its shadow leaves of the scene (b)
+uniform vec2 uTanHalf;                   // the tangents of half the camera's view across and up
 uniform float uSceneLinear;           // 1 = the host's picture is linear scene light still to be developed by the host (an HDR
                                       // camera of a game in linear colours: KSP is not one)
 uniform float uRgbT;                  // (p151b) 1: uAux's g and b are what the smoke lets through of red and of blue, alpha the
@@ -21,15 +23,69 @@ uniform float uRgbT;                  // (p151b) 1: uAux's g and b are what the 
 layout(rgba8, binding = 0) uniform writeonly image2D oLdr;
 vec3 toLinear(vec3 c) { c = max(c, vec3(0.0)); return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c)); }
 vec3 toDisplay(vec3 c) { return mix(12.92 * c, 1.055 * pow(max(c, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c)); }
-vec3 film(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0)); }
+// ((0.14.4), Tune.FilmToe, 2026-12-28) The curve has a foot that presses the darks down: a light of 0.02 comes out at a third of what the
+// line through its middle would make it, one of 0.005 at a fifth. Nothing of the game's own is shown with one (light times the colour
+// of the thing it falls on, as numbers), and a player's film look, with a foot of its own, is laid over the whole picture after this.
+// White smoke hardly showed it. Dust and soot send back a tenth or a twentieth of their light, and in the shade they stood three
+// times and more as dark as ground and rockets of the same colour beside them: a dust cloud's shaded side was a black wall.
+// uToe 0: under the light where the line from nought touches the curve (0.2223) that line, over it the curve as it was; 1: the foot.
+uniform float uToe;
+uniform float uIris;                     // how many stops the camera has closed for a white cloud that fills the view (Airless.Look; 0: not)
+vec3 film(vec3 x) {
+    vec3 y = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(0.0), vec3(1.0));
+    return uToe > 0.5 ? y : mix(1.50284092 * x, y, step(vec3(0.22225723), x));
+}
 vec3 unfilm(vec3 y) {                  // the curve above, solved for x
     y = clamp(y, vec3(0.0), vec3(1.0));
     vec3 a = 2.51 - 2.43 * y, b = 0.03 - 0.59 * y, c = -0.14 * y;
-    return (-b + sqrt(max(b * b - 4.0 * a * c, vec3(0.0)))) / (2.0 * a);
+    vec3 x = (-b + sqrt(max(b * b - 4.0 * a * c, vec3(0.0)))) / (2.0 * a);
+    return uToe > 0.5 ? x : mix(y / 1.50284092, x, step(vec3(0.33401725), y));
 }
+// (p268, Tune.FilmBleed, 2026-12-29) What is far over white goes pale. The curve above works on red, green and blue each by itself: fire at 1,800 K, a pure orange a
+// dozen times over white, filled its red and its green and had no blue at all, a flat lemon yellow that no camera shows; film's layers and a sensor's filters
+// each take in some of the others' light. So a share of the light is counted in all three alike before the curve and taken out again after it: grey stays exactly as
+// it was, the game's own picture comes back exactly, and a fire goes from orange over gold and straw to white.
+uniform float uBleed;
+vec3 bleed(vec3 x) { return mix(x, vec3((x.r + x.g + x.b) / 3.0), uBleed); }
+vec3 unbleed(vec3 y) { return (y - vec3((y.r + y.g + y.b) * uBleed / 3.0)) / (1.0 - uBleed); }
 // The smoke's light and let-through for a pixel of the host's picture. When the smoke's picture is smaller, each
 // pixel takes the four smoke pixels around it weighted by how nearly their scene depth is its own, so an edge in
 // the scene stays an edge in the smoke over it.
+// (session 614) The smoke's picture is as fine as the smoke, not as the screen (Flight.FineLines). Laid up between its four nearest lines, as they are where they met what this pixel shows. A line that went on behind what the
+// pixel shows (a strut, a wing's edge, the rocket before its smoke) counts with the smoke that lies before that: how much, from where along the line it lies and how deep; one that was cut short by something the pixel does
+// not show says little of what is behind that.
+vec4 between(vec2 uv, float eye) {
+    vec2 p = uv * vec2(uLowRes) - 0.5;
+    ivec2 i0 = ivec2(floor(p));
+    vec2 f = p - vec2(i0);
+    bool alike = true;
+    float left = 0.0, leftW = 0.0, any = 0.0;
+    for (int k = 0; k < 4; k++) {
+        ivec2 o = ivec2(k & 1, k >> 1);
+        vec4 ax = texelFetch(uAux, clamp(i0 + o, ivec2(0), uLowRes - 1), 0);
+        float z = min(ax.r, 1e6), wb = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) + 0.002;
+        any += clamp(ax.b, 0.0, 1.0) * wb;
+        if (abs(z - eye) < 0.04 * min(z, eye) + 0.2) { left += clamp(ax.b, 0.0, 1.0) * wb; leftW += wb; }
+        else alike = false;
+    }
+    if (alike) return texture(uHdr, uv);
+    left = leftW > 1e-4 ? left / leftW : any / 1.008;
+    float cosine = 1.0 / length(vec3((uv * 2.0 - 1.0) * uTanHalf, 1.0)), ws = 0.0;
+    vec4 acc = vec4(0.0);
+    for (int k = 0; k < 4; k++) {
+        ivec2 o = ivec2(k & 1, k >> 1), q = clamp(i0 + o, ivec2(0), uLowRes - 1);
+        vec4 ax = texelFetch(uAux, q, 0), h = texelFetch(uHdr, q, 0);
+        float z = min(ax.r, 1e6), w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) + 0.002;
+        if (abs(z - eye) >= 0.04 * min(z, eye) + 0.2) {
+            float s = ax.a < 1e6 ? ax.a * cosine : 0.0, sd = max(ax.g * cosine, 0.03 * s), share = 1.0;
+            if (z > eye) share = s > 0.0 ? 1.0 / (1.0 + exp(clamp(1.702 * (s - eye) / max(sd, 0.05), -30.0, 30.0))) : 1.0;
+            else if (s <= 0.0 || s + 1.8 * sd > 0.96 * z) w *= 0.02;
+            h = vec4(h.rgb * share, mix(1.0, clamp(h.a / max(clamp(ax.b, 0.0, 1.0), 1e-3), 0.0, 1.0), share) * left);
+        }
+        acc += w * h; ws += w;
+    }
+    return acc / ws;
+}
 vec4 smokeAt(vec2 uv, out vec2 trb) {
     if (uJoint < 0.5) { vec4 h0 = texture(uHdr, uv); trb = uRgbT > 0.5 ? texture(uAux, uv).gb : vec2(h0.a); return h0; }
     float d = texelFetch(uDepth, ivec2(uv * vec2(uDepthSize)), 0).r;
@@ -39,6 +95,7 @@ vec4 smokeAt(vec2 uv, out vec2 trb) {
         float nf = uDepthPar.y * uDepthPar.z, span = uDepthPar.z - uDepthPar.y;
         eye = min(rev ? nf / (uDepthPar.y + d * span) : nf / (uDepthPar.z - d * span), 1e6);
     }
+    if (uTold > 0.5) { vec4 h1 = between(uv, eye); trb = vec2(h1.a); return h1; }
     vec2 p = uv * vec2(uLowRes) - 0.5;
     ivec2 i0 = ivec2(floor(p));
     vec2 f = p - vec2(i0);
@@ -69,8 +126,9 @@ void main() {
     vec3 own = max(h.rgb, vec3(0.0)) * uExposure * 0.6;
     if (uGlare > 0.0) own += uGlare * max(textureLod(uG1, uv, 0.0).rgb, vec3(0.0));
     vec3 tr = clamp(vec3(trb.x, h.a, trb.y), vec3(0.0), vec3(1.0));
+    if (uIris > 0.0) { float open_ = exp2(-uIris); own *= open_; tr *= open_; }
     if (uSceneLinear > 0.5) { imageStore(oLdr, px, vec4(s.rgb * tr + own, s.a)); return; }
     // (an HDR camera's picture may hold more than white: the camera response ends there, so what is over white goes on as it
     // is, dimmed by the smoke, for whatever draws after this one; nothing for an ordinary picture)
-    imageStore(oLdr, px, vec4(toDisplay(film(unfilm(toLinear(s.rgb)) * tr + own)) + max(s.rgb - vec3(1.0), vec3(0.0)) * tr, s.a));
+    imageStore(oLdr, px, vec4(toDisplay(clamp(unbleed(film(max(bleed(unbleed(unfilm(bleed(toLinear(s.rgb)))) * tr + own), vec3(0.0)))), vec3(0.0), vec3(1.0))) + max(s.rgb - vec3(1.0), vec3(0.0)) * tr, s.a));
 }

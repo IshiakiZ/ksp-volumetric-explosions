@@ -12,7 +12,8 @@ namespace VolumetricExplosions
     /// front, which the mod sends out at the speed of sound and which jolts the camera when it arrives. So
     /// the sound is held back for as long as sound takes to cover the distance to the camera, in the air of
     /// the place: about a second for every 340 metres at sea level on Kerbin. Where there is no air the game
-    /// plays its bang anyway, and it is left at once as it was.
+    /// plays its bang anyway: it waits there until the blast's own gas sweeps past the camera, and is heard through that,
+    /// dull (session 616, SmokeLab.GasSound); or not at all, where none comes that far.
     ///
     /// The bang is the game's own, and the mod makes no sound of its own: from 0.8.0 to 0.10.0 it made a bang from the blast
     /// (Bangs), from 0.9.0 with recordings of real blasts and a fire's roar while it burnt (Recorded, sounds.pack); all of it
@@ -27,6 +28,8 @@ namespace VolumetricExplosions
         float age;
         AudioSource bang;
         bool held, wasMute;
+        bool through;               // (session 616) no air there: it waits for the blast's gas
+        float off;                  // how far off it went off, m
         bool hushed;                // the warm-up's (Air.WarmUp): never heard at all
         float wait;                 // seconds until the sound gets to the camera
         float lasts = 12f;          // long enough for the rumble to end
@@ -36,6 +39,7 @@ namespace VolumetricExplosions
         static readonly System.Collections.Generic.List<string> heard = new System.Collections.Generic.List<string>();
         float far;
         /// <summary>(For the development build: the last few bangs: how far off each was, how long its sound was to take, and when it was really started.)</summary>
+        internal static void Note(string what) { if (heard.Count < 400) heard.Add(what); }
         public static string Heard() { string all = string.Join("\n", heard.ToArray()); heard.Clear(); return all.Length > 0 ? all : "none"; }
 #endif
 
@@ -88,6 +92,7 @@ namespace VolumetricExplosions
             }
             if (stockVolume && bang != null) { bang.pitch = Random.Range(0.8f, 1.2f); bang.volume = GameSettings.SHIP_VOLUME; }
             if (!held) return;
+            if (SmokeLab.GasSound.Waits(transform.position)) { through = true; off = Distance(); bang.Stop(); lasts = 24f; return; }
             wait = Travel(transform.position);
 #if DEV
             Transform to = Ears();
@@ -104,7 +109,7 @@ namespace VolumetricExplosions
         /// Where the game is listening from: the one listener that is switched on (the camera's, outside the craft or in the
         /// cockpit). There are others that are not: every crew portrait's camera carries one.
         /// </summary>
-        static Transform Ears()
+        internal static Transform Ears()
         {
             if (ears == null || !ears.isActiveAndEnabled)
             {
@@ -137,23 +142,40 @@ namespace VolumetricExplosions
         void Update()
         {
             age += Time.deltaTime;
+            if (through)
+            {
+                float loud, cut;
+                if (SmokeLab.GasSound.Comes(transform.position, age, off, out loud, out cut))
+                {
+                    through = held = false;
+                    lasts = age + 12f;
+#if DEV
+                    heard.Add("a bang " + off.ToString("F0") + " m off where there is no air: heard " + age.ToString("F2") + " s after the flash, at " + loud.ToString("F2") + ", under " + cut.ToString("F0") + " Hz");
+#endif
+                    if (loud > 0.01f) { if (cut < 20000f) gameObject.AddComponent<AudioLowPassFilter>().cutoffFrequency = cut; bang.volume *= loud; Bang(); }
+                }
+                if (age > lasts) Destroy(gameObject);
+                return;
+            }
             if (held && age >= wait)
             {
                 held = false;
 #if DEV
                 heard.Add("a bang " + far.ToString("F0") + " m off: sound takes " + wait.ToString("F2") + " s, started " + age.ToString("F2") + " s after the flash");
 #endif
-                if (bang != null)
-                {
-                    bang.mute = wasMute;
-                    // (the long rumble the effect carries, if it was to start by itself; and on top of it the crack the game chose for
-                    // an explosion of this strength, which it keeps a note of on the copy)
-                    if (bang.clip != null && bang.playOnAwake) bang.Play();
-                    FXObjectPhoneHome note = GetComponent<FXObjectPhoneHome>();
-                    if (note != null && note.parent != null && note.parent.effectSound != null) bang.PlayOneShot(note.parent.effectSound, GameSettings.SHIP_VOLUME);
-                }
+                if (bang != null) Bang();
             }
             if (age > lasts) Destroy(gameObject);
+        }
+
+        void Bang()
+        {
+            bang.mute = wasMute;
+            // (the long rumble the effect carries, if it was to start by itself; and on top of it the crack the game chose for
+            // an explosion of this strength, which it keeps a note of on the copy)
+            if (bang.clip != null && bang.playOnAwake) bang.Play();
+            FXObjectPhoneHome note = GetComponent<FXObjectPhoneHome>();
+            if (note != null && note.parent != null && note.parent.effectSound != null) bang.PlayOneShot(note.parent.effectSound, GameSettings.SHIP_VOLUME);
         }
     }
 }

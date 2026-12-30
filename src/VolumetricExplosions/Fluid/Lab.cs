@@ -153,9 +153,15 @@ namespace VolumetricExplosions
         // The slowest the graphics card may be at the test step (SmokeLab.SmokeFlight.Measure, ms) for each level, for
         // "auto": see METHOD.md 7zg and the table beside ksp/build/run_s66 in the workspace the engine was built in. A card this slow at the test step is as slow again at a launch, where each level was flown on made-up slower cards.
         // (the same figures as each level's own SlowestMs, SmokeLab.Settings: keep them in step)
-        // (Measured again on 2026-12-02, ksp/build/run_s125, this card at 3.4 ms: a launch's first 42 s at 45, 47, 54 and 61 frames a
-        // second on cards 30, 10, 4 and 1 times slower; each figure below is the card on which that launch would average 50.)
-        static readonly float[] SlowestFor = { float.MaxValue, 85f, 30f, 14f, 5.2f };
+        // (Measured again on 2026-12-28, session 614, with the smoke's work a fifth to a tenth of what it was: ksp/levelfly.py, a launch blown up over
+        // its pad at 1920 x 1080, on this card (3.3 ms) made 3, 4 and 5 times slower 63, 54 and 44 frames a second at the high level, 6 and 8 times
+        // 54 and 38 at medium, 16 and 24 times 55 and 47 at low, 24 and 40 times 47 and 32 at lowest. Some way under the card each would average 50
+        // on, for the game's own drawing, which the test does not slow, is slower there too: cards 3.85, 6.1, 20 and 31 times slower than this one.
+        // The test step reads 0.45 + 2.87 times that, ms. What a launch really came to there is looked at as it is flown: Fluid/Flown.cs.)
+        static readonly float[] SlowestFor = { float.MaxValue, 90f, 58f, 18f, 11.5f };
+        // What a level's volumes and pictures come to on the card, MB, over the room its guard keeps free (SmokeFlight.GuardCard); and the least a
+        // card is to have in all: the high level held 1,290 MB through a launch and a blast, medium 690, low 165, lowest 78 (session 614).
+        static readonly int[] Needs = { 0, 120, 280, 850, 1500 }, LeastCard = { 0, 0, 0, 3500, 5500 };
 
         /// <summary>The level the simulated air is to run at: one of Levels ("off": not at all), and why, for the log.</summary>
         internal static string Level(out string how)
@@ -172,17 +178,19 @@ namespace VolumetricExplosions
             {
                 while (level > 0 && ms > SlowestFor[level]) level--;
                 how = "auto: the graphics card takes " + ms.ToString("F1") + " ms over the test step";
+                // (session 614: and as many lower as its launches have shown it to need, but never off for that)
+                if (SmokeLab.Flown.Lower > 0 && level > 1) { level = Mathf.Max(1, level - SmokeLab.Flown.Lower); how += ", " + SmokeLab.Flown.Said; }
             }
             else how = "auto: the graphics card could not be timed";
             // (no finer than the mod's own "quality" asks: 1 as installed)
             if (Settings.Quality < 0.55f) level = Mathf.Min(level, 2);
             else if (Settings.Quality < 0.9f) level = Mathf.Min(level, 3);
-            // (and no finer than the card has memory for. A window comes to some 210 MB at the high level, 100 at medium and
-            // 32 at low, and a launch holds up to twenty: at its peak high took 3.7 GB of the card over the game's own scene,
-            // medium 1.7 and low 0.5 (session 264). High from 9 GB, medium from 5.)
-            int mb = SystemInfo.graphicsMemorySize;
-            if (mb > 0 && mb < 5000 && level > 2) { level = 2; how += ", and has " + mb + " MB"; }
-            else if (mb > 0 && mb < 9000 && level > 3) { level = 3; how += ", and has " + mb + " MB"; }
+            // (and no finer than the card has memory for: by what it has in all, and by the room there is now, with the game's own things
+            // on it and other programs'. Until session 614 a launch at the high level took 3.7 GB, and only cards of 9 GB and more had it.)
+            int mb = SystemInfo.graphicsMemorySize, was = level;
+            long room = SmokeLab.SmokeFlight.RoomOnCard(), kept = SmokeLab.SmokeFlight.RoomKept();
+            while (level > 1 && (mb > 0 && mb < LeastCard[level] || room >= 0 && room < kept + Needs[level])) level--;
+            if (level < was) how += ", and has " + (mb > 0 && mb < LeastCard[was] ? mb + " MB" : room + " MB of its memory free");
             return Levels[level];
         }
 
@@ -207,14 +215,16 @@ namespace VolumetricExplosions
                     Addon.Log(Why + ": fire and smoke are made as before");
                     return;
                 }
-                // (the card timed now if it never was: the simulated air may have been switched on after the menu. Not
-                // otherwise: as a flight starts every card is in the middle of loading the scene, and read five times slow.)
-                if (SmokeLab.SmokeFlight.CardMs <= 0f && flightsTimed < 3)
+                // (the card timed now if it never was, or never to the end: the simulated air may have been switched on after the
+                // menu, or the menu left at once. Not otherwise: as a flight starts every card is in the middle of loading the
+                // scene, and may read five times slow.)
+                if ((SmokeLab.SmokeFlight.CardMs <= 0f || !SmokeLab.SmokeFlight.CardSettled) && flightsTimed < 3)
                 {
                     flightsTimed++;
                     string said = (Settings.FluidQuality ?? "").Trim().ToLowerInvariant();
                     if (Array.IndexOf(Levels, said) <= 0) SmokeLab.SmokeFlight.TimeCard("as a flight starts");
                 }
+                SmokeLab.Flown.Begin();
                 string how;
                 string level = Level(out how);
                 if (level == "off")
@@ -322,7 +332,44 @@ namespace VolumetricExplosions
             try { Weather(); } catch (Exception ex) { Complain(ex); }
             try { flight.Tick(); }
             catch (Exception ex) { Complain(ex); }
+            try { SmokeLab.Flown.Tick(FlightGlobals.ActiveVessel, flight.AnyAwake, flight.AnyFed, flight.Blasts.Count > 0); }
+            catch (Exception ex) { Complain(ex); }
             LastMs = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+        }
+
+        /// <summary>
+        /// (session 612) A blast with no air round it, or next to none, handed to the airless engine (SmokeLab.Airless) with what went up in
+        /// it. How much of what was aboard burns: two tanks opened to nothing blow their liquids out boiling, each its own way, and
+        /// only what met before it had flown apart burns, a quarter of it here (Apollo's and Titan's tests of tanks burst in a
+        /// vacuum chamber gave some few hundredths to a third of what the same did in air); the rest boils until what is left of it is
+        /// frozen, about half (water let out in orbit goes a sixth as steam and freezes; liquid oxygen, colder and lighter to boil, a half).
+        /// Solid propellant burns only as fast as its face does: it breaks up and flies off in lumps, a seventh of it burnt while
+        /// they are still close.
+        /// </summary>
+        static bool Airless(Plan plan)
+        {
+            var a = flight.Airless;
+            double pa = plan.body.atmosphere ? plan.body.GetPressure(plan.body.GetAltitude(plan.world)) * 1000.0 : 0.0;
+            float grown = Mathf.Pow(Mathf.Clamp(Settings.Size, 0.1f, 3f), 3f);
+            float other = Mathf.Max(0f, plan.fire - plan.firePair - plan.fireSolid - plan.fireMono);
+            bool ground = plan.ground && !plan.water && plan.surfaceBelow;
+            float burnt = 0.25f * plan.firePair + 0.15f * plan.fireSolid + 0.25f * plan.fireMono + (plan.tint == 3 ? 1f : 0.25f) * other + plan.explosive;
+            float ice = 0.5f * (0.75f * plan.firePair + 1.9f * plan.fireMono + plan.wet + plan.light + 2f * plan.spilt) + 0.3f * plan.gasOut;
+            var b = new SmokeLab.AirlessBlast
+            {
+                Body = plan.body, World = ground ? plan.surfacePoint : plan.world, High = ground ? Mathf.Clamp(plan.height, 0f, 12f) : 0f,
+                Up = plan.up, Normal = ground ? plan.surfaceNormal : plan.up,
+                Gravity = (float)FlightGlobals.getGeeForceAtPosition(plan.world, plan.body).magnitude, OnGround = ground, Far = !ground && plan.height > 2000f,
+                Going = (Vector3)plan.velocity, Burnt = burnt * grown, Ice = ice * grown, Ash = 0.3f * 0.15f * plan.fireSolid * grown,
+                Megajoules = ground && plan.impact > 0f ? 0.5f * plan.mass * plan.impact * plan.impact / 1000f * grown : 0f, Hit = plan.impact,
+                Dirt = ground ? plan.dirt : 0f, AirRho = plan.air * 1.225f, AirPa = (float)pa, Kind = plan.tint
+            };
+            // (the ground's albedo: that of the colour it is drawn in, in full sun, through the film's curve backwards)
+            Color c = Plan.Ground(plan.body, plan.world, plan.paved).linear;
+            b.Albedo = new Vector3(SmokeLab.Window.Unfilmed(c.r), SmokeLab.Window.Unfilmed(c.g), SmokeLab.Window.Unfilmed(c.b)) * SmokeLab.Airless.AlbedoBack;
+            if (!a.Add(b)) return false;
+            plan.vapourAir = true;                                 // (or the particles would lay its cold cloud besides)
+            return true;
         }
 
         /// <summary>
@@ -376,7 +423,11 @@ namespace VolumetricExplosions
                         // pad's long tanks, 44 m by 6, its water tower and its flag pole were given 2.7 t of dust between
                         // them, and a pad fire stood in a brown column of it. ksp/build/run_s121, bench_fire_high_pad.)
                         if (SmokeLab.Tune.CollapseShare > 0.5f && Razing.Area > 0f) room *= Mathf.Clamp(2f * Razing.Area / (foot * foot), 0.02f, 1f);
-                        float kg = SmokeLab.Tune.CollapseKg * room * (Razing.Steel ? SmokeLab.Tune.SteelDust : 1f);
+                        // ((0.14.4), 2026-12-29: and steelwork's by how far it falls. A hall lays about a gram for each kilojoule of its fall, and
+                        // steelwork weighs some 60 kg to the cubic metre it takes up: a tower 48 m high as much as it had, and the pad's tanks,
+                        // five metres high, 1.7 kg where they had 17: a soft bank of dust in front of every fire on the pad.)
+                        float falls = Razing.Steel && !Razing.Mound && SmokeLab.Tune.CollapseRise > 0f ? Mathf.Min(tall / 48f, 1f) : 1f;
+                        float kg = SmokeLab.Tune.CollapseKg * room * (Razing.Steel ? SmokeLab.Tune.SteelDust * falls : 1f);
                         float lasts = Mathf.Clamp(Razing.Sinks > 0.5f ? Razing.Sinks : fall + 1.5f, 2f, 20f);
                         float reach = Mathf.Max(wide, 0.6f * tall);
                         // (the speed at the edge of its ball, 0.6 of its reach in radius, that drives out the building's air in
@@ -400,8 +451,22 @@ namespace VolumetricExplosions
                 {
                     try { plan.seaAir = Sea(plan, false); }
                     catch (Exception ex) { Complain(ex); plan.seaAir = false; }
+                    // ((session 624) What its tanks let out under the water: the fire that did not burn there, which the plan counts as its vapour, is what threw the water up;
+                    // what is cold in it or fine drops is a fog over the splash. Not told of here, the particles laid all of it as their own cloud: smooth white lumps with
+                    // hard edges on the sea round every crash, bright spots by night.)
+                    if (plan.seaAir && SmokeLab.Tune.BlastVapour < 1.5f)
+                    {
+                        if (SmokeLab.Tune.BlastVapour > 0.5f && plan.vapour > 0.5f) try { Vapour(plan, true, 0f); } catch (Exception ex) { Complain(ex); }
+                        plan.vapourAir = true;
+                    }
                     return plan.seaAir;
                 }
+                // (session 612, Tune.Airless: where there is no air, or too little of it for a fire to billow in, the blast is the airless
+                // engine's: gas flying apart, and dust going up and coming down again. Until then the particles', which burned there
+                // for seconds like a fire in air)
+                if (!plan.warm && !plan.underwater && !plan.small && SmokeLab.Tune.Airless > 0.5f
+                    && (plan.vacuum || !plan.body.atmosphere || plan.body.GetPressure(plan.body.GetAltitude(plan.world)) < 1.0)
+                    && Airless(plan)) return true;
                 // (a small shell's burst by itself: the particles' still, a fight sets off dozens a second)
                 if (plan.warm || plan.underwater || plan.vacuum || plan.small) return false;
                 // (p201, Tune.BatteryAir: tint 3 is a battery's or a probe core's flash, Plan.What's charge over 40 with nothing
@@ -452,7 +517,7 @@ namespace VolumetricExplosions
                             }
                 // (p201b, Tune.BatteryWhite: a battery's smoke a white haze with its little soot, as a solid motor's)
                 float pale = plan.tint == 3 ? Mathf.Clamp01(SmokeLab.Tune.BatteryWhite) : 0f;
-                bool burns = kgs >= LeastFire && flight.Burst(plan.body, plan.world, kgs, plan.tint == 1 && bang <= 0.5f, plan.velocity, false, sooty, bang, dirt, shells, pale);
+                bool burns = kgs >= LeastFire && flight.Burst(plan.body, plan.water && plan.height <= 0f ? plan.surfacePoint + plan.up * 0.3 : plan.world, kgs, plan.tint == 1 && bang <= 0.5f, plan.velocity, false, sooty, bang, dirt, shells, pale);
                 // (p169e: at the sea's surface its water too, in the fire's window where it burns)
                 if (sea && plan.ground)
                 {
@@ -473,6 +538,7 @@ namespace VolumetricExplosions
                     float tonnes = Mathf.Pow(Mathf.Max((plan.reach / Mathf.Max(Settings.Size, 0.1f) - 1f - 0.03f * speed) / 1.1f, 0f), 3f);
                     float megajoules = 0.5f * tonnes * 1000f * speed * speed * 1e-6f;
                     float kg = Mathf.Min(plan.dirt, 2f) * (0.008f * plan.reach * plan.reach * plan.reach + 0.5f * megajoules);
+                    if (SmokeLab.Tune.LooseGround > 0.5f) kg *= 1f + 0.005f * Plan.Loose(plan.body, plan.world, plan.paved).x;       // (two and a half times off sand, three off Duna)
                     thudded = flight.Thud(plan.body, plan.surfacePoint + plan.up * 0.2, plan.reach, kg, Mathf.Clamp(0.15f * plan.impact, 2f, 10f));
                 }
                 // (p201: a battery's flash, now the simulated air's, said, as the particles' were counted in the patches' notes)
@@ -484,6 +550,7 @@ namespace VolumetricExplosions
                 {
                     try { plan.vapourAir = Vapour(plan, burns || thudded, burns ? kgs : 0f); }
                     catch (Exception ex) { Complain(ex); plan.vapourAir = false; }
+                    if (plan.seaAir) plan.vapourAir = true;                 // ((session 624) at sea the rest of it went into the splash)
                 }
                 // Its fire, smoke and dust are the simulated air's here whatever that made of them: the particles lay none. (A
                 // blast it had refused, as the scene began, burnt on the pad as the old fire under the old black smoke: run_s51,
@@ -515,6 +582,12 @@ namespace VolumetricExplosions
             if (plan.explosive > 0.001f) charged = Mathf.Max(charged, size * 3.2f * Mathf.Pow(plan.explosive, 1f / 3f));
             float reach = Mathf.Max(Mathf.Max(plan.reach, plan.radius), Mathf.Min(charged, 45f)) * (1f - depth / 40f);
             if (!(reach > 0.5f)) return false;
+            // ((session 624), Tune.SeaStrike) What its pieces bring with them as they strike the water, by their weight and speed; one with nothing else to it is as wide and high as that makes it.
+            float struck = SmokeLab.Tune.SeaStrike > 0f && (plan.cause == Cause.Crash || plan.cause == Cause.Collision)
+                         ? SmokeLab.Tune.SeaStrike * 500f * Mathf.Max(plan.mass, 0f) * Mathf.Min(plan.impact, 500f) * Mathf.Min(plan.impact, 500f) / 4.2e6f : 0f;
+            float tnt = plan.explosive + 0.1f * Mathf.Max(plan.charge, plan.fire) + struck;
+            bool bare = struck > 0.9f * tnt;
+            if (bare) reach = Mathf.Clamp(5f * Mathf.Pow(tnt, 1f / 3f), 0.6f, reach);
             bool under = plan.underwater || plan.drowned > 0.3f;
             float vented = under && plan.explosive > 0.001f ? 10f * plan.explosive / (10f * plan.explosive + plan.charge) : 0f;
             int jets = Mathf.Clamp(7 + (int)(0.3f * reach), 7, 16);
@@ -553,11 +626,16 @@ namespace VolumetricExplosions
                 s.Speed[k] = Mathf.Sqrt(2f * g * high) / Mathf.Sin(tilt);
             }
             s.Top = Mathf.Sqrt(2f * s.High[0] / g);
-            float tnt = plan.explosive + 0.1f * Mathf.Max(plan.charge, plan.fire);
+            s.Bare = bare;
             s.Water = Mathf.Max(SmokeLab.Tune.SeaWater, 0f) * tnt;
             s.Soot = vented > 0f ? Mathf.Max(SmokeLab.Tune.SeaSoot, 0f) * plan.explosive : 0f;
-            s.Tnt = tnt; s.Depth = depth;                                    // (p173, Tune.SeaParts: what its drops are thrown by)
-            if (!(s.Water > 0f)) return false;
+            s.Tnt = tnt; s.Depth = depth * (1f - struck / Mathf.Max(tnt, 1e-6f));       // (p173, Tune.SeaParts: what its drops are thrown by; a blow gives its own from the surface down)
+            if (SmokeLab.Tune.SeaJoin > 0f)
+            {
+                s.Shock = Mathf.Clamp01((plan.explosive + 0.05f * (tnt - plan.explosive - struck)) / Mathf.Max(tnt, 1e-4f));
+                s.Hold = plan.cause == Cause.Crash || plan.cause == Cause.Collision ? SmokeLab.Tune.SeaJoin : 0f;
+            }
+            if (!(s.Water > 0f)) return SmokeLab.Tune.SeaStrike > 0f;       // (nothing went off and nothing struck: no water thrown, and none of the particles' either)
             return flight.Spout(s, burning);
         }
 
@@ -615,7 +693,13 @@ namespace VolumetricExplosions
         static void Tint(CelestialBody body, Vector3d world, bool paved)
         {
             Color seen = Plan.Ground(body, world, paved);
-            SmokeLab.SmokeFlight.HostDustTint = DustOf(seen);
+            SmokeLab.SmokeFlight.HostLoose = Plan.Loose(body, world, paved);
+            SmokeLab.SmokeFlight.HostDustTint = DustOf(seen, SmokeLab.Tune.LooseGround > 0.5f && SmokeLab.SmokeFlight.HostLoose.x > 0f ? SmokeLab.Tune.DustDeep : 0f);
+            // (and how much of the light on it the ground there sends back up into the smoke, by colour: as light, twice the colour its
+            // terrain is painted in, which over Kerbin's grass is what the windows have had for all ground; the table's colours
+            // are the ground's as it stands in the sun on the screen, 1.8 times those)
+            Color bare = GroundLook.At(body, world, out Color drawn) ? drawn.linear * 2f : seen.linear * 0.6f;
+            SmokeLab.SmokeFlight.HostGround = SmokeLab.SmokeFlight.HostLoose.x > 0f ? new Vector3(Mathf.Min(bare.r, 0.85f), Mathf.Min(bare.g, 0.85f), Mathf.Min(bare.b, 0.85f)) : Vector3.zero;
         }
         static float tintAt = -10f;
 
@@ -625,18 +709,38 @@ namespace VolumetricExplosions
         /// strongest colour and no less than 0.7 of that in its weakest. (The ground's own colour scaled to 0.8, first flown,
         /// made a thick cloud of it dark grey: light goes from grain to grain many times in a cloud, and loses that share each time.)
         /// </summary>
-        static Vector3 DustOf(Color ground)
+        static Vector3 DustOf(Color ground, float deep = 0f)
         {
             float most = Mathf.Max(ground.r, Mathf.Max(ground.g, ground.b));
             if (most <= 0.01f) return new Vector3(0.97f, 0.92f, 0.84f);
-            return new Vector3(Sends(ground.r / most), Sends(ground.g / most), Sends(ground.b / most));
+            // (snow blown off the ground, and white salt: next to nothing is taken in)
+            float least = Mathf.Min(ground.r, Mathf.Min(ground.g, ground.b));
+            float white = deep * Mathf.Clamp01((least / most - 0.80f) / 0.12f) * Mathf.Clamp01((most - 0.55f) / 0.15f);
+            return Vector3.Lerp(new Vector3(Sends(ground.r / most, deep), Sends(ground.g / most, deep), Sends(ground.b / most, deep)), 1.07f * Vector3.one, white);
         }
-        static float Sends(float share) => 0.97f * (1f - 0.3f * (1f - Mathf.Clamp01(share)));
+        // ((0.14.4), deep: of loose ground, Tune.DustDeep. By the rule above Duna's dust, 1 : 0.85 : 0.78, was drawn a pinkish grey over a
+        // rust-red ground. A thick cloud of grains that send on 0.95 of the red light (these times the dust's own 0.92), 0.70 of
+        // the green and 0.53 of the blue sends back 0.44, 0.13 and 0.07 of them: over Duna's ground, 0.55 0.27 0.14 on the screen,
+        // a cloud of 0.69 0.40 0.30, paler than the sand it came off and as red, as fine dust is.)
+        static float Sends(float share, float deep) => Mathf.Lerp(0.97f * (1f - 0.3f * (1f - Mathf.Clamp01(share))), 1.03f * Mathf.Pow(Mathf.Clamp01(share), 0.42f), deep);
 
         // ---- engines
 
         static readonly SmokeLab.Exhaust[] kinds = new SmokeLab.Exhaust[8];
         static readonly float[] kindMuch = new float[8];
+
+        /// <summary>What a fuel burns to (as Exhaust.tint has it for engines).</summary>
+        static SmokeLab.Exhaust Burnt(int fuel)
+        {
+            switch (fuel)
+            {
+                case 1: return SmokeLab.Exhaust.Solid;
+                case 2: case 4: return SmokeLab.Exhaust.Clean;
+                case 5: return SmokeLab.Exhaust.Methalox;
+                case 6: return SmokeLab.Exhaust.Storable;
+                default: return SmokeLab.Exhaust.Kerolox;
+            }
+        }
 
         /// <summary>What an engine burning this sends out (the fuel as Exhaust.tint has it for engines), making so many times its usual smoke.</summary>
         static SmokeLab.Exhaust Kind(int fuel, float much)
@@ -644,15 +748,7 @@ namespace VolumetricExplosions
             if (fuel < 0 || fuel >= kinds.Length) fuel = 0;
             much = Mathf.Round(Mathf.Clamp(much, 0f, 4f) * 20f) / 20f;
             if (kinds[fuel] != null && kindMuch[fuel] == much) return kinds[fuel];
-            SmokeLab.Exhaust was;
-            switch (fuel)
-            {
-                case 1: was = SmokeLab.Exhaust.Solid; break;
-                case 2: case 4: was = SmokeLab.Exhaust.Clean; break;
-                case 5: was = SmokeLab.Exhaust.Methalox; break;
-                case 6: was = SmokeLab.Exhaust.Storable; break;
-                default: was = SmokeLab.Exhaust.Kerolox; break;
-            }
+            SmokeLab.Exhaust was = Burnt(fuel);
             kinds[fuel] = much == 1f ? was : was.Times(much);
             kindMuch[fuel] = much;
             return kinds[fuel];
@@ -665,7 +761,10 @@ namespace VolumetricExplosions
             try
             {
                 CelestialBody body = FlightGlobals.currentMainBody;
-                if (body == null || !body.atmosphere || body.GetPressure(body.GetAltitude(n.rim)) < 1.0) return false;
+                if (body == null || !body.atmosphere) return false;
+                // (the flown craft's own trail goes on into thinner air: Tune.BodyThin)
+                double kPa = body.GetPressure(body.GetAltitude(n.rim));
+                if (kPa < 1.0 && !(n.flown && flight.Riding && kPa * 1000.0 >= SmokeLab.Tune.BodyThin)) return false;
                 Vector3 along = (Vector3)n.along;
                 if (along.sqrMagnitude < 1e-6f) return false;
                 // (the ground under the craft being flown, looked at every two seconds: what its jet raises off bare ground is that ground's dust)
@@ -797,7 +896,7 @@ namespace VolumetricExplosions
         /// white trail that evaporates (Tubes.FeedLeak). True if it was: its owner then hides BD Armory's own spray and tells the
         /// old engine nothing. Only where the simulated air's picture is drawn in one pass (Settings.OnePass), as Tube.
         /// </summary>
-        internal static bool Leak(Vector3d at, Vector3d going, int id, float kgs, float r0, float tempK)
+        internal static bool Leak(Vector3d at, Vector3d going, int id, float kgs, float r0, float tempK, float widest = 1.5f, float drag = 0f)
         {
             if (!On || SmokeLab.Tune.ArmoryTubes < 0.5f || SmokeLab.Tune.ArmoryLeaks < 0.5f || id == 0 || kgs <= 0f) return false;
             var s = SmokeLab.SmokeFlight.S;
@@ -809,9 +908,20 @@ namespace VolumetricExplosions
                 double alt = body.GetAltitude(at), p = body.GetPressure(alt);
                 if (p < 1.0) return false;
                 float t = tempK > 1f ? tempK : (float)body.GetTemperature(alt);
-                return flight.Tubes.FeedLeak(id, body, at, going, kgs, r0, (float)p, t);
+                return flight.Tubes.FeedLeak(id, body, at, going, kgs, r0, (float)p, t, widest, drag);
             }
             catch (Exception ex) { Complain(ex); return false; }
+        }
+
+        /// <summary>
+        /// ((0.14.4), Trails.Leaking.) Fuel pouring out of a tank torn open in flight: a leak like BD Armory's (Leak), but tonnes of it, out
+        /// of a hole as wide as the tank, into the wake of half a rocket going sideways. Of the stream so much is mist as the speed through
+        /// the air makes of it (none under Tune.LeakStream, all from twice that).
+        /// </summary>
+        internal static bool Pouring(int id, Vector3d at, Vector3d going, float kgs, float wide, float drag)
+        {
+            float mist = Mathf.Clamp01(((float)going.magnitude - SmokeLab.Tune.LeakStream) / Mathf.Max(SmokeLab.Tune.LeakStream, 1f));
+            return mist > 0f && Leak(at, going, id, kgs * mist, wide, 0f, 4f, drag);
         }
 
         /// <summary>
@@ -938,13 +1048,216 @@ namespace VolumetricExplosions
         internal static float Hangs { set { SmokeLab.SmokeFlight.HostHangs = Mathf.Clamp(value, 0.3f, 3f); } }
 
         /// <summary>(Air.Take.) An engine's flame was drawn by the particles this frame (Engine Flames'): the simulated air draws no flame of its own meanwhile.</summary>
-        internal static void Flamed() { SmokeLab.SmokeFlight.HostFlamesAt = Time.time; }
+        internal static void Flamed(in Exhaust e)
+        {
+            SmokeLab.SmokeFlight.HostFlamesAt = Time.time;
+            // ((0.14.4) and its light, where there are trails it may fall on)
+            Color light = Color.clear;
+            if (flight != null && flight.Tubes.Any && SmokeLab.Tune.TubeFires > 0f && e.flame > 0f) SmokeLab.SceneLights.Candela(Burnt(e.tint), Mathf.Max(e.nozzle, 0.05f), e.flame, out light);
+            SmokeLab.SmokeFlight.HostFire(e.rides, e.rim, e.flame, (Vector3)e.along, e.nozzle, new Vector3(light.r, light.g, light.b) * Mathf.Clamp01(e.fire), (Vector3)e.going);
+        }
 
 #if DEV
         /// <summary>(Development build: every window's fields written to files that begin so, its light after its next solve with Tune.LightDump (Flight.DumpFields); no words: the windows as they are, in words.)</summary>
         public static string Fields(string prefix) => flight == null ? "no simulated air" : string.IsNullOrEmpty(prefix) ? flight.Describe(false) : flight.DumpFields(prefix, Time.time);
+        /// <summary>(Development build: one frame timed part by part, the card waited for after each: any word asks for it, none gives what the last one took, and what Tune.BusyCheck has found since it was last asked.)</summary>
+        public static string Timed(string go)
+        {
+            if (flight == null) return "no simulated air";
+            if (!string.IsNullOrEmpty(go)) { flight.LastProfile = ""; flight.ProfileOnce = true; return "asked"; }
+            string s = flight.LastProfile + SmokeLab.FluidSim.BusySays();
+            return s;
+        }
+        /// <summary>(Development build: what of the card's memory the smoke holds, MB: the windows' volumes and kept spares, and their 3-D twins (Volumes.cs); what the game holds and what every program does.)</summary>
+        public static string FailPicture(string what) { SmokeLab.Volumes.Fail(new Exception("asked for by a test")); return "the computed picture is on: " + SmokeLab.Volumes.On; }
+        public static string Memory(string what)
+        {
+            SmokeLab.CardMemory.Read();
+            return (what == "picture" ? SmokeLab.Volumes.Looked + "; " : "") + "volumes " + (SmokeLab.Atlas.LiveBytes >> 20) + " MB, spare of them " + (SmokeLab.Atlas.SpareBytes >> 20) + ", twins " + (SmokeLab.Volumes.Held >> 20) + "; the game holds " + SmokeLab.CardMemory.UsedMB + ", the card in all " + SmokeLab.CardMemory.AllUsedMB
+                   + "; windows " + (SmokeLab.SmokeFlight.Instance != null ? SmokeLab.SmokeFlight.Instance.Windows.Count : 0);
+        }
+        /// <summary>(Development build: the processor's time by part and pass since it was last asked, ms a frame | times a frame; "on", "off".)</summary>
+        public static string Processor(string what)
+        {
+            if (what == "on" || what == "off") { SmokeLab.Proc.On = what == "on"; SmokeLab.Proc.Say(1); procFrom = Time.frameCount; return what; }
+            int n = Time.frameCount - procFrom; procFrom = Time.frameCount;
+            return "frames " + n + "\n" + SmokeLab.Proc.Say(n);
+        }
+        static int procFrom;
+        /// <summary>(Development build: "on": after each pass, whether its material holds what is taken to be set on it; then what was found.)</summary>
+        public static string Verify(string what)
+        {
+            if (what == "on" || what == "off") { SmokeLab.Kernel.Verifying = what == "on"; SmokeLab.Kernel.Verified = SmokeLab.Kernel.Wrong = 0; SmokeLab.Kernel.WrongSaid = ""; return what; }
+            return SmokeLab.Kernel.Verified + " values asked after, " + SmokeLab.Kernel.Wrong + " not as taken " + SmokeLab.Kernel.WrongSaid;
+        }
+        /// <summary>(Development build: the level "auto" takes on a card that reads so many ms at the test step.)</summary>
+        public static string LevelAt(string ms)
+        {
+            float was = SmokeLab.SmokeFlight.CardMs; string how, said = Settings.FluidQuality;
+            try { Settings.FluidQuality = "auto"; if (ms.Length > 0) SmokeLab.SmokeFlight.CardMs = float.Parse(ms, System.Globalization.CultureInfo.InvariantCulture); return Level(out how) + " | " + how + " | room " + SmokeLab.SmokeFlight.RoomOnCard() + " MB, kept free " + SmokeLab.SmokeFlight.RoomKept(); }
+            finally { SmokeLab.SmokeFlight.CardMs = was; Settings.FluidQuality = said; }
+        }
+        public static string Flown(string what) { return SmokeLab.Flown.Tell(what); }
+        /// <summary>(Development build: with Tune.JetCheck 2, the jets' sums against the way they were worked out until session 614: how many, and the worst.)</summary>
+        public static string JetSums(string what)
+        {
+            string s = SmokeLab.FluidSim.JetChecked + " sums checked, the worst " + (100.0 * SmokeLab.FluidSim.JetWorst).ToString("+0.0000;-0.0000") + "%; " + SmokeLab.FluidSim.JetSums + " sums (" + SmokeLab.FluidSim.JetFastSums + " from the integral), " + SmokeLab.FluidSim.JetPoints + " points";
+            SmokeLab.FluidSim.JetChecked = 0; SmokeLab.FluidSim.JetWorst = 0.0; SmokeLab.FluidSim.JetSums = 0; SmokeLab.FluidSim.JetFastSums = 0; SmokeLab.FluidSim.JetPoints = 0;
+            return s;
+        }
+        /// <summary>(Development build: what setting a value, a volume, a pass and its draw cost the processor, ns each.)</summary>
+        public static string SetCost(string what)
+        {
+            var f = SmokeLab.SmokeFlight.Instance; if (f == null || f.Windows.Count == 0) return "no window";
+            var o = f.Windows[0].Light.O; var k = SmokeLab.SmokeFlight.Kernels.Get(what.Length > 0 ? what : "difjacobi"); var m = k.Mat; var sb = new System.Text.StringBuilder(); var sw = new System.Diagnostics.Stopwatch();
+            int id = Shader.PropertyToID("uEps"), idv = Shader.PropertyToID("uPlColor"), idt = Shader.PropertyToID("uPhi"); var ids = new System.Collections.Generic.Dictionary<string, int>(); foreach (var n in "uEps uDmax uStair uOpen uFit uPlColor uPhi uK uQ uLv uGA uPL".Split(' ')) ids[n] = Shader.PropertyToID(n);
+            System.Action<string, int, System.Action<int>> time = (n, N, go) => { go(16); sw.Reset(); sw.Start(); go(N); sw.Stop(); sb.Append(n).Append(' ').Append((sw.Elapsed.TotalMilliseconds * 1e6 / N).ToString("F0")).Append("; "); };
+            time("our value", 20000, N => { for (int i = 0; i < N; i++) k.F("uEps", 0.5f); });
+            time("the engine's", 20000, N => { for (int i = 0; i < N; i++) m.SetFloat(id, 0.5f); });
+            time("our four", 20000, N => { for (int i = 0; i < N; i++) k.V("uPlColor", Vector4.one); });
+            time("the engine's four", 20000, N => { for (int i = 0; i < N; i++) m.SetVector(idv, Vector4.one); });
+            time("a name looked up", 20000, N => { int s = 0, x; for (int i = 0; i < N; i++) if (ids.TryGetValue("uEps", out x)) s += x; });
+            time("our volume", 20000, N => { for (int i = 0; i < N; i++) k.Tex("uPhi", o); });
+            time("the engine's texture", 20000, N => { for (int i = 0; i < N; i++) m.SetTexture(idt, o.Tex); });
+            var rt = RenderTexture.GetTemporary(8, 8, 0, RenderTextureFormat.ARGBHalf); var r2 = RenderTexture.GetTemporary(8, 8, 0, RenderTextureFormat.ARGBHalf); var old = RenderTexture.active;
+            time("a target", 2000, N => { for (int i = 0; i < N; i++) Graphics.SetRenderTarget((i & 1) == 0 ? rt : r2); });
+            time("a pass", 2000, N => { for (int i = 0; i < N; i++) m.SetPass(0); });
+            time("a pass and its draw", 2000, N => { for (int i = 0; i < N; i++) { m.SetPass(0); Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1); } });
+            time("target, pass, draw", 2000, N => { for (int i = 0; i < N; i++) { Graphics.SetRenderTarget((i & 1) == 0 ? rt : r2); m.SetPass(0); Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1); } });
+            time("target, four values, pass, draw", 2000, N => { for (int i = 0; i < N; i++) { Graphics.SetRenderTarget((i & 1) == 0 ? rt : r2); k.F("uEps", i); k.F("uDmax", i); k.F("uStair", 1f); k.F("uOpen", 1f); m.SetPass(0); Graphics.DrawProceduralNow(MeshTopology.Triangles, 3, 1); } });
+            RenderTexture.active = old; RenderTexture.ReleaseTemporary(rt); RenderTexture.ReleaseTemporary(r2); SmokeLab.SmokeFlight.Kernels.Give(new System.Collections.Generic.List<SmokeLab.Kernel> { k });
+            return sb.ToString();
+        }
+        /// <summary>(Development build: what the graphics card's last test step read, and its steps.)</summary>
+        public static string CardSaid(string what) { return SmokeLab.SmokeFlight.CardLastMs.ToString("F2") + " (" + SmokeLab.SmokeFlight.MeasureNote + ")"; }
+        /// <summary>(Development build: how many lines the smoke's picture is drawn with, and why: Flight.FineLines.)</summary>
+        public static string Lines(string what) => SmokeLab.SmokeFlight.FineWhy;
+        /// <summary>(Development build: the first window's optical volume laid into a 3-D texture and both read back: how much is in each, and what a small compute program does.)</summary>
+        public static string Card(string what)
+        {
+            var f = SmokeLab.SmokeFlight.Instance; if (f == null || f.Windows.Count == 0) return "no window";
+            var a = f.Windows[0].Light.O; var sb = new System.Text.StringBuilder("on " + SmokeLab.Volumes.On + ", atlas " + a.X + "x" + a.Y + "x" + a.Z + " tiles " + a.Tiles + " " + a.Format);
+            a.SolidFrom = -1; var t3 = SmokeLab.Volumes.Of(a); SmokeLab.Volumes.Flush();
+            sb.Append(", its 3-D texture ").Append(t3.dimension).Append(' ').Append(t3.width).Append('x').Append(t3.height).Append('x').Append(t3.volumeDepth).Append(" written ").Append(t3.enableRandomWrite).Append(" made ").Append(t3.IsCreated());
+            var flat = UnityEngine.Rendering.AsyncGPUReadback.Request(a.Tex, 0, TextureFormat.RGBAFloat); flat.WaitForCompletion();
+            double s = 0; if (!flat.hasError) foreach (float v in flat.GetData<float>()) s += v; sb.Append(", the atlas adds up to ").Append(flat.hasError ? "an error" : s.ToString("G6"));
+            var solid = UnityEngine.Rendering.AsyncGPUReadback.Request(t3, 0, 0, t3.width, 0, t3.height, 0, t3.volumeDepth, TextureFormat.RGBAFloat); solid.WaitForCompletion(); s = 0;
+            if (!solid.hasError) for (int l = 0; l < solid.layerCount; l++) foreach (float v in solid.GetData<float>(l)) s += v;
+            sb.Append(", the 3-D one to ").Append(solid.hasError ? "an error" : s.ToString("G6")).Append(" in ").Append(solid.hasError ? 0 : solid.layerCount).Append(" layers; programs run ").Append(SmokeLab.Volumes.Laid);
+            if (!string.IsNullOrEmpty(what))
+            {
+                var k = SmokeLab.SmokeFlight.Kernels.Get(what); var c = k.Cs;
+                if (c == null) return sb.Append("; no compute program for " + what).ToString();
+                uint gx, gy, gz; c.GetKernelThreadGroupSizes(0, out gx, out gy, out gz);
+                sb.Append("; ").Append(c.name).Append(" kernel cs is ").Append(c.HasKernel("cs") ? c.FindKernel("cs").ToString() : "not there").Append(", groups ").Append(gx).Append(' ').Append(gy).Append(' ').Append(gz);
+                int slots = SmokeLab.SmokeView.Max, at = what.IndexOf("nwin", StringComparison.Ordinal); if (at >= 0) slots = what[at + 4] - '0';
+                foreach (int fresh in new[] { 0, 1 })
+                {
+                    if (fresh == 1) SmokeLab.SmokeView.Named(c, slots);
+                    RenderTexture x = SmokeLab.Volumes.Picture(64, 64), y = SmokeLab.Volumes.Picture(64, 64);
+                    var old = RenderTexture.active; RenderTexture.active = x; GL.Clear(false, true, new Color(7f, 7f, 7f, 7f)); RenderTexture.active = null;
+                    c.SetVector(Shader.PropertyToID("uOutDim_f"), new Vector4(64f, 64f, 1f, 1f)); c.SetTexture(0, Shader.PropertyToID("kTo0"), x); c.SetTexture(0, Shader.PropertyToID("kTo1"), y); c.Dispatch(0, 8, 8, 1);
+                    var r = UnityEngine.Rendering.AsyncGPUReadback.Request(x, 0, TextureFormat.RGBAFloat); r.WaitForCompletion(); var d = r.GetData<float>(); double all = 0; foreach (float v in d) all += v;
+                    sb.Append(fresh == 1 ? "; with nothing bound " : "; as it was bound last ").Append((all / d.Length).ToString("G5")).Append(" (7 was there before), one pixel ").Append(d[4 * 2080]).Append(' ').Append(d[4 * 2080 + 3]);
+                    RenderTexture.active = old; RenderTexture.ReleaseTemporary(x); RenderTexture.ReleaseTemporary(y);
+                }
+            }
+            return sb.ToString();
+        }
+        /// <summary>(Development build: "KERNEL PATH [SKIP]": the next pass of that kernel, after so many of it, writes all it is drawn from to PATH.txt and .bin; no words: what was last written.)</summary>
+        public static string Catch(string what)
+        {
+            if (string.IsNullOrEmpty(what)) return SmokeLab.Kernel.CatchSaid;
+            var p = what.Split(' '); SmokeLab.Kernel.CatchSaid = ""; SmokeLab.Kernel.CatchTo = p[1]; SmokeLab.Kernel.CatchSkip = p.Length > 2 ? int.Parse(p[2]) : 0; SmokeLab.Kernel.CatchOf = p[0]; return "asked";
+        }
+        /// <summary>(Development build: every pass timed on the card's own clock, none waited for, from now on: "on PATH", the library built by
+        /// tools/dev/cardparts; "off"; no words: a line a part since it was last asked.)</summary>
+        public static string Parts(string go)
+        {
+            if (string.IsNullOrEmpty(go)) return SmokeLab.CardParts.Take();
+            if (go == "off") { SmokeLab.CardParts.On = false; return "off"; }
+            return SmokeLab.CardParts.Start(go.Substring(go.IndexOf(' ') + 1));
+        }
+        /// <summary>(Development build: what a pixel of the smoke's last whole picture cost in samples, with Tune.CostMap 1 and PicDots 0; its map written there.)</summary>
+        public static string Cost(string png) => flight == null ? "no simulated air" : flight.CostNote(string.IsNullOrEmpty(png) ? null : png);
         /// <summary>(Development build: the next picture's near pass writes what it was drawn from to files of this name, .txt and .bin; no words: what was last written.)</summary>
         public static string Drawn(string to) { if (string.IsNullOrEmpty(to)) return SmokeLab.SmokeView.DrawnSaid; SmokeLab.SmokeView.DrawnSaid = ""; SmokeLab.SmokeView.DrawnTo = to; return "asked"; }
+        static System.IO.StreamWriter watchLog; static readonly System.Collections.Generic.Dictionary<int, string> watched = new System.Collections.Generic.Dictionary<int, string>(); static Camera.CameraCallback watching; static int watchedFrame;
+        /// <summary>(Development build: after each frame, a line for whatever Renderer the camera drew that it did not the frame before, and for whatever it no longer drew, into this file; particles by their number, and the biggest of them; no words: no more.)</summary>
+        public static string Watch(string to)
+        {
+            if (watching != null) { Camera.onPostRender -= watching; watching = null; }
+            if (watchLog != null) { watchLog.Dispose(); watchLog = null; }
+            watched.Clear(); if (string.IsNullOrEmpty(to)) return "no watch";
+            watchLog = new System.IO.StreamWriter(to, false);
+            var now = new System.Collections.Generic.Dictionary<int, string>(); var few = new ParticleSystem.Particle[64]; var inv = System.Globalization.CultureInfo.InvariantCulture;
+            watching = cam =>
+            {
+                if (watchLog == null || FlightCamera.fetch == null || cam != FlightCamera.fetch.mainCamera || Time.frameCount == watchedFrame) return;
+                watchedFrame = Time.frameCount; now.Clear();
+                foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+                {
+                    if (!r.enabled || !r.isVisible) continue;
+                    string path = r.name; for (Transform up = r.transform.parent; up != null && path.Length < 90; up = up.parent) path = up.name + "/" + path;
+                    if (path.Contains("localSpace") || path.Contains("KSC") || path.Contains("_UIMaster")) continue;
+                    var pr = r as ParticleSystemRenderer; string more = "";
+                    if (pr != null)
+                    {
+                        ParticleSystem ps = r.GetComponent<ParticleSystem>(); int n = ps != null ? ps.GetParticles(few) : 0; float big = 0f; Color c = Color.clear;
+                        for (int i = 0; i < n; i++) { float s = few[i].GetCurrentSize(ps); if (s > big) { big = s; c = few[i].GetCurrentColor(ps); } }
+                        more = " particles " + (ps != null ? ps.particleCount : 0) + " biggest " + big.ToString("F1", inv) + " " + c;
+                    }
+                    Material m = r.sharedMaterial;
+                    now[r.GetInstanceID()] = path + " | " + (m == null ? "-" : m.shader.name) + more;
+                }
+                foreach (var q in now) { string was; if (!watched.TryGetValue(q.Key, out was)) watchLog.WriteLine(Time.frameCount + " + " + q.Value); else if (was != q.Value) watchLog.WriteLine(Time.frameCount + " ~ " + q.Value); }
+                foreach (var q in watched) if (!now.ContainsKey(q.Key)) watchLog.WriteLine(Time.frameCount + " - " + q.Value);
+                watchLog.WriteLine(Time.frameCount + " ."); watchLog.Flush();
+                watched.Clear(); foreach (var q in now) watched[q.Key] = q.Value;
+            };
+            Camera.onPostRender += watching;
+            return "watched into " + to;
+        }
+        static readonly System.Collections.Generic.List<Renderer> hidden = new System.Collections.Generic.List<Renderer>();
+        /// <summary>(Development build: every Renderer whose name has these words in it not drawn, for finding what draws a thing; no words: all drawn again.)</summary>
+        public static string Hide(string words)
+        {
+            int n = 0;
+            if (string.IsNullOrEmpty(words)) { foreach (Renderer r in hidden) if (r != null) { r.forceRenderingOff = false; n++; } hidden.Clear(); return n + " drawn again"; }
+            foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>()) if (r.name.IndexOf(words, StringComparison.OrdinalIgnoreCase) >= 0) { r.forceRenderingOff = true; hidden.Add(r); n++; }
+            return n + " hidden";
+        }
+        /// <summary>(Development build: everything drawn by a Renderer over one place of the picture ("x y", 0 to 1 from the left and from the top), by the box round it: its place on the picture, its object, its shader and queue.)</summary>
+        public static string Seen(string at)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture; string[] w = at.Split(' '); float x = float.Parse(w[0], inv), y = 1f - float.Parse(w[1], inv);
+            Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : Camera.main; var b = new System.Text.StringBuilder(); int n = 0;
+            foreach (Renderer r in UnityEngine.Object.FindObjectsOfType<Renderer>())
+            {
+                if (!r.enabled || !r.isVisible) continue;
+                Bounds o = r.bounds; float x0 = 9f, x1 = -9f, y0 = 9f, y1 = -9f; bool behind = false;
+                for (int c = 0; c < 8; c++)
+                {
+                    Vector3 v = cam.WorldToViewportPoint(o.center + Vector3.Scale(o.extents, new Vector3((c & 1) != 0 ? 1f : -1f, (c & 2) != 0 ? 1f : -1f, (c & 4) != 0 ? 1f : -1f)));
+                    if (v.z <= 0f) { behind = true; continue; }
+                    x0 = Mathf.Min(x0, v.x); x1 = Mathf.Max(x1, v.x); y0 = Mathf.Min(y0, v.y); y1 = Mathf.Max(y1, v.y);
+                }
+                if (!behind && (x < x0 || x > x1 || y < y0 || y > y1)) continue;
+                string path = r.name; for (Transform t = r.transform.parent; t != null && path.Length < 160; t = t.parent) path = t.name + "/" + path;
+                Material m = r.sharedMaterial;
+                b.Append(x0.ToString("F3", inv)).Append("..").Append(x1.ToString("F3", inv)).Append(" x ").Append((1f - y1).ToString("F3", inv)).Append("..").Append((1f - y0).ToString("F3", inv)).Append(behind ? " (part behind) " : " ").Append(r.GetType().Name)
+                 .Append(' ').Append(path).Append(" | ").Append(m == null ? "-" : m.shader.name + " " + m.renderQueue).Append(" | layer ").Append(r.gameObject.layer).Append('\n');
+                if (++n >= 80) break;
+            }
+            return b.ToString();
+        }
+        /// <summary>(Development build: where the windows stand on the screen, a line a frame into this file; no words: no more.)</summary>
+        public static string Boxes(string to)
+        {
+            if (SmokeLab.SmokeFlight.BoxLog != null) { SmokeLab.SmokeFlight.BoxLog.Dispose(); SmokeLab.SmokeFlight.BoxLog = null; }
+            if (!string.IsNullOrEmpty(to)) SmokeLab.SmokeFlight.BoxLog = new System.IO.StreamWriter(to, false);
+            return string.IsNullOrEmpty(to) ? "no log" : "logged to " + to;
+        }
         /// <summary>(Development build: how the host's two smoke settings stand in the engine, and how old the trails' oldest smoke is.)</summary>
         public static string Hanging() => "hangs " + SmokeLab.SmokeFlight.HostHangs.ToString("F2") + ", smoke's shadow " + (Settings.Shadows ? "on" : "off") + "; " + (flight == null ? "no simulated air" : flight.Tubes.Ages());
         /// <summary>(Development build: numbers of the simulated air set by name, "LightDump 1 S.Linger 40": the smoke's Tune, or with S. before it its settings; says each as it was and is.)</summary>

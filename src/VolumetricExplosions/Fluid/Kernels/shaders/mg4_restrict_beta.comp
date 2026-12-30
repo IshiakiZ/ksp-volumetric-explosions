@@ -1,0 +1,23 @@
+// mg_restrict_beta.comp's, four cells to a texel on either side (mg4.glsl).
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+uniform ivec3 uLN;              // the coarse level's cells
+uniform sampler3D uBeta;        // the fine level's
+uniform float uHarm;
+layout(rgba16f, binding = 0) uniform writeonly image3D oBeta;
+void main() {
+    ivec3 T = ivec3(gl_GlobalInvocationID);
+    if (4 * T.x >= uLN.x || T.y >= uLN.y || T.z >= uLN.z) return;
+    int last = (2 * uLN.x + 3) / 4 - 1;
+    vec4 b = vec4(0.0), inv = vec4(0.0), open = vec4(0.0);
+    for (int k = 0; k < 4; k++) {
+        ivec3 t = 2 * T + ivec3(0, k & 1, k >> 1);
+        vec4 f = texelFetch(uBeta, t, 0), g = t.x + 1 <= last ? texelFetch(uBeta, t + ivec3(1, 0, 0), 0) : vec4(0.0);
+        vec4 one = vec4(f.x, f.z, g.x, g.z), two = vec4(f.y, f.w, g.y, g.w), n1 = step(vec4(1e-30), one), n2 = step(vec4(1e-30), two);
+        b += one + two;
+        inv += n1 / max(one, vec4(1e-30)) + n2 / max(two, vec4(1e-30));
+        open += n1 + n2;
+    }
+    b *= 0.125;
+    if (uHarm > 0.5) b = mix(b, open / max(inv, vec4(1e-30)) * (open * 0.125), step(vec4(0.5), open));
+    imageStore(oBeta, T, b);
+}

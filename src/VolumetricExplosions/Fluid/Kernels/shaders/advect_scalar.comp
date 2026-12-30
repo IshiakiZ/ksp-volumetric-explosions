@@ -7,6 +7,8 @@
 layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
 #include "grid.glsl"
 #include "round.glsl"
+#define IDLE_OF r
+#include "idle.glsl"
 uniform ivec3 uM;
 uniform sampler3D uA, uB, uAhat, uBhat;
 uniform float uCons;
@@ -44,6 +46,15 @@ float ghost(vec3 q, out vec3 qg) {
 }
 layout(rgba16f, binding = 0) uniform writeonly image3D oA;
 layout(rgba16f, binding = 1) uniform writeonly image3D oB;
+// (session 614, Tune.KeepWay) The first stage hands its paths on: how far back it read each cell, in the wind's cells, and in w the coarser window's share of that reading (-1 = all
+// of it). The second stage traced the same path again, and another ahead: four readings of the wind with its made-up eddies, half of all it looks up. It takes the path back as it
+// was, and the wind half a step ahead as twice the wind at the cell less the wind half a step behind, which is what the path back was made with: as near as the path itself is.
+#if STAGE == 0
+layout(rgba16f, binding = 2) uniform writeonly image3D oWay;
+#else
+uniform sampler3D uWay;
+uniform float uWayOn;       // 1 = it is there
+#endif
 #if HOLD
 // (p159, Tune.HoldBack: the second stage only) What the hold below changed, per volume (the answer kept, as the next
 // step's cons.comp will read it, less MacCormack's own answer before it was held): fuel and burnt gas (y, z) and the
@@ -123,6 +134,7 @@ vec3 traceN(vec3 p, float s) {
 void main() {
     ivec3 c = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(c, uM))) return;
+    if (idleCube(c / 4)) return;
 #if STAGE == 1
     if (uLean > 0.5 && uCons > 0.5) {
         vec4 ha = texelFetch(uAhat, c, 0), hb = texelFetch(uBhat, c, 0);
@@ -130,6 +142,7 @@ void main() {
         if (lean && uLeanNear > 0.5)
             lean = leanAt(c + ivec3(1, 0, 0)) && leanAt(c - ivec3(1, 0, 0)) && leanAt(c + ivec3(0, 1, 0))
                 && leanAt(c - ivec3(0, 1, 0)) && leanAt(c + ivec3(0, 0, 1)) && leanAt(c - ivec3(0, 0, 1));
+        if (uWayOn > 0.5 && !lean) lean = texelFetch(uWay, c, 0).w != 0.0;      // (come in from the coarser window, or partly: the first stage's answer as it is)
         if (lean) {
             float hw = 1.0 / max(1.0 - ha.x, 0.05);
             imageStore(oA, c, toHalf(vec4(uTAmb * hw - uTAmb, ha.yzw * hw), c, 4));
@@ -141,7 +154,13 @@ void main() {
     float s = uDt / uH;
     ivec3 fs = uShift * (uM / uN);                      // the shift in fine cells
     vec3 p = (vec3(c + fs) + 0.5) / vec3(uM) * vec3(uN);
+#if STAGE == 1
+    vec4 way = uWayOn > 0.5 ? texelFetch(uWay, c, 0) : vec4(0.0);
+    vec3 q = p + way.xyz;
+    if (uWayOn < 0.5) q = traceN(p, s);
+#else
     vec3 q = traceN(p, s);
+#endif
     bool fromOut = uOut == 1 && outsideWin(q);
     vec3 qg = q;
     float tg = uOut == 1 && uGhost > 0.5 && !fromOut ? ghost(q, qg) : 0.0;
@@ -163,8 +182,11 @@ void main() {
     }
     imageStore(oA, c, toHalf(a0, c, 2));
     imageStore(oB, c, toHalf(b0, c, 3));
+    imageStore(oWay, c, vec4(q - p, fromOut ? -1.0 : tg));
 #else
-    vec3 f = traceN(p, -s);
+    vec3 f;
+    if (uWayOn > 0.5 && dot(way.xyz, way.xyz) < 1.0) f = clampDomain(p + 2.0 * s * velFull(p) + way.xyz);
+    else f = traceN(p, -s);
     ivec3 co = c + fs;
     bool oin = all(greaterThanEqual(co, ivec3(0))) && all(lessThan(co, uM));
     vec3 fn = f - vec3(uShift);                         // forward point in the new window

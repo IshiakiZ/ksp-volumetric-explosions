@@ -7,12 +7,23 @@
 uniform sampler3D uMx;
 uniform int uDR;
 uniform float uDH, uOpenK;
+// ((0.14.4), Tune.GroundSees, 2026-12-28) 1: a cone that comes to the ground is as open as it was on the way there, for what the
+// ground sends up comes by it (difjacobi.comp and difsurf.comp give each face the sky's half and the ground's half of what it
+// looks out on, and multiply both by this visibility), a little less close in front of the smoke, where the ground sees less
+// of the sky. 0, as until then: the cone was counted closed, sky and ground alike. A cloud's upright face at some height has
+// its first cone along its normal, and leaning down by five degrees was enough to lose it: a sixth of the light was left on
+// the whole lower half of every cloud by the ground, near black where its shaded side should be as bright as the shaded ground.
+uniform float uGroundSees;
 vec4 cone(vec3 P, vec3 d, float narrow, float first) {
     float vis = 1.0, dist = first, size = 1.0;
     vec3 acc = vec3(0.0);
     for (int l = 0; l < 6; l++) {
         vec3 q = (P + d * dist * uDH) / uBox;
-        if (q.y < 0.0 && uGroundY > -0.5) { vis = 0.0; break; }                         // ground: handled by the ground terms, not sky
+        if (q.y < 0.0 && uGroundY > -0.5) {
+            float far = P.y / max(-d.y * uDH, 1e-4);                                      // lighting cells to where it meets the ground
+            vis *= uGroundSees * (0.5 + 0.5 * far / (far + 4.0));
+            break;
+        }
         if (any(lessThan(q, vec3(0.0))) || any(greaterThan(q, vec3(1.0)))) { dist *= 2.0; size *= 2.0; continue; }   // not in the window (yet)
         float lod = max(float(l) - narrow, 0.0);
         vec2 o = textureLod(uO, q, lod + log2(float(uDR))).rg;

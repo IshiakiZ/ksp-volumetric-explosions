@@ -96,8 +96,8 @@ void main() {
     float stair = gl > 1e-6 * K.a ? (abs(g.x) + abs(g.y) + abs(g.z)) / gl : 1.5;
     float corr = mix(1.0, 1.0 / stair, uStair);
     float ri = uDH / (2.0 * min(1.0 / (3.0 * K.a), uDmax));
-    vec3 plv = texelFetch(uPL, c, 0).xyz;
-    vec4 ga = texelFetch(uGA, c, 0);
+    vec3 plv = 1024.0 * texelFetch(uPL, c, 0).xyz;            // (both kept in units of 1,024 lux: difgather.comp)
+    vec4 ga = texelFetch(uGA, c, 0) * vec4(1024.0, 1024.0, 1024.0, 1.0);
     vec3 num = uDH * texelFetch(uQ, c, 0).rgb;
     float links = 0.0;                                           // of den: the links to smoke cells of this window
     vec3 den = uDH * K.rgb;

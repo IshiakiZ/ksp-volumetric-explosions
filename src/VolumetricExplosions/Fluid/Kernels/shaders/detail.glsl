@@ -4,6 +4,7 @@
 uniform sampler3D uNoise;   // tileable, 0 to 1
 uniform vec4 uDetail;       // x strength (0 = off), y smoke cells per noise tile, z optical depth of one smoke cell below which smoke counts as edge,
                             // w weight of the first layer (the second has the rest)
+float gLumpsW = -1.0;             // (p271) the first layer's weight in the window in hand, whose layers may start afresh by a clock of their own; under 0: uDetail.w
 uniform float uLumpHalo;    // 1 = smoke much thinner than the body behind it is mottled as a veil, not carved (erodeInF); 0 = carved, as until 2026-12-02
 uniform float uLumpFade;    // how far the lumps fade where both layers have been strained (detailAt); 0 = not at all, as until 2026-12-02
 uniform float uLumpFace;    // 1 = a dense body's lumps looked up on its face (view.comp) and its inside left alone (erodeInF); 0 = as until 2026-12-02
@@ -26,7 +27,7 @@ float detailNoise(vec3 at) {
 // fibres, like fur, down the column's side (ksp/build/run_s98, v_launch at 26 s). Air that is only carried along,
 // however fast and far, is not strained and nothing changes for it. The same two lookups as before.)
 float detailAt(vec3 here, vec4 moved0, vec4 moved1) {
-    float w = uDetail.w;
+    float w = gLumpsW < 0.0 ? uDetail.w : gLumpsW;
     float a0 = w / (1.0 + moved0.w * moved0.w), a1 = (1.0 - w) / (1.0 + moved1.w * moved1.w);
     if (a0 + a1 > 1e-6) w = a0 / (a0 + a1);
     float n = mix(detailNoise(here + moved1.xyz), detailNoise(here + moved0.xyz), w);

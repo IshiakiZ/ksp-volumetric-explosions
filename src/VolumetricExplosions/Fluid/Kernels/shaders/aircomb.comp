@@ -1,0 +1,78 @@
+// (session 612, 2026-12-27) An airless blast's picture with its grain combed out, laid over the other blasts' behind it. The march
+// takes few samples along a ray, and one ray's miss a finger the next one's meet. But every finger is a straight line through the
+// blast's middle, on the picture too; rays through one such line cut the same fingers at the same angles; and along it, pixel by
+// pixel, their samples move on by the golden section of a step (airless.comp). So the mean along it, six pixels to either side, has
+// as good as twenty-six times as many samples (two lines' of thirteen), and what it costs is only what changes along a finger within that, which is next to
+// nothing. Each blast by itself: two together were combed by the one that showed more, pixel by pixel, and wherever a ray had missed
+// a finger it was the other one's line: dark stripes across it.
+// The parts of one craft go off inside one another's clouds. So which of two is in front is asked pixel by pixel, by how far off what
+// one sees of each lies, the one giving way to the other softly. (Whole clouds one over the other, by their middles, had a new flash
+// go out behind the thick heart of an older cloud, and jump before it a moment later.)
+// (First the picture was carried over from frame to frame, each bit from where it had lain on the last one, which is known to the
+// metre. It was three to four times as far off the truth: what flies past the eye moves by ten pixels a frame, every ray put it at
+// another depth, and its fingers trailed behind with crumbling edges.)
+layout(local_size_x = LSX, local_size_y = LSY, local_size_z = LSZ) in;
+layout(rgba32f, binding = 0) uniform writeonly image2D oPic;      // the light of all so far, and what they let through (uLast: what is left of the scene behind them, shadows and all)
+layout(rgba32f, binding = 1) uniform writeonly image2D oAux;      // the scene's depth, what their shadows leave of its light (uLast: what is left of the scene, twice, for red and blue: composite.comp, hisdim.comp), how far off what one sees lies
+uniform ivec2 uRes;
+uniform sampler2D uNew, uAux;             // airless.comp's two
+uniform sampler2D uUnder, uUnderAux;      // this pass's own two for the blasts behind this one (uHasUnder)
+uniform float uHasUnder, uLast;
+uniform float uSoft;              // over how much of the way the one gives way to the other, m
+uniform vec3 uMid;               // from the camera to where its fingers' lines meet, m: to the right, up, forward
+uniform float uBall;             // how far from there it reaches, m, the fire too
+uniform float uTanHalf;
+uniform float uWhite;            // the light that shows as white, cd/m2 (what is far brighter is not to outweigh the rest)
+uniform int uSide;               // how many pixels to either side: 6 (0: the march's bare picture)
+
+vec4 told(vec4 c) { return vec4(c.rgb / (uWhite + max(c.r, max(c.g, c.b))), c.a); }
+vec4 untold(vec4 c) { return vec4(c.rgb * uWhite / max(1.0 - max(c.r, max(c.g, c.b)), 1e-3), c.a); }
+float nearness(ivec2 q) { return 1.0 / max(texelFetch(uAux, clamp(q, ivec2(0), uRes - 1), 0).z, 0.1); }
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(px, uRes))) return;
+    vec4 aux = texelFetch(uAux, px, 0), mean = vec4(0.0), under = vec4(0.0, 0.0, 0.0, 1.0);
+    float far = 1e30, shade = aux.y;
+    if (uHasUnder > 0.5) { under = texelFetch(uUnder, px, 0); vec4 ua = texelFetch(uUnderAux, px, 0); far = ua.w; shade *= ua.y; }
+    // (where the ray passes the whole of it by, and the comb's own reach besides, there is nothing but its shadow)
+    float wide = 2.0 * uTanHalf / float(uRes.y);
+    vec3 ray = normalize(vec3((vec2(px) + 0.5 - 0.5 * vec2(uRes)) * wide, 1.0));
+    float mid = max(dot(uMid, ray), 0.0), off = length(uMid - ray * mid);
+    if (off > uBall + 1.5 * float(uSide + 1) * wide * (mid + uBall)) {
+        float clear_ = uLast > 0.5 ? under.a * shade : under.a, second = uLast > 0.5 ? clear_ : shade;
+        imageStore(oPic, px, vec4(under.rgb, clear_));
+        imageStore(oAux, px, vec4(aux.x, second, second, far));
+        return;
+    }
+    // (from one row of pixels, or column, to the next, as the samples move on)
+    vec2 dir = uMid.xy / uTanHalf * 0.5 * float(uRes.y) - (vec2(px) + 0.5 - 0.5 * vec2(uRes)) * uMid.z;
+    dir /= max(max(abs(dir.x), abs(dir.y)), 1e-6);
+    vec2 side = abs(dir.y) >= abs(dir.x) ? vec2(0.5, 0.0) : vec2(0.0, 0.5);      // (half a pixel to either side of it: airless.comp's lines stand half a step apart by turns, and so both kinds count alike wherever a slanted line lies between the pixels)
+    // (never over the edge of something solid. On any flat face one over the distance goes evenly over the picture: what lies off that
+    // is another face. Straight distances left the ground at a flat angle with one or two of the thirteen)
+    ivec2 step_ = ivec2(floor(dir + 0.5));
+    float here = nearness(px), a = nearness(px + step_) - here, b = here - nearness(px - step_), slope = abs(a) < abs(b) ? a : b;
+    float sum = 0.0, lies = 0.0, much = 0.0;
+    for (int k = -uSide; k <= uSide; k++) {
+        vec2 at = vec2(px) + 0.5 + dir * float(k);
+        ivec2 q = clamp(ivec2(floor(at)), ivec2(0), uRes - 1);
+        vec4 ax = texelFetch(uAux, q, 0), c = 0.5 * (textureLod(uNew, (at + side) / vec2(uRes), 0.0) + textureLod(uNew, (at - side) / vec2(uRes), 0.0));
+        float w = 0.5 + 0.5 * cos(3.14159265 * float(k) / float(uSide + 1));
+        w *= abs(1.0 / max(ax.z, 0.1) - here - slope * float(k)) <= 0.05 * here ? 1.0 : 0.0;
+        mean += w * told(c); sum += w;
+        // (how far off it lies, by how much there is of it: a thin ray's few samples tell it to a third of the way)
+        float m = ax.w < 1e29 ? w * (1.0 - c.a + 1e-6) : 0.0;
+        lies += m * min(ax.w, 1e29); much += m;
+    }
+    vec4 pic = untold(mean / max(sum, 1e-6));
+    lies = much > 0.0 ? lies / much : 1e30;
+    // (first: how much of this one stands before what the others show)
+    float first = lies > 1e29 ? 0.0 : far > 1e29 ? 1.0 : smoothstep(-1.0, 1.0, (far - lies) / uSoft);
+    vec3 light = mix(under.rgb + under.a * pic.rgb, pic.rgb + pic.a * under.rgb, first);
+    float here_ = (1.0 - pic.a) * mix(under.a, 1.0, first), there = (1.0 - under.a) * mix(1.0, pic.a, first);
+    if (lies > 1e29) lies = far; else if (far < 1e29) lies = (here_ * lies + there * far) / max(here_ + there, 1e-6);
+    // (their shadows have no grain, and their edges are the scene's)
+    float clear = uLast > 0.5 ? pic.a * under.a * shade : pic.a * under.a, second = uLast > 0.5 ? clear : shade;
+    imageStore(oPic, px, vec4(light, clear));
+    imageStore(oAux, px, vec4(aux.x, second, second, lies));
+}
