@@ -985,7 +985,7 @@ namespace SmokeLab
                 if (!begins) { float laid = n.Dist - ns[i - 1].Dist, is_ = (n.P - ns[i - 1].P).magnitude; if (laid > 0.2f && is_ > laid) k *= laid / is_; }
                 float wide = n.R;
                 if (tip > 0f) { float back = (n.P - tipAt).magnitude / Mathf.Max(2.8f * n.R, 1e-3f); if (back < 1f) wide *= 1f - 0.45f * tip * (1f - back) * (1f - back); }
-                var p = new Point { P = n.P, Air = n.Off + n.Thrown * (n.Ran * Tune.BodyStand) + new Vector3(0f, s.Seed, 0f), X = x, SunE = n.SunE, Sky = n.Sky, Gnd = n.Gnd, Up = n.Up, N = t, R = wide, K = k, Shows = n.Shows, Soot = n.SootNow, Motor = n.MotorNow, Ripe = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(4f, 70f, (float)(now - n.Born))), Soft = n.Soft, Back = n.Back, Dist = n.Dist + s.Seed, Far = begins ? -1f : 0f };
+                var p = new Point { P = n.P, Air = n.Off + n.Thrown * (n.Ran * Tune.BodyStand) + new Vector3(0f, s.Seed, 0f), X = x, SunE = n.SunE * Tune.BodyBright, Sky = n.Sky * Tune.BodyBright, Gnd = Vector3.Lerp((0.2126f * n.Gnd.x + 0.7152f * n.Gnd.y + 0.0722f * n.Gnd.z) * Vector3.one, n.Gnd, Tune.BodyGrass) * Tune.BodyBright, Up = n.Up, N = t, R = wide, K = k, Shows = n.Shows, Soot = n.SootNow, Motor = n.MotorNow, Ripe = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(4f, 70f, (float)(now - n.Born))), Soft = n.Soft, Back = n.Back, Dist = n.Dist + s.Seed, Far = begins ? -1f : 0f };
                 bool head = ends && i == ns.Count - 1 && fed;
                 if (begins && !ends && pts.Count >= 0) Cap(p, -1f, s, true);
                 p.Far = begins && !ends ? 0f : p.Far;

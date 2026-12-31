@@ -187,6 +187,17 @@ namespace VolumetricExplosions
             return called.IndexOf("/Runway/", StringComparison.OrdinalIgnoreCase) >= 0 && called.IndexOf("light", StringComparison.OrdinalIgnoreCase) < 0;
         }
 
+        /// <summary>(0.15.3) Whether a piece of the space center is the ground itself: a length of the runway, or the launch pad's floor. No blast brings those down: the game swaps the whole piece for a
+        /// ready-made field of broken slabs, wherever on it the blast was, until the ground is broken where it was hit.</summary>
+        static bool Ground(DestructibleBuilding b)
+        {
+            if (Slab(b)) return true;
+            string id = b != null ? b.id ?? "" : "", name = b != null ? b.name ?? "" : "";
+            if (id.IndexOf("/LaunchPad/", StringComparison.OrdinalIgnoreCase) < 0) return false;
+            foreach (string other in new[] { "tank", "tower", "flag", "light", "pipe" }) if (name.IndexOf(other, StringComparison.OrdinalIgnoreCase) >= 0) return false;
+            return true;
+        }
+
         /// <summary>(p138) A contact burst's crater in pavement, its radius in metres, for so many kilograms of TNT: 0.3 W^(1/3).</summary>
         static float Crater(float tnt) => 0.3f * Mathf.Pow(Mathf.Max(tnt, 0f), 1f / 3f);
 
@@ -488,7 +499,7 @@ namespace VolumetricExplosions
                 for (int n = 0; n < all.Length; n++)
                 {
                     DestructibleBuilding b = all[n];
-                    if (b == null || b.IsDestroyed) continue;
+                    if (b == null || b.IsDestroyed || (SmokeLab.Tune.GroundWhole && Ground(b))) continue;
                     // (the game's bounds are the scene's as they were when found: the floating origin has moved since, so the
                     // building's own place now and its room's size then)
                     // (the blast's place among the building's parts as they stood when found)

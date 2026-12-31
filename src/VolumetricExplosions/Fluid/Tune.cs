@@ -1779,6 +1779,8 @@ namespace SmokeLab
         // 3.4 t in three flat grey clouds 90 m long lying on the runway; mz2, measured 11 m tall, 37.5 t, burying the camera
         // 45 m behind the platform; BD Armory's own blast, mz0, left the runway whole).
         public static float SlabCrater = 1.5f;
+        // (0.15.3) the runway and the launch pad's floor stay whole under any blast (Razing.Ground); false: as until then, a length of runway goes where a blast craters it, and the pad with the buildings
+        public static bool GroundWhole = true;
         // (p139, 2026-12-05: session 216, BD Armory's RBS-15.) A cruise missile (BD Armory's homing "Cruise": the RBS-15s, the
         // AGM-86B; their part files give the cruise a jet's sound) is thrown off its rail by solid boosters, or dropped, and
         // flies on on a small turbojet (the RBS-15's a TRI 60). The boost leaves a solid motor's thick white trail; the cruise
@@ -2293,7 +2295,9 @@ namespace SmokeLab
         // photographs; until then BodySkin .95, BodyBill 1.2, BodyFall .65, BodySwell .16 of packed domes. BodyTanG, BodyTanB: what of green and blue a solid motor's smoke keeps at each turn of the
         // light, over what it keeps of red: cream where it is lit and brown in its cracks (1, 1: white, as until then). BodyJoin 1: trails laid side by side become one where they have grown into one
         // another. BodyOthers 1: every craft that flies on by itself has its trail, not the flown one alone (a booster let go while it burns).
-        public static float BodyTanG = 0.994f, BodyTanB = 0.98f, BodyJoin = 1f, BodyOthers = 1f;
+        // (0.15.3) BodyBright: how much brighter the trail is than its light has it, so that it is the colour of the smoke on the pad it stands in (a player, 2026-12-30: "the new smoke for the trail is a
+        // different color"): that one, drawn in the windows, comes out brighter than the told rule has the same smoke. BodyGrass: how much of the ground's own colour the light from below keeps (all of it, and it was greener than the pad's by two in a hundred)
+        public static float BodyTanG = 0.998f, BodyTanB = 1f, BodyJoin = 1f, BodyOthers = 1f, BodyBright = 1.36f, BodyGrass = 0.45f;
         // (session 614) BodyHold 1: what is some seconds old of it worked out whole in every fourth frame and carried on between. BodyTile: the
         // tiles its pieces are sorted into for the picture, pixels (64, or 32 as until then).
         public static float BodyHold = 1f, BodyTile = 64f;
