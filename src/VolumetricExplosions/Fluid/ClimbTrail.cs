@@ -642,7 +642,7 @@ namespace SmokeLab
         }
 
         // ---------------------------------------------------------------- the picture
-        const int PieceW = 12, RowW = 2048, ShadowTile = 64, ListW = 1024;
+        const int PieceW = 15, RowW = 2048, ShadowTile = 64, ListW = 1024;
         static int Tile { get { return Tune.BodyTile > 48f ? 64 : 32; } }         // (pixels: near by, a trail's pieces lie under every tile of the picture, whatever its size)
         float[] pieceBuf = new float[0], rowBuf = new float[0], tileBuf = new float[0], listBuf = new float[0], shadowBuf = new float[0];
         byte[] pieceBytes, tileBytes, listBytes, shadowBytes;
@@ -1181,6 +1181,8 @@ namespace SmokeLab
                 Put(pieceBuf, o + 16, a.Air - turn, a.K); Put(pieceBuf, o + 20, b.Air - turn, b.K);
                 Put(pieceBuf, o + 24, a.X, Make(a.Soot, a.Motor)); Put(pieceBuf, o + 28, b.X, Make(b.Soot, b.Motor));
                 Put(pieceBuf, o + 32, 0.5f * (a.SunE + b.SunE), a.Soft); Put(pieceBuf, o + 36, 0.5f * (a.Sky + b.Sky), b.Soft); Put(pieceBuf, o + 40, 0.5f * (a.Gnd + b.Gnd) + FromGround(0.5f * (a.P + b.P)), a.Shows); Put(pieceBuf, o + 44, a.Up, b.Shows);
+                // ((session 632) and how much more of each there is at its far end than at its near one: by its mean alone, a long piece whose foot was in a cloud's shade met the next at a straight line across the column)
+                Put(pieceBuf, o + 48, b.SunE - a.SunE, 0f); Put(pieceBuf, o + 52, b.Sky - a.Sky, 0f); Put(pieceBuf, o + 56, b.Gnd - a.Gnd + FromGround(b.P) - FromGround(a.P), 0f);
             }
         }
         // (what it is made of, in one number: soot's share, and twice how many sixteenths of the rest are a solid motor's)

@@ -1742,7 +1742,7 @@ namespace SmokeLab
             for (int i = 0; i < 4 && outer.TryGetValue(o, out next); i++) { next.ForBlast = true; o = next; }
         }
 
-        void MakeOuters(Window inner, Vector3d focus, int levels, float wide = 1f, float wideZ = -1f)
+        void MakeOuters(Window inner, Vector3d focus, int levels, float wide = 1f, float wideZ = -1f, Blast b = null)
         {
             if (!S.Outer) return;
             // (wide: the first outer window has so many times the cells along x, and wideZ along z (wide if not given),
@@ -1753,7 +1753,7 @@ namespace SmokeLab
             {
                 float fx = i == 0 && wide > 1f ? wide : 1f, fz = i == 0 && wideZ > 1f ? wideZ : 1f;
                 int wx = fx > 1f ? Mathf.Max(nx, Mathf.RoundToInt(nx * fx / 16f) * 16) : nx, wz = fz > 1f ? Mathf.Max(nz, Mathf.RoundToInt(nz * fz / 16f) * 16) : nz;
-                inner = MakeOuter(inner, focus, wx, ny, wz);
+                inner = MakeOuter(inner, focus, wx, ny, wz, b == null || Tune.BlastFollow < 0.5f ? 0.75f : Mathf.Clamp(Tune.BlastUnder - GoesUp(b) / (ny * inner.Sim.H * 2f), 0.15f, 0.75f));
             }
         }
 
@@ -1785,12 +1785,12 @@ namespace SmokeLab
                       + " m across z in all; its first outer window widened " + wideX.ToString("0.##") + " times along x, " + wideZ.ToString("0.##") + " along z");
         }
 
-        Window MakeOuter(Window inner, Vector3d focus, int nx, int ny, int nz)
+        Window MakeOuter(Window inner, Vector3d focus, int nx, int ny, int nz, float under = 0.75f)
         {
             float h2 = inner.Sim.H * 2f;
             Vector3 size2 = new Vector3(nx, ny, nz) * h2, o = inner.Sim.Origin + 0.5f * inner.Size - 0.5f * size2;
             if (inner.Sim.Ground) o.y = inner.Sim.FloorY;
-            else o.y = Mathf.Max(inner.Sim.FloorY, inner.ToFrame(focus).y - 0.75f * size2.y);
+            else o.y = Mathf.Max(inner.Sim.FloorY, inner.ToFrame(focus).y - under * size2.y);
             o = new Vector3(Mathf.Round(o.x / h2) * h2, Mathf.Round(o.y / h2) * h2, Mathf.Round(o.z / h2) * h2);
             if (inner.Sim.Ground) o.y = inner.Sim.FloorY;
             return NewOuter(inner, o, nx, ny, nz);
@@ -1969,6 +1969,16 @@ namespace SmokeLab
             float rho = (float)Math.Max(b.Body.GetDensity(pk, T), 1e-3);
             float shift = Mathf.Min(0.5f * b.PuffWent(V, rho, 20f, out u) * vh / V, 0.5f * width - 0.6f * d);
             return shift > 0f ? flat * (shift / vh) : Vector3d.zero;
+        }
+
+        /// <summary>(session 632) How far up a blast's puff goes in 20 s by the wreck's own speed, down where it was falling (Blast.PuffWent).</summary>
+        static float GoesUp(Blast b)
+        {
+            float v = (float)b.Drift.magnitude, u;
+            if (Tune.BlastCarry < 0.5f || v < 5f) return 0f;
+            double alt = Math.Max(b.Alt, 0.0);
+            float rho = (float)Math.Max(b.Body.GetDensity(b.Body.GetPressure(alt), Math.Max(b.Body.GetTemperature(alt), 60.0)), 1e-3);
+            return b.PuffWent(v, rho, 20f, out u) * (float)(Vector3d.Dot(b.Drift, (b.World - b.Body.position).normalized) / v);
         }
 
         /// <summary>
@@ -2163,9 +2173,11 @@ namespace SmokeLab
             ground = OnSea(b.Body, ground, atLat, atLon);                                    // (p169e)
             var own = new Window(Kernels, b.Body, ground, nx, ny, nz, h);
             float height = own.ToFrame(p).y, box = own.Size.y;
-            if (height > 0.5f * box)
+            // ((session 632) with more room the way the wreck was falling or climbing: its puff goes on that way first)
+            float below = Tune.BlastFollow < 0.5f ? 0.4f : Mathf.Clamp(0.4f - GoesUp(b) / box, 0.2f, 0.7f);
+            if (height > Mathf.Max(0.5f, below) * box)
             {
-                own.Sim.Origin.y = Mathf.Round((height - 0.4f * box) / h) * h;
+                own.Sim.Origin.y = Mathf.Round((height - below * box) / h) * h;
                 own.Sim.Ground = false;
                 own.UpdateFrame();
             }
@@ -2223,7 +2235,7 @@ namespace SmokeLab
             if (count >= (small ? 3 : 2) && oldest != null) { if (small) GoOver(oldest, 2f); else Drop(oldest); }
             Setup(own);
             b.Owner = own;
-            MakeOuters(own, p, S.BlastLevels);
+            MakeOuters(own, p, S.BlastLevels, 1f, -1f, b);
             ComesFirst(own, p, d);
             MarkBlast(own);                                                          // (p113)
             // (p95: its outer windows too, each from every window of another frame it meets, coming into the picture over
@@ -2529,6 +2541,77 @@ namespace SmokeLab
                 }
             }
         }
+
+        /// <summary>
+        /// (session 632, Tune.BlastFollow) The windows of a blast in the air go with its cloud, as a nuclear one's do: its top, and its middle across, as the finest of them
+        /// saw them last in which the cloud does not reach the top or a side (the coarsest in any case). The finest goes up with the cap, and what hangs under it stays in
+        /// the next one. A blast's windows on the ground stay where they are.
+        /// </summary>
+        void FollowBlasts()
+        {
+            const float edge = 0.5f / 16f;
+            foreach (var own in Windows)
+            {
+                if (!own.ForBlast || own.Sim.Ground || own.NukeOf != null || own == Site || own == Chase || own.Retire >= 0f || IsOuter(own) || IsFire(own) || fires.ContainsKey(own)) continue;
+                blastChain.Clear(); blastChain.Add(own);
+                Window o = own, next;
+                for (int i = 0; i < 4 && outer.TryGetValue(o, out next) && next != Site && next != Chase && !Shared(next) && Windows.Contains(next); i++) { blastChain.Add(next); o = next; }
+                bool seen = false; Vector3 a = Vector3.zero, b = Vector3.zero;
+                for (int k = 0; k < blastChain.Count && !seen; k++)
+                {
+                    var L = blastChain[k].Light;
+                    if (blastChain[k].Retire >= 0f || !L.BoundsKnown || L.Densest <= 1e-6f) continue;
+                    Vector3 lo = L.CloudLo, hi = L.CloudHi, s = blastChain[k].Size;
+                    if (k < blastChain.Count - 1 && (hi.y >= 1f - edge || lo.x <= edge || hi.x >= 1f - edge || lo.z <= edge || hi.z >= 1f - edge)) continue;
+                    a = L.BoundsAt + Vector3.Scale(lo, s); b = L.BoundsAt + Vector3.Scale(hi, s); seen = true;
+                }
+                if (!seen) continue;
+                var top = new Vector3(0.5f * (a.x + b.x), b.y, 0.5f * (a.z + b.z));
+                foreach (var w in blastChain)
+                {
+                    if (w.Retire >= 0f || w.Asleep || Tune.MoveOnStep > 0.5f && !w.Due) continue;
+                    Vector3 s = w.Size;
+                    if (w.FollowFrame(top, new Vector3(0.32f * s.x, -1e9f, 0.32f * s.z), new Vector3(0.32f * s.x, (1f - Tune.BlastTopHi) * s.y, 0.32f * s.z))) BlastMoves++;
+                }
+            }
+        }
+        readonly List<Window> blastChain = new List<Window>();
+
+        /// <summary>
+        /// (session 632, Tune.NestGrow) A nest whose smoke comes near the sides of its outermost window, or a blast's near its top, gets another window round it, of cells twice
+        /// the size, while there is still clear air between the two: the smoke then goes over into it as from each of the finer ones, and ends nowhere in a flat face. In the
+        /// air, where a blast's windows go with their cloud (FollowBlasts), only once it is as wide as they are. Not while the picture is lowered for the frame rate's sake.
+        /// </summary>
+        void GrowNests(float dt)
+        {
+            if (!S.Outer || cardShort || guardScale < 0.99f || (growClock += dt) < 0.2f) return;
+            growClock = 0f;
+            // (in the last of the sixteen slabs the bounds know: a launch's jets go out to 190 m of the 256 the pad's nest has each way. The top's fade is three times as deep: TopFade)
+            const float near = 0.5f / 16f, under = 2.5f / 16f;
+            foreach (var w in Windows)
+            {
+                Window o;
+                if (w.Retire >= 0f || w.Asleep || w.NukeOf != null || !IsOuter(w) || keepers.Contains(w) || outer.TryGetValue(w, out o) && Windows.Contains(o)) continue;
+                // (once, a small one twice: a smouldering piece that rolls on and on had them made one round the other out to two kilometres)
+                if (w.Grown && w.Size.x > 200f) continue;
+                bool site = Site != null && Around(w, Site), low = w.Sim.Ground;
+                if (!low && !w.ForBlast || Chase != null && Around(w, Chase) || !w.Light.BoundsKnown) continue;
+                if (2f * Mathf.Min(w.Size.x, w.Size.z) > (w.ForBlast && !site ? Tune.GrowBlast : Tune.GrowSite)) continue;
+                Vector3 lo = w.Light.HazeLo, hi = w.Light.HazeHi;
+                bool grow = low ? lo.x < near || hi.x > 1f - near || lo.z < near || hi.z > 1f - near || !site && hi.y > 1f - under
+                                : lo.x < near && hi.x > 1f - near || lo.z < near && hi.z > 1f - near || hi.y - lo.y > 1f - near;
+                int nx = Mathf.Min(w.Sim.Nx, S.Nx), ny = Mathf.Min(w.Sim.Ny, S.Ny), nz = Mathf.Min(w.Sim.Nz, S.Nz);
+                if (!grow || !CardHolds((long)nx * ny * nz)) continue;
+                var g = MakeOuter(w, w.WinToWorld(0.5f * w.Size), nx, ny, nz, 0.5f);
+                g.Grown = true; g.ForBlast = w.ForBlast; g.OnPad = w.OnPad; g.Paved = w.Paved;
+                happened += "a nest grown; ";
+                Debug.Log("[SmokeLab] smoke comes near the edge of window " + w.Serial + " (" + w.Sim.H.ToString("0.##") + " m cells, " + w.Size.x.ToString("F0") + " m wide): one of " + g.Sim.H.ToString("0.##") + " m cells, " + g.Size.x.ToString("F0") + " m wide, stands round it now");
+                return;                 // (the list of windows has changed)
+            }
+        }
+        float growClock;
+        /// <summary>(session 632) How often a blast's window went after its cloud, all told (Lab.Boxes says it).</summary>
+        public int BlastMoves;
 
         /// <summary>(p154) A nuclear cloud's state for the log: its top and width as measured, and its windows.</summary>
         string NukeNote(NukeBurst n)
@@ -4741,6 +4824,8 @@ namespace SmokeLab
                 else if (Chase != null && !air && !S.Hold) Drop(Chase);                                    // no air: nothing for smoke to hang in
                 TickMark("placed");
                 if (Nukes.Count > 0 && !S.Hold) FollowNukes();                                              // (p154)
+                if (Tune.BlastFollow > 0.5f && !S.Hold) FollowBlasts();
+                if (Tune.NestGrow > 0.5f && !S.Hold) GrowNests(dt);
 
                 // ---- feed, step, light ----
                 Vector3d sun = Planetarium.fetch.Sun.position;

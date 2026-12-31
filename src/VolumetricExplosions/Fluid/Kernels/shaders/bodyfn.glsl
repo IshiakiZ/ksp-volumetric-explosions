@@ -5,7 +5,7 @@
 // runs out through them, the smallest go under and larger ones come out, as in the real thing, whose eddies join.
 // (Laid along the trail in its own radii, as the tubes' map is, they slide along it as it widens; drawn from simulated air of eight
 // metres' cells a small booster's trail came apart into round puffs: METHOD.md, session 613.)
-uniform sampler2D uPiece;                // a row a piece, twelve texels:
+uniform sampler2D uPiece;                // a row a piece, fifteen texels:
                                          // 0 its older end A from the camera (m), and its radius there; 1 its newer end B
                                          // 2 the plane it ends on at A (the way along the trail), and where A lies in uRow: texels along, and 4096 for each row down; 3 at B
                                          // 4 where in the air A's smoke was laid (the trail's own axes, m, whole turns of 2048 left out), and how much light a metre of the smoke holds back there; 5 B

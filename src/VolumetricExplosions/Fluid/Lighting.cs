@@ -911,6 +911,10 @@ namespace SmokeLab
         /// would read as the cloud rising by as much, and it would chase its own reading up.
         /// </summary>
         public Vector3 TightLo = Vector3.zero, TightHi = Vector3.one, BoundsAt, OpticsAt;
+        /// <summary>(session 632) The slabs that hold at least a twentieth of the densest one's smoke, as TightLo and TightHi: the cloud one sees, without the thin haze round it (Flight.FollowBlasts).</summary>
+        public Vector3 CloudLo = Vector3.zero, CloudHi = Vector3.one;
+        /// <summary>(session 632) And the slabs with smoke one could see across some tens of metres of it: eight ten thousandths of the light held back a metre (Flight.GrowNests).</summary>
+        public Vector3 HazeLo = new Vector3(0.5f, 0.5f, 0.5f), HazeHi = new Vector3(0.5f, 0.5f, 0.5f);
         public bool BoundsKnown;
         /// <summary>
         /// (p154b) The coarse y slab (of the sixteen AskDensest reads) from which AboveLo and AboveHi count the smoke across
@@ -1015,6 +1019,22 @@ namespace SmokeLab
                 var tlo = Vector3.zero; var thi = Vector3.one;
                 if (fits && most > 1e-6f) for (int a = 0; a < 3; a++) { tlo[a] = Mathf.Clamp01(lo[a] + 1f / n[a]); thi[a] = Mathf.Clamp01(hi[a] - 1f / n[a]); }
                 TightLo = tlo; TightHi = thi; BoundsAt = at; BoundsKnown = fits;
+                var clo = Vector3.zero; var chi = Vector3.one;
+                if (fits && most > 1e-6f)
+                    for (int a = 0; a < 3; a++)
+                    {
+                        clo[a] = 1f; chi[a] = 0f;
+                        for (int i = 0; i < n[a] && 4 * i + 2 < d.Length; i++)
+                            if (Mathf.HalfToFloat(d[4 * i + a]) > Mathf.Max(1e-6f, 0.05f * most)) { clo[a] = Mathf.Min(clo[a], (float)i / n[a]); chi[a] = Mathf.Max(chi[a], (i + 1f) / n[a]); }
+                        if (chi[a] <= clo[a]) { clo[a] = tlo[a]; chi[a] = thi[a]; }
+                    }
+                CloudLo = clo; CloudHi = chi;
+                var zlo = new Vector3(0.5f, 0.5f, 0.5f); var zhi = zlo;
+                if (fits)
+                    for (int a = 0; a < 3; a++)
+                        for (int i = 0; i < n[a] && 4 * i + 2 < d.Length; i++)
+                            if (Mathf.HalfToFloat(d[4 * i + a]) > 8e-4f) { zlo[a] = Mathf.Min(zlo[a], (float)i / n[a]); zhi[a] = Mathf.Max(zhi[a], (i + 1f) / n[a]); }
+                HazeLo = zlo; HazeHi = zhi;
                 // (p154b: the x and z slabs counted from the floor slab up, texels 16 to 31)
                 var alo = new Vector3(1f, 0f, 1f); var ahi = new Vector3(0f, 1f, 0f);
                 bool any = false;

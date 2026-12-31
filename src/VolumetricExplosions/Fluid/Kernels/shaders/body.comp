@@ -285,6 +285,8 @@ void main() {
         fine = max(fine, BLUR / max(k0 * R, 1e-3));
         vec4 e8 = texelFetch(uPiece, ivec2(8, s), 0), e9 = texelFetch(uPiece, ivec2(9, s), 0), e10 = texelFetch(uPiece, ivec2(10, s), 0);
         vec4 e11 = texelFetch(uPiece, ivec2(11, s), 0);
+        // ((session 632) the light goes evenly from one end of a piece to the other's: each piece in its own mean, two long ones met at a straight line across the column where a cloud's shade ended)
+        e8.rgb += (u - 0.5) * texelFetch(uPiece, ivec2(12, s), 0).rgb; e9.rgb += (u - 0.5) * texelFetch(uPiece, ivec2(13, s), 0).rgb; e10.rgb += (u - 0.5) * texelFetch(uPiece, ivec2(14, s), 0).rgb;
         vec3 up = e11.xyz;
         // (its axis turning evenly from one piece's end to the next's, or their joints showed as faint lines across it)
         vec3 m = middleAt(u, rowAt(u), R), e = P - m, ax_ = normalize(mix(gNa, gNb, u));

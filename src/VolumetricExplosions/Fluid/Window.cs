@@ -16,6 +16,7 @@ namespace SmokeLab
         public readonly SmokeLight Light;
         public readonly CelestialBody Body;
         public bool OnPad, Deluge = true;
+        public bool Grown;                                  // (session 632) made round a nest whose smoke came near its edge (Flight.GrowNests)
         public bool Paved;                                  // (p142b) stands on something built (the runway, a building): a jet landing here raises no dust (Tune.Paved)
         public bool AtSea;                                  // (p169e) over half its ground the sea's surface (ScanGround): its light from below the sea's (Tune.SeaGround)
         public float FoamShare, FoamWhite;                  // (p169e, since session 301) the share of its floor a blast's foam whitens, and how white (Flight.SeaFoamGround)

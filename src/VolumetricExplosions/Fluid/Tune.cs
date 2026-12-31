@@ -2451,6 +2451,16 @@ namespace SmokeLab
         public static float TrailPours = 1f;
         // And a window with room for a ball takes it only with its middle so many times the ball's width inside its sides (Flight.Within; 0 = anywhere in it).
         public static float BlastFits = 0.55f;
+        // (session 632, 2026-12-30; ksp-feedback #13, a midair explosion: "like it hit the top of the box. and one of the sides") 1 = the windows of a blast in the air go
+        // with its cloud: its top kept under BlastTopHi of their height, its middle in the middle third across (Flight.FollowBlasts), and its outer window is made with
+        // BlastUnder of its height under the blast. 0 = as before: they stood still, the outer one with three quarters of its height under the blast, as round a climbing
+        // rocket's trail: a jet's 840 kg had 63 m of air over it, and its cloud was cut flat there after eight seconds and gone after twelve (ksp/build/fixtest/box_bx3.jpg).
+        public static float BlastFollow = 1f, BlastTopHi = 0.8f, BlastUnder = 0.3f;
+        // (session 632, 2026-12-30; ksp-feedback #12, a launch: "the sideways vents, when the smoke is coming out of them, hit its bounding box limit") 1 = the outermost window of
+        // a nest gets another round it, twice as wide, before smoke one could see comes to its sides, a blast's also to its top (Flight.GrowNests): a launch pad's no wider than
+        // GrowSite metres, a blast's than GrowBlast. Not at a pad's top, where the trail goes on by itself: made there at every launch, it cost an eighth of the frames (93 to 80 a
+        // second, ksp/growcost.py) for smoke that never came near its sides; and not while the frame rate's guard has the picture lowered. 0 = as before: the smoke ends at the box.
+        public static float NestGrow = 1f, GrowSite = 1100f, GrowBlast = 2400f;
         // 1: the pressure solve's sweeps are relaxed by Chebyshev's schedule, two before and three after on each level and
         // five on the coarsest, whose densities are the harmonic mean of the finer level's (FluidSim.VCycle); 0: three and
         // three and twenty-four at 0.857 and the plain mean, as until 2026-11-30.

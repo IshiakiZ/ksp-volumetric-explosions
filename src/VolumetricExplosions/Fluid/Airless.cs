@@ -226,7 +226,8 @@ namespace SmokeLab
             float gas = GasBlow * o.Burnt, low = SheetShare + SheetGas * gas / Mathf.Max(gas + o.Megajoules, 1e-3f);
             o.Sd = Mathf.Min(320f, 30f + Mathf.Max(0.8f * o.Hit, 45f * Mathf.Pow(o.Burnt / 1000f, 1f / 3f)));
             o.Rf = 0.7f * Mathf.Pow(o.Burnt, 1f / 3f) * (o.Kind == 3 ? 1.4f : 1f);
-            o.Burns = 0.2f * Mathf.Pow(o.Burnt / 1000f, 1f / 3f) + 0.05f;
+            // (0.15.3: longer, two to four times. By a third of a second it was over before one saw that there had been any: "there should be at least a little bit of fire", a player, 2026-12-30)
+            o.Burns = 0.42f * Mathf.Pow(o.Burnt / 1000f, 1f / 3f) + 0.35f;
             o.R0 = 0.6f * Mathf.Pow((o.Burnt + 2f * o.Ice) / 1000f, 1f / 3f) + 0.4f;
             // (thin air stops what flies once it has swept up as much of it as flew off, and a grain of ice in 0.04 / rho metres; and then
             // it hangs, and settles as grains that small do in air that thin)
@@ -444,9 +445,19 @@ namespace SmokeLab
             if (!(o.Burnt > 0.02f) || t > 2f * tb) return;
             float late = Mathf.Max(0f, t / tb - 0.75f), on = Mathf.Min(1f, (t + 0.012f) / (0.12f * tb)) * Mathf.Exp(-late * late / 0.03f);
             if (on < 1e-3f) return;
-            o.Fire = o.Rf * (0.45f + 0.55f * Mathf.Min(1f, t / (0.35f * tb))) * Mathf.Sqrt(on);
-            o.FireLum = Tune.AirlessFire * on * (o.Kind == 1 ? 1.5f : o.Kind == 2 ? 0.3f : o.Kind == 4 ? 0.35f : 1f);
-            o.Candela = o.FireLum * Mathf.PI * o.Fire * o.Fire * 1.6f;
+            // (with nothing to hold it it swells as it burns, some three tenths as fast as the gas flies off, and cools: Heat. A flash that is white for an instant, and then a flame as bright as the camera still
+            // shows its orange: at sixty times what is white here it stayed a white lamp in the fog all along)
+            o.Fire = (o.Rf * (0.45f + 0.55f * Mathf.Min(1f, t / (0.35f * tb))) + 0.3f * Mathf.Max(o.V, 0.6f * o.Si) * Mathf.Min(t, 1.2f * tb)) * Mathf.Sqrt(on);
+            o.FireLum = Tune.AirlessFire * on * (0.07f + 0.93f * Mathf.Exp(-t / (0.1f * tb))) * Mathf.Exp(-0.8f * t / tb) * (o.Kind == 1 ? 1.5f : o.Kind == 2 ? 0.3f : o.Kind == 4 ? 0.35f : 1f);
+            o.Candela = o.FireLum * Mathf.PI * o.Rf * Mathf.Max(o.Rf, 0.5f * o.Fire) * on * 1.6f;
+        }
+        /// <summary>(0.15.3) What is left of the fire's heat, 1 as it lights: from yellow to a dull orange as it swells.</summary>
+        static float Heat(One o) { return Mathf.Lerp(1f, 0.68f, Mathf.Clamp01((float)o.Age / (1.3f * o.Burns))); }
+        static Vector3 FireColour(One o)
+        {
+            // (what burns with a colour of its own keeps it; kerosene and solid propellant go from yellow to orange as they cool)
+            Vector3 c = FireColour(o.Kind);
+            return o.Kind == 3 || o.Kind == 4 ? c : Vector3.Lerp(c, new Vector3(1f, 0.40f, 0.11f), Mathf.Clamp01((float)o.Age / (0.7f * o.Burns)));
         }
         static Vector3 FireColour(int kind)
         {
@@ -721,14 +732,16 @@ namespace SmokeLab
             // ---- its shadow on the scene: as dark as the game's own shadows are there
             float shadow = VolumetricExplosions.Settings.Shadows ? Mathf.Clamp01(Tune.AirlessShadow * ShadowDepth(lamp, sinEl)) : 0f;
             float t = (float)o.Age, frost = 0.12f + 0.88f * (1f - Mathf.Exp(-t / 0.25f)), fade = (float.IsInfinity(o.Stop) ? 1f : Fade(o)) * Left(o);
-            // (the ice keeps half of the wreck's own motion along the ground, the dust a quarter: each one's lines meet where its own share of
-            // it has carried its middle)
-            Vector3 along = o.OnGround ? Vector3.ProjectOnPlane(o.Going, o.Normal) : Vector3.zero, goI = 0.5f * along, goD = 0.25f * along;
+            // (what flies out fastest keeps half of the wreck's own motion along the ground, the dust more, and what barely leaves keeps none: the lines meet where it struck, and the cloud leans the way it went.
+            // Until 0.15.3 half and a quarter of it for all of the ice and the dust, and the place their lines meet slid along with them)
+            Vector3 along = o.OnGround ? Vector3.ProjectOnPlane(o.Going, o.Normal) : Vector3.zero, goI = Vector3.ClampMagnitude(0.5f * along, 0.45f * o.Si), goD = Vector3.ClampMagnitude(0.7f * along, 0.45f * o.Sd);
+            // ((0.15.4) where something burns the gas is too hot to freeze at first: the fire is seen, and the white comes as it goes out. A tenth of the fog hides a fire as well as all of it: so next to none at first)
+            if (o.Burnt > 0.02f) { float cold = 1f - Mathf.Exp(-t * t / Mathf.Pow(0.2f + o.Burns, 2f)); frost = 0.004f + 0.996f * cold * cold * cold; }
             float ice = Frozen(o) * frost * fade, dust = o.Qd * fade, fireR = o.Fire * 7f;
-            Vector3 core = (ice > 0f ? goI : goD) * o.Way, fireAt = o.Up * o.Fell + (o.OnGround ? Mathf.Max(0.5f * o.Fire, o.High) * o.Normal : Vector3.zero);
+            Vector3 core = Vector3.zero, fireAt = o.Up * o.Fell + (o.OnGround ? Mathf.Max(0.5f * o.Fire, o.High) * o.Normal : Vector3.zero);
             Vector3 to = (Vector3)(middle - eyeNow) + o.Turn * core;
-            ball = Mathf.Max(ice > 0f ? o.Si * o.Way : 0f, dust > 0f ? o.Sd * o.Way + (core - goD * o.Way).magnitude : 0f, o.Fire > 0f ? fireR + (fireAt - core).magnitude : 0f);
-            o.Reach = Mathf.Max(Mathf.Max(ball, ice > 0f ? 1.15f * VeilFar * o.V * o.Way : 0f), dust > 0f ? FrontFar * o.PFront.x * o.Way : 0f);
+            ball = Mathf.Max(ice > 0f ? (o.Si + 1.25f * goI.magnitude) * o.Way : 0f, dust > 0f ? (o.Sd + 1.25f * goD.magnitude) * o.Way : 0f, o.Fire > 0f ? fireR + (fireAt - core).magnitude : 0f);
+            o.Reach = Mathf.Max(Mathf.Max(ball, ice > 0f ? (1.15f * VeilFar * o.V + 1.25f * goI.magnitude) * o.Way : 0f), dust > 0f ? (FrontFar * o.PFront.x + 1.25f * goD.magnitude) * o.Way : 0f);
             // (from within it: what flies past close by is let through, or one sees nothing for it. From outside nothing of the kind. And the vapour, which
             // hides for two seconds whatever lies in it from one who stands in it, is there less than a third of what it is)
             float within = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.7f, 1.2f, ball / Mathf.Max(to.magnitude, 1f)));
@@ -745,7 +758,7 @@ namespace SmokeLab
                 if (cd <= best) continue;
                 best = cd;
                 flash = new Vector4(there.x, there.y, there.z, cd);
-                Vector3 c = FireColour(p.Kind);
+                Vector3 c = FireColour(p);
                 flashC = new Vector4(c.x, c.y, c.z, p.Fire);
             }
             Kernel k = Speeds(kDraw, o);
@@ -756,8 +769,8 @@ namespace SmokeLab
              .F("uClear", Tune.AirlessClear * to.magnitude * within)
              .V("uFireAt", fireAt).V("uSun", sun).V("uSunE", sunE).V("uGnd", ground).V("uGndD", groundD)
              .F("uWay", o.Way).V("uMuch", new Vector4(ice, dust, 0f, 0f)).V("uDustA", o.DustA)
-             .V("uFire", new Vector4(o.Fire, o.FireLum, o.Kind == 1 ? 3300f : 2900f, 1.6f)).V("uFire2", new Vector4(0.8f, o.Kind == 3 ? 1f : o.Kind == 4 ? 0.7f : o.Kind == 2 ? 0.4f : 0f, 7f, 0f))
-             .V("uFireC", FireColour(o.Kind)).F("uFireI", o.Candela).V("uFlash", flash).V("uFlashC", flashC).V("uHorizon", horizon).F("uBodyR", (float)R).I("uSteps", Steps).F("uShadow", shadow)
+             .V("uFire", new Vector4(o.Fire, o.FireLum, (o.Kind == 1 ? 3300f : 2900f) * Heat(o), 1.6f)).V("uFire2", new Vector4(0.8f, o.Kind == 3 ? 1f : o.Kind == 4 ? 0.7f : o.Kind == 2 ? 0.4f : 0f, 7f, 0f))
+             .V("uFireC", FireColour(o)).F("uFireI", o.Candela).V("uFlash", flash).V("uFlashC", flashC).V("uHorizon", horizon).F("uBodyR", (float)R).I("uSteps", Steps).F("uShadow", shadow)
              .V("uIceMore", new Vector4(0.95f, vapour, iceLeft, 0f)).V("uNear", new Vector4(0.10f, 1f, 0f, 0f)).V("uPhase", Phase(camR, camU, camF, to, tan, w, h));
             k.RunFlat(pic, aux);
 #if DEV

@@ -103,6 +103,9 @@ float risen(vec3 x) {
     float h = max(dot(x, uUp), 0.0), s = uHorizon.w + dot(x, uHorizon.xyz) / uBodyR;
     return smoothstep(-0.006, 0.006, s + sqrt(2.0 * h / uBodyR));
 }
+// (0.15.3) What a bit keeps of the wreck's own motion goes by how fast it flew out: nothing where the lines meet, so that place stays where it struck, and the more the faster it left. So the cloud leans over the
+// ground the way the wreck went, a fan with its foot in the crater. Until then all of it went along, the foot too ("all of it carried the momentum of the rocket and just kept moving along", a player, 2026-12-30)
+vec3 keeps(vec3 go, vec3 v, float most) { float x = length(v) / max(most, 1e-3); return go * (2.0 * x / (1.0 + x)); }
 void main() {
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(px, uRes))) return;
@@ -164,7 +167,7 @@ void main() {
                     float dens = mix(1.0, min(0.25 + j.y, 3.0), uFire2.x * clamp(r, 0.0, 1.0)) / (out_ * out_) * (1.0 - smoothstep(0.55 * uFire2.z, uFire2.z, r));
                     float heat = uFire.z * pow(out_, -0.44);
                     vec3 hot = exp(vec3(-23600.0, -26160.0, -30940.0) * (1.0 / heat - 1.0 / uFire.z));
-                    vec3 own = mix(hot * vec3(1.0, 0.80, 0.52), uFireC * hot.y, uFire2.y);
+                    vec3 own = mix(hot * uFireC, uFireC * hot.y, uFire2.y);
                     float tf = exp(-dens * ds / uFire.x * uFire.w);
                     fire += fireT * own * uFire.y * (1.0 - tf);
                     fireT *= tf;
@@ -176,7 +179,7 @@ void main() {
     // ---- the frozen cloud and the dust
     float mid = -dot(eyeC, ray);                                     // where the ray passes nearest the middle, m
     vec3 near = eyeC + ray * mid;
-    float off = max(length(near), 0.07 * S * uWay), R = max(SI > 0.0 ? max(FULL * uIce.x, uFog.x * max(FOGFAR, 1.15 * uFog2.x)) * uWay + length(uCore - uGoI * uWay) : 0.0, SD > 0.0 ? SD * uWay + length(uCore - uGoD * uWay) : 0.0), half2 = R * R - dot(near, near);
+    float off = max(length(near), 0.07 * S * uWay), R = max(SI > 0.0 ? max(FULL * uIce.x, uFog.x * max(FOGFAR, 1.15 * uFog2.x)) * uWay + length(uCore) + 1.25 * length(uGoI) * uWay : 0.0, SD > 0.0 ? SD * uWay + length(uCore) + 1.25 * length(uGoD) * uWay : 0.0), half2 = R * R - dot(near, near);
     if (S > 0.0 && half2 > 0.0) {
         float h = sqrt(half2), s0 = max(mid - h, 0.0), s1 = min(mid + h, end);
         if (s1 > s0) {
@@ -208,7 +211,7 @@ void main() {
                     if (!inside) was_ = -1.0;
                     inside = true;
                     float th = 0.5 * (from_ + to_), c = cos(th), s = mid + off * tan(th), wide = off * span / (c * c);
-                    vec3 v = a + b * s, vI = v - uGoI, vD = v - uGoD;
+                    vec3 v = a + b * s, vI = v - keeps(uGoI, v, SI), vD = v - keeps(uGoD, v, SD);
                     // (half the step, in speeds, along each one's way out and across it: how much slower its slowest is, and how far round it goes)
                     float si = max(length(vI), 1e-3), sd = max(length(vD), 1e-3), hw = 0.5 * wide / uWay, outI = dot(ray, vI) / si, outD = dot(ray, vD) / sd;
                     float loI = 1.0 - min(hw / si * abs(outI) + 0.02, 0.5), loD = 1.0 - min(hw / sd * abs(outD) + 0.02, 0.5);
@@ -232,7 +235,7 @@ void main() {
                 float c = cos(th), s = mid + off * tan(th), ds = weigh * off * st / (c * c);
                 if (!fired && s > fireS) { fired = true; sum += T * fire; gone += T * (1.0 - fireT) * fireS; left += T * (1.0 - fireT); T *= fireT; }
                 vec3 v = a + b * s;
-                vec3 vI = v - uGoI, vD = v - uGoD;
+                vec3 vI = v - keeps(uGoI, v, SI), vD = v - keeps(uGoD, v, SD);
                 float si = max(length(vI), 1e-3), sd = max(length(vD), 1e-3);
                 vec3 dI = vI / si, dD = vD / sd;
                 // (nothing finer than a pixel is there. Nor than a seventh of a step, at first, against the grain: that shortened the long thin
@@ -309,8 +312,8 @@ void main() {
     if (uShadow > 0.0 && S > 0.0 && end < 9e8) {
         vec3 v = a + b * end;
         float tau = 0.0;
-        if (SI > 0.0) tau += uIceMore.z * uMuch.x * litFrom(v - uGoI, SI).x * over;
-        if (SD > 0.0) tau += uMuch.y * litFrom(v - uGoD, SD).y * over;
+        if (SI > 0.0) tau += uIceMore.z * uMuch.x * litFrom(v - keeps(uGoI, v, SI), SI).x * over;
+        if (SD > 0.0) tau += uMuch.y * litFrom(v - keeps(uGoD, v, SD), SD).y * over;
         shade = 1.0 - uShadow * (1.0 - exp(-tau));
     }
     imageStore(oPic, px, vec4(sum, T));

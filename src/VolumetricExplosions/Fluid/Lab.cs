@@ -1260,6 +1260,7 @@ namespace VolumetricExplosions
         {
             if (SmokeLab.SmokeFlight.BoxLog != null) { SmokeLab.SmokeFlight.BoxLog.Dispose(); SmokeLab.SmokeFlight.BoxLog = null; }
             if (!string.IsNullOrEmpty(to)) SmokeLab.SmokeFlight.BoxLog = new System.IO.StreamWriter(to, false);
+            if (to == "" && flight != null) return "moved after their clouds " + flight.BlastMoves + " times";
             return string.IsNullOrEmpty(to) ? "no log" : "logged to " + to;
         }
         /// <summary>(Development build: how the host's two smoke settings stand in the engine, and how old the trails' oldest smoke is.)</summary>
