@@ -24,7 +24,7 @@ namespace VolumetricExplosions
         /// <summary>How many seconds of the game's time go by for each of Unity's: 1 but on rails.</summary>
         public static float Rate = 1f;
 
-        /// <summary>How much of the game's time a patch of air steps in one frame at the most, seconds. What is over it skips.</summary>
+        /// <summary>How much of the game's time a patch of air steps in one frame at the most, seconds (what is over it skips).</summary>
         public const float StepMost = 0.2f;
 
         /// <summary>(The air's, once a frame.) How fast the game's clock runs now. Settings.TestWarp 1: as Unity's, as until 2026-11-30.</summary>

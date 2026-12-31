@@ -12,7 +12,7 @@ namespace VolumetricExplosions
     ///
     ///     VolumetricExplosions.Movers.Moving(where, srfVelocity, radius);
     ///
-    /// Nothing said: nothing changes. (Added for Fragmentation's pieces of wreckage.)
+    /// Nothing said: nothing changes (added for Fragmentation's pieces of wreckage).
     /// </summary>
     public static class Movers
     {

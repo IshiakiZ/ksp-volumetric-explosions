@@ -9,7 +9,7 @@ namespace VolumetricExplosions
     /// trench: what an engine standing over it blows down through the grate comes out at the trench's two ends, one on
     /// each side of the pad, low down and in a gale, each end a hole in a sloping wall with the ground in front of it
     /// burnt. The game knows as much itself: each pad has a "receiver" over its grate (a box its own smoke effect is
-    /// driven from, see LaunchPadFX), and its own smoke comes out of the trench's ends. Both are taken from there.
+    /// driven from, see LaunchPadFX), and its own smoke comes out of the trench's ends (both are taken from there).
     /// </summary>
     public sealed class Pad
     {
@@ -245,7 +245,7 @@ namespace VolumetricExplosions
         /// <summary>
         /// (Since 2026-11-20.) The pad an engine burns over, near enough for its flame to light the pad's cloud whether its jet goes
         /// down the grate or not: its nozzle's mouth within 400 m of the grate, its jet pointing down at the ground; and how much
-        /// (reach): all of it to 250 m, none at 400, by then its light on the cloud a hundredth of what it was close by. Null for none.
+        /// (reach): all of it to 250 m, none at 400, by then its light on the cloud a hundredth of what it was close by (null for none).
         /// </summary>
         public static Pad Over(in Exhaust e, out float reach)
         {

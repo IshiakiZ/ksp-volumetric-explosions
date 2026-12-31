@@ -60,7 +60,7 @@ namespace SmokeLab
         // much from frame to frame (ksp/build/run_s138), and over smoke with wide thin edges, as flown smoke has,
         // the cycle does not settle at all (test_mg_light.py haze): the coarser grids' equation is worked out
         // afresh from averaged smoke and is not the fine one's. What it needs is the fine equation itself summed
-        // down (each coarse link the sum of the fine links it stands for). Written 2026-12-02.
+        // down (each coarse link the sum of the fine links it stands for, written 2026-12-02).
         public int Grids = 0, GridSweeps = 2;
         public bool LastPlain = true;                      // the last sweep of a solve is not over-relaxed (Solve says why)
         public float GridShare = 0.8f;
@@ -974,7 +974,7 @@ namespace SmokeLab
 
         /// <summary>
         /// (p196) A held answer to AskDensest: copied out on the frame it comes back (its data lasts no longer), and taken
-        /// HeldFrames frames after it was asked, waited for then if it has not come. Called every frame for every window.
+        /// HeldFrames frames after it was asked, waited for then if it has not come (called every frame for every window).
         /// </summary>
         public void TakeHeldBounds()
         {

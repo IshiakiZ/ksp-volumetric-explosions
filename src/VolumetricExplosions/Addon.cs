@@ -22,7 +22,7 @@ namespace VolumetricExplosions
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     public sealed class Addon : MonoBehaviour
     {
-        public const string Version = "0.15.1";
+        public const string Version = "0.15.2";
 
         static GameObject[] ours;            // built once, reused for every flight
         static Transform shelf;              // an inactive parent that keeps the templates from playing
@@ -124,7 +124,7 @@ namespace VolumetricExplosions
     {
         public static bool Enabled = true, Light = true, Debris = true, Shockwave = true, Shake = true, Scorch = true, Push = true, Collide = true, Volume = true, Half = true, Native = true, Log = false;
         public static bool Embers = true;          // (since 0.10.0: glowing bits carried up off a fire, see Site.Ember)
-        /// <summary>(Since 2026-11-24.) Whether blasts' fire and smoke and engines' smoke are made by the simulated air where it can run (see Fluid/Lab.cs): "simulated_air" in the settings file. Off: everything as particles, as before.</summary>
+        /// <summary>(Since 2026-11-24.) Whether blasts' fire and smoke and engines' smoke are made by the simulated air where it can run (see Fluid/Lab.cs): "simulated_air" in the settings file (off: everything as particles, as before).</summary>
         public static bool Fluid = true;
         /// <summary>How finely the simulated air is cut: "lowest" (built-in graphics), "low" (a laptop's graphics card), "medium", "high", or "auto", which measures the graphics card (Fluid/Lab.cs). "simulated_air_quality" in the settings file.</summary>
         public static string FluidQuality = "auto";
@@ -195,7 +195,7 @@ namespace VolumetricExplosions
         public static float JetLags = 1.2f;
         // (Since 2026-11-20.) And the far part of its pattern boils, its lumps made afresh where they are: so many times a second, from
         // so much of the flame's length down (begun), fully by so much (full); JetBoils nought: carried down it and no more, as until
-        // then. See jetPattern in the shader.
+        // then (see jetPattern in the shader).
         public static float JetBoils = 8f, JetBoilFrom = 0.15f, JetBoilFull = 0.6f;
         // A re-entry glow's head (see Site.Plasma): its shock layer's heat against the glow's own, and how thick its layer and its
         // sheath are laid, against the glow's. (Fields so that a development build can try others while it runs: dev_fx_set.)
@@ -546,8 +546,8 @@ namespace VolumetricExplosions
 
         /// <summary>
         /// The card made to build the mod's programs now, as they are loaded, not at the first explosion's first frame, when it stalled
-        /// the game (2026-10-18; see Air.WarmUp): every pass of each of the mod's shaders, and of the particle shaders it draws with.
-        /// Once a game.
+        /// the game (2026-10-18; see Air.WarmUp): every pass of each of the mod's shaders, and of the particle shaders it draws with
+        /// (once a game).
         /// </summary>
         static void WarmPrograms(params Shader[] shaders)
         {
@@ -783,7 +783,7 @@ namespace VolumetricExplosions
             return built.TryGetValue(name, out Shader one) ? one : null;
         }
 
-        /// <summary>One of the mod's smaller shaders: OpenGL text in a bundle of its own (see tools/shaderpack), or the same from the built bundle (see UseBuilt). Null if it cannot be had.</summary>
+        /// <summary>One of the mod's smaller shaders: OpenGL text in a bundle of its own (see tools/shaderpack), or the same from the built bundle (see UseBuilt, null if it cannot be had).</summary>
         static Shader OpenGLShader(string file)
         {
             if (UseBuilt) return BuiltShader(char.ToUpperInvariant(file[0]) + file.Substring(1, file.IndexOf('.') - 1));

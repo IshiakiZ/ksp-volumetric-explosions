@@ -161,7 +161,7 @@ namespace VolumetricExplosions
         static readonly float[] SlowestFor = { float.MaxValue, 90f, 58f, 18f, 11.5f };
         // What a level's volumes and pictures come to on the card, MB, over the room its guard keeps free (SmokeFlight.GuardCard); and the least a
         // card is to have in all: the high level held 1,290 MB through a launch and a blast, medium 690, low 165, lowest 78 (session 614).
-        static readonly int[] Needs = { 0, 120, 280, 850, 1500 }, LeastCard = { 0, 0, 0, 3500, 5500 };
+        static readonly int[] Needs = { 0, 120, 280, 850, 1500 }, LeastCard = { 0, 0, 0, 3500, 9000 };      // (9000 for the high level since session 630, 5500 until then: a card of 8 GB holds the game, its other mods and the high level's windows no more)
 
         /// <summary>The level the simulated air is to run at: one of Levels ("off": not at all), and why, for the log.</summary>
         internal static string Level(out string how)
@@ -191,6 +191,8 @@ namespace VolumetricExplosions
             long room = SmokeLab.SmokeFlight.RoomOnCard(), kept = SmokeLab.SmokeFlight.RoomKept();
             while (level > 1 && (mb > 0 && mb < LeastCard[level] || room >= 0 && room < kept + Needs[level])) level--;
             if (level < was) how += ", and has " + (mb > 0 && mb < LeastCard[was] ? mb + " MB" : room + " MB of its memory free");
+            // (session 630: and lower where the card has run full in a flight of this game)
+            if (SmokeLab.SmokeFlight.RanShort > 0 && level > 1) { level = Mathf.Max(1, level - Mathf.Min(SmokeLab.SmokeFlight.RanShort, 2)); how += "; it ran full in an earlier flight"; }
             return Levels[level];
         }
 
@@ -469,6 +471,8 @@ namespace VolumetricExplosions
                     && Airless(plan)) return true;
                 // (a small shell's burst by itself: the particles' still, a fight sets off dozens a second)
                 if (plan.warm || plan.underwater || plan.vacuum || plan.small) return false;
+                // (session 630: the card all but full, and no window there to take it)
+                if (flight.CardFull && !flight.Lays(plan.world)) return false;
                 // (p201, Tune.BatteryAir: tint 3 is a battery's or a probe core's flash, Plan.What's charge over 40 with nothing
                 // that burns, its flash as a fire of so many kilograms, little soot (p201b: its smoke white). Since 2026-12-14 the simulated air's
                 // as any blast's, from those figures: its fire, its smoke and the dust its blow throws up; the particles draw only
@@ -764,7 +768,7 @@ namespace VolumetricExplosions
                 if (body == null || !body.atmosphere) return false;
                 // (the flown craft's own trail goes on into thinner air: Tune.BodyThin)
                 double kPa = body.GetPressure(body.GetAltitude(n.rim));
-                if (kPa < 1.0 && !(n.flown && flight.Riding && kPa * 1000.0 >= SmokeLab.Tune.BodyThin)) return false;
+                if (kPa < 1.0 && !((n.flown ? flight.Riding : flight.Trailing) && kPa * 1000.0 >= SmokeLab.Tune.BodyThin)) return false;
                 Vector3 along = (Vector3)n.along;
                 if (along.sqrMagnitude < 1e-6f) return false;
                 // (the ground under the craft being flown, looked at every two seconds: what its jet raises off bare ground is that ground's dust)

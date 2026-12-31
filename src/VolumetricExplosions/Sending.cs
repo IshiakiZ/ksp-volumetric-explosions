@@ -103,7 +103,7 @@ namespace VolumetricExplosions
 
         static readonly List<Texture3D> toName = new List<Texture3D>();
 
-        /// <summary>The names of so many of the textures sent once asked for (each waits for the render thread). How many are left.</summary>
+        /// <summary>The names of so many of the textures sent once asked for (each waits for the render thread, how many are left).</summary>
         public static int Name(int most)
         {
             for (int k = toName.Count - 1; k >= 0 && most > 0; k--)

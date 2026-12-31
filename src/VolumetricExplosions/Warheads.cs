@@ -190,7 +190,7 @@ namespace VolumetricExplosions
             return true;
         }
 
-        /// <summary>BD Armory's explosions begun since the last look: hidden and taken down, or left to it (see the class). Before the first camera draws.</summary>
+        /// <summary>BD Armory's explosions begun since the last look: hidden and taken down, or left to it (see the class, before the first camera draws).</summary>
         internal static void Scan(Air air)
         {
             if (!Settings.CatchBDArmory) { if (anyHidden) ShowAll(); return; }

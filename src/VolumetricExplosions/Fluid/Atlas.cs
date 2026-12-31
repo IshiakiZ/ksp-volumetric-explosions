@@ -34,7 +34,7 @@ namespace SmokeLab
 
         public Atlas[] Mip;              // coarser levels, built by Kernels.BuildMips
 
-        /// <summary>(session 614) The last change of what this volume holds: a number no other change has. It goes with the picture (SwapWith).</summary>
+        /// <summary>(session 614) The last change of what this volume holds: a number no other change has (it goes with the picture (SwapWith)).</summary>
         public int Drawn;
         static int drawings;
         public void Changed() { Drawn = ++drawings; }
@@ -856,7 +856,7 @@ namespace SmokeLab
 
         // (2026-12-23) Run and RunBox with one to five volumes named take them in an array of their own, used again: through the
         // params array, every pass made a new one (session 600: with the names above, 50 KB of garbage a tick in the steps and
-        // 25 KB in the light, a launch's). Never nested: neither draws another pass.
+        // 25 KB in the light, a launch's, never nested: neither draws another pass).
         static readonly Atlas[][] outsOf = { null, new Atlas[1], new Atlas[2], new Atlas[3], new Atlas[4], new Atlas[5] };
         static Atlas[] Outs(Atlas a) { var o = outsOf[1]; o[0] = a; return o; }
         static Atlas[] Outs(Atlas a, Atlas b) { var o = outsOf[2]; o[0] = a; o[1] = b; return o; }

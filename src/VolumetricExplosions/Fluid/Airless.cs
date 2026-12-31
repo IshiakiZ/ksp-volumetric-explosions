@@ -603,7 +603,7 @@ namespace SmokeLab
         /// what the clouds put on the screen is measured (a few hundred of its dots, read back without waiting), and the picture closed
         /// for it as Natural Light's eye closes for a bright view, by seven tenths of the stops it is over a middling one: after a
         /// quarter of a second (a flash is over by then), fast; and opened again slowly. That eye itself reads the picture before
-        /// any smoke is laid on it. How many stops, now.
+        /// any smoke is laid on it (how many stops, now).
         /// </summary>
         float Look(RenderTexture shown, float whiteShown)
         {

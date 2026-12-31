@@ -114,7 +114,7 @@ namespace VolumetricExplosions
             if (drop != null) try { drop(); } catch (Exception) { }
         }
 
-        /// <summary>Make a grid. Nought if it was made.</summary>
+        /// <summary>Make a grid (nought if it was made).</summary>
         public static int Make(IntPtr work, ref Grid grid) => maker(work, ref grid);
 
         // How many threads the library lays a grid's particles by: nought, as the processor allows (a quarter of its

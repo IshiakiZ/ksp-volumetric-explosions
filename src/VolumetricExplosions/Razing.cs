@@ -165,7 +165,7 @@ namespace VolumetricExplosions
         public static float Sinks;
         /// <summary>(Since 2026-12-02.) Of the building whose dust was laid last: the ground one stretch of it stands on,
         /// square metres (its length times its width, as measured), and whether it is steelwork by its name: a tank, a
-        /// tower, a pole, a dish. Lab.Blast reckons the dust from them.</summary>
+        /// tower, a pole, a dish (Lab.Blast reckons the dust from them).</summary>
         public static float Area;
         public static bool Steel;
         /// <summary>((0.14.4)) Whether it is the launch pad's own mound: concrete that sinks where it lies, not steelwork that falls over.</summary>

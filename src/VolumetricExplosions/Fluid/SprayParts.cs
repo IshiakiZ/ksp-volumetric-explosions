@@ -148,7 +148,7 @@ namespace SmokeLab
         /// (p225, Tune.EarthParts) The throw's figures for an explosive's crater on land (Spout.Tnt, kg of TNT; Spout.Over, how high
         /// over the ground it went off): the crater (EarthPartsCrater W^1/3 m round, a bowl EarthPartsDepth of that deep), the earth
         /// it throws (EarthPartsShare of the bowl's, less the higher it went off, none at 1.2 W^1/3), and the speeds, times and
-        /// angles it goes at (Housen and Holsapple's ejecta: sprayparts.comp's throwOf says how). False where it throws nothing.
+        /// angles it goes at (Housen and Holsapple's ejecta: sprayparts.comp's throwOf says how, false where it throws nothing).
         /// </summary>
         bool ThrowEarth()
         {
@@ -222,7 +222,7 @@ namespace SmokeLab
         /// The throw's figures from the charge (Spout.Tnt, kg of TNT) and its depth (Spout.Depth), the sea's gravity and the air:
         /// the shock's spall (Cole's peak pressure and decay time) and, where the charge lies less deep than its gas bubble grows,
         /// the bubble's vent (its most radius and period by the usual figures, its wall's speed when it reaches the surface by
-        /// Rayleigh's, doubled at the free surface). False where it throws nothing.
+        /// Rayleigh's, doubled at the free surface, false where it throws nothing).
         /// </summary>
         bool Throw()
         {
@@ -486,7 +486,7 @@ namespace SmokeLab
         /// (p226, Tune.EarthDots) An explosive's earth drawn as its clods and the powder they still carry (earthdots.hlsl), as
         /// <paramref name="cam"/> sees them: into <paramref name="front"/> those nearer it than the crater, into
         /// <paramref name="back"/> the rest, each its light times its optical depth and its optical depth, added up
-        /// (Flight.DrawEarthDots lays them with the smoke's picture: underlay.comp). The pictures are the smoke's size.
+        /// (Flight.DrawEarthDots lays them with the smoke's picture: underlay.comp, the pictures are the smoke's size).
         /// </summary>
         /// (p230b) <paramref name="occ"/>: x 1 the dots hide those behind them, y 0 the bins' pass (into front, the bins) and 1
         /// the light's (reading <paramref name="bins"/>), z the crater's depth along the camera's forward, w a bin's depth.

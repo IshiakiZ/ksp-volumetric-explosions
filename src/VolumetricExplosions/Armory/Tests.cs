@@ -550,7 +550,7 @@ namespace VolumetricArmory
         /// <summary>
         /// Where a test's nuke goes: "away=3000 bearing=0" metres from the camera along the ground, the bearing in degrees to the right of
         /// where the camera looks; or "east=.. north=.." metres from the craft flown. On the ground there or the sea (the planet's own
-        /// ground, sounded straight down where the game has made it), and "up=.." metres over that. Null, or what is wrong.
+        /// ground, sounded straight down where the game has made it), and "up=.." metres over that (null, or what is wrong).
         /// </summary>
         static string Spot(Dictionary<string, string> w, out Vector3d world, out float away)
         {

@@ -718,7 +718,7 @@ namespace VolumetricExplosions
         /// one and 6/7 of the squeeze, in the air's own pressures), squeezed as Kinney and Graham give it at the distance over the cube
         /// root of the charge (and over the cube root of how much thinner the air is: Sachs). A 20-kiloton's starts out at some 2,000 m/s,
         /// is at 440 m/s 650 m out and within a twentieth of sound's by two kilometres (tools/dev/scratch-2026-11-09-nuke/numbers.py). As
-        /// it passes the camera the camera is jolted; along the ground it lifts its skirt of dust. True when it is over.
+        /// it passes the camera the camera is jolted; along the ground it lifts its skirt of dust (true when it is over).
         /// </summary>
         bool NukeWave(ref Wave w, float dt, float before)
         {

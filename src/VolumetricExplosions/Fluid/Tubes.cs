@@ -110,7 +110,7 @@ namespace SmokeLab
 
         /// <summary>
         /// A light table as tube_export.py writes it (TUB2: its grids checked against trailprep.comp's), as a texture of half
-        /// floats kept for the game's whole run, and the albedo and phase function it was made with. Throws where it is not.
+        /// floats kept for the game's whole run, and the albedo and phase function it was made with (throws where it is not).
         /// </summary>
         static Texture2D ReadTable(string path, string name, out float om, out float a1, out float a2, out float am)
         {
@@ -608,7 +608,7 @@ namespace SmokeLab
         }
 
         /// <summary>(p218) The air at a point as the windows have it: height, temperature, pressure (Pa), density, its water
-        /// (g/kg) and what saturates it. False above the atmosphere.</summary>
+        /// (g/kg) and what saturates it (false above the atmosphere).</summary>
         bool Air(CelestialBody body, Vector3d at, out double alt, out float Ta, out float P, out float rho, out float qa, out float qs0)
         {
             return Air(body, at, Humidity, out alt, out Ta, out P, out rho, out qa, out qs0);
@@ -1568,7 +1568,7 @@ namespace SmokeLab
         public bool Fine;
         /// <summary>
         /// The trails as this camera sees them, for a picture of w by h: each node placed, sized and lit, the segments in view
-        /// listed nearest first and binned by the picture's tiles, all of it handed to the card. False if none is in view.
+        /// listed nearest first and binned by the picture's tiles, all of it handed to the card (false if none is in view).
         /// </summary>
         public bool Prepare(Camera cam, int w, int h)
         {

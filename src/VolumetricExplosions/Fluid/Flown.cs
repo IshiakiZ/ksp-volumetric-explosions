@@ -60,7 +60,7 @@ namespace SmokeLab
             {
                 var node = new ConfigNode();
                 node.AddValue("card", of); node.AddValue("lower", lower); node.AddValue("slow", slowOnes);
-                node.Save(PathOf, "What the simulated air has cost launches on this computer (simulated_air_quality = auto). Delete it to begin afresh.");
+                node.Save(PathOf, "What the simulated air has cost launches on this computer (simulated_air_quality = auto), delete it to begin afresh.");
             }
             catch (Exception e) { Debug.LogWarning("[SmokeLab] " + PathOf + " could not be written: " + e.Message); }
         }

@@ -64,7 +64,7 @@ namespace SmokeLab
         int seed;                                           // (react.comp's uSeed: one more every step)
         public Vector4 Kir = new Vector4(2.7f, 0.02f, 0.13f, 0.1f);       // absorption of heat radiation, m2/g: soot, white, water, dust
         // Air entering through an open side pays Bernoulli's inlet loss (forces.comp); without it a jet that has once
-        // reached a window's open side keeps pouring in after its source has gone. WindAmb: the steady wind outside.
+        // reached a window's open side keeps pouring in after its source has gone (WindAmb: the steady wind outside).
         public bool Inlet = true;
         public Vector3 WindAmb;
         /// <summary>
@@ -103,7 +103,7 @@ namespace SmokeLab
         /// <summary>Test switches for the smoke's carrying (Tune.TracePieces, Tune.Mac; advect_scalar.comp).</summary>
         public static int Pieces = 1;
         /// <summary>The made-up eddies' strength as the smoke's carrying reads it: spread so many times over each
-        /// cell's neighbours (sgs_smooth.comp) and held under so many m/s (0 = no limit). Tune.SgsBlur, Tune.SgsCap.</summary>
+        /// cell's neighbours (sgs_smooth.comp) and held under so many m/s (0 = no limit, Tune.SgsBlur, Tune.SgsCap).</summary>
         public static int SgsBlur;
         public static float SgsCap;
         /// <summary>((0.14.4), Tune.SgsStay; grid.glsl sgsVel) Whether the made-up eddies' noise stands over the ground, not in the window.</summary>
@@ -307,7 +307,7 @@ namespace SmokeLab
         public bool SolidFill = true;                      // solid cells keep a copy of the open cell over them (react.comp)
         public bool Impose = true;                         // the outer window's inward wind (read OutFar cells out) is put on the face
         // What is in one smoke cell burns as fast as it mixes: in MixTime times the time buoyancy takes to turn the cell
-        // over, sqrt(2 x cell / g) (0: BurnRate times a second whatever the cell). See Tune.MixTime.
+        // over, sqrt(2 x cell / g) (0: BurnRate times a second whatever the cell, see Tune.MixTime).
         public float MixTime = 0f;
         public bool TopLid = true;                         // the top lets out what the window's wind carries up and lets in only what the outer window sends down (forces.comp)
         // (p161, Tune.FarFaces) the wind through the window's far faces (east, north, top) is kept in w and pushed and
@@ -774,7 +774,7 @@ namespace SmokeLab
         /// <summary>
         /// A steady wind (m/s, in the window's axes; no vertical part): the air starts out moving with it. Nothing more
         /// is needed: a uniform flow through open sides has no divergence, so the pressure solve leaves it be, and what
-        /// enters at the upwind side is read from the edge, which holds it. Call before the first step.
+        /// enters at the upwind side is read from the edge, which holds it (call before the first step).
         /// </summary>
         public void SetWind(Vector3 w)
         {
@@ -1243,7 +1243,7 @@ namespace SmokeLab
 
         /// <summary>
         /// For timing a step part by part (Flight.cs, Tune.StepParts): called after each part with its name and a volume
-        /// it wrote, for the caller to make the graphics card finish and read its clock. Null but in a profiled frame.
+        /// it wrote, for the caller to make the graphics card finish and read its clock (null but in a profiled frame).
         /// </summary>
         public static Action<string, RenderTexture> Part;
 
@@ -1603,7 +1603,7 @@ namespace SmokeLab
             }
         }
 
-        /// <summary>(Tune.BoxTakes) The wind's take, as TakeSmoke. Nothing where the box is empty.</summary>
+        /// <summary>(Tune.BoxTakes) The wind's take, as TakeSmoke (nothing where the box is empty).</summary>
         void TakeWindIn(Kernel k, Vector3Int at, Vector3Int n)
         {
             if (n.x <= 0 || n.y <= 0 || n.z <= 0) return;
@@ -1740,7 +1740,7 @@ namespace SmokeLab
         /// Lay into the smoke what burning fragments gave off in the step just taken (brands.comp): for each, where it
         /// was at the start of the step and the radius of what it leaves (window metres), where it is now and the heat
         /// in joules (p169: less than none for what takes heat from the air), and the grams of soot, white smoke, dust and
-        /// (p169) fine drops of liquid. Sixteen at most.
+        /// (p169) fine drops of liquid (sixteen at most).
         /// </summary>
         public void Splat(Vector4[] from, Vector4[] to, Vector4[] given, int count)
         {
@@ -1771,7 +1771,7 @@ namespace SmokeLab
         public Atlas SolidVol => solid;
         Texture2D solidTex;
         byte[] solidRaw;
-        /// <summary>Which velocity cells are solid (terrain, a launch pad): mask[x + Nx * (y + Ny * z)] != 0. Null clears it.</summary>
+        /// <summary>Which velocity cells are solid (terrain, a launch pad): mask[x + Nx * (y + Ny * z)] != 0 (null clears it).</summary>
         public void SetSolid(byte[] mask)
         {
             solidMask = mask; solidTop = -1;

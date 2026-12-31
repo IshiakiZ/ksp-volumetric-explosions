@@ -721,7 +721,7 @@ namespace VolumetricExplosions
             return weight > 1e-4f ? Mathf.Clamp(1.6f * sum / weight, -1f, 1f) : 0f;
         }
 
-        /// <summary>Something that does not burn here: fuel with no oxygen to burn in, spilled oxidiser, a burst gas tank. A cold white cloud.</summary>
+        /// <summary>Something that does not burn here: fuel with no oxygen to burn in, spilled oxidiser, a burst gas tank (a cold white cloud).</summary>
         void Vapour(Plan pl, Vector3 c, Vector3 v0, float q, bool onGround)
         {
             float reach = Mathf.Min(30f, Settings.Size * 1.3f * Mathf.Pow(pl.vapour, 0.3f));
@@ -1536,7 +1536,7 @@ namespace VolumetricExplosions
         /// <summary>
         /// (Since 0.8.0.) The ground's height at a place in the site's axes as far out as a blast's ring of dust goes: the lattice's
         /// where it reaches (see Land), else the planet's own terrain there (no buildings), which beyond the lattice's edge is better
-        /// than the edge's height held on, on a slope. Whether that place is under water.
+        /// than the edge's height held on, on a slope (whether that place is under water).
         /// </summary>
         float GroundFar(float x, float z, float fallback, out bool wet)
         {

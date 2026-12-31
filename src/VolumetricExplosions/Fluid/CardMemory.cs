@@ -157,7 +157,7 @@ namespace SmokeLab
             }
         }
 
-        /// <summary>Read the figures, at most once a frame. False where they cannot be read.</summary>
+        /// <summary>Read the figures, at most once a frame (false where they cannot be read).</summary>
         public static bool Read()
         {
             if (askedFrame == Time.frameCount) return Known;

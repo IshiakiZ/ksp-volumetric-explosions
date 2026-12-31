@@ -158,7 +158,7 @@ namespace VolumetricArmory
             return VolumetricExplosions.Lab.Gun((Vector3d)muzzle, (Vector3d)dir, going, rpm, shots, charge, id);
         }
 
-        /// <summary>The smoke a small thing leaves as it goes (a gun's muzzle), laid into the patch of air it is in, if any: never one begun for it. True if last frame's was taken.</summary>
+        /// <summary>The smoke a small thing leaves as it goes (a gun's muzzle), laid into the patch of air it is in, if any: never one begun for it (true if last frame's was taken).</summary>
         public static bool Smoking(int id, Vector3 at, Vector3d going, float size, float smoke, float shade, float warm, float lasts)
         {
             var trail = new VolumetricExplosions.Trail { id = id, at = (Vector3d)at, going = going, size = size, smoke = smoke, fire = 0f, shade = shade, warm = warm, tint = 0, lasts = lasts };

@@ -18,6 +18,7 @@ uniform float uTanHalf;
 uniform vec3 uSunDir;                    // toward the sun
 uniform vec4 uPhase;                     // the white smoke's phase function (x, y its two lobes' g, z the second's share), w its albedo
 uniform float uOmegaSoot;                // soot's
+uniform vec3 uTan;                       // what of each colour a solid motor's smoke keeps at a turn, over the white smoke's albedo (session 630)
 uniform vec3 uSootF;                     // soot's extinction and albedo by colour over green's
 uniform vec3 uSootW;
 uniform sampler2D uTiles;                // per tile of the picture: (its first entry in uList, how many)
@@ -91,7 +92,7 @@ bool through(vec3 rd, float t0, float t1, out float ta, out float tb) {
         float u = alongAt(rd * t), R = mix(gR.x, gR.y, u);
         vec4 row = rowAt(u);
         vec3 m = middleAt(u, row, R), op = -m + dot(m, gAx) * gAx;
-        float w = R * (row.z + 0.45 * uSkin.x + 0.5 * mix(gSoft.x, gSoft.y, u)), b = dot(op, dp), q = b * b - a * (dot(op, op) - w * w);
+        float w = R * (row.z + 0.35 + 0.5 * mix(gSoft.x, gSoft.y, u)), b = dot(op, dp), q = b * b - a * (dot(op, op) - w * w);
         h = q > 0.0 ? sqrt(q) / a : 0.0;
         t = -b / a;
         ta = clamp(t - h, t0, t1); tb = clamp(t + h, t0, t1);
@@ -109,7 +110,7 @@ bool enters(vec3 rd, float t0, float t1, inout float t) {
         float u = alongAt(rd * t), R = mix(gR.x, gR.y, u);
         vec4 row = rowAt(u);
         vec3 m = middleAt(u, row, R), op = -m + dot(m, gAx) * gAx;
-        float w = R * (row.z + 0.74 * uSkin.x + mix(gSoft.x, gSoft.y, u)), b = dot(op, dp), q = b * b - a * (dot(op, op) - w * w);
+        float w = R * (row.z + LIMIT + mix(gSoft.x, gSoft.y, u)), b = dot(op, dp), q = b * b - a * (dot(op, op) - w * w);
         meets = q > 0.0;
         t = clamp((-b - (meets ? sqrt(q) : 0.0)) / a, t0, t1);
     }
@@ -266,7 +267,7 @@ void main() {
         float u = alongAt(P), Rb = mix(gR.x, gR.y, u);
         vec3 op = P - middleAt(u, rowAt(u), Rb);
         op -= dot(op, gAx) * gAx;
-        float a = max(dot(dp, dp), 1e-6), b = dot(op, dp), q = b * b - a * (dot(op, op) - Rb * Rb);
+        float a = max(dot(dp, dp), 1e-6), b = dot(op, dp), q = b * b - a * (dot(op, op) - FACE * FACE * Rb * Rb);
         if (q > 0.0) { T *= exp(-max((sqrt(q) - b) / a, 0.0) * mix(gK.x, gK.y, u)); sum = 1.0 - T; }
     }
     // (and the last hundredth the march leaves off at)
@@ -289,7 +290,12 @@ void main() {
         vec3 m = middleAt(u, rowAt(u), R), e = P - m, ax_ = normalize(mix(gNa, gNb, u));
         e -= dot(e, ax_) * ax_;
         e /= max(length(e), 1e-4);
-        float pit = h0 - outOf(P, fine, R2);
+        // (looked for: three steps along the way out. By one, as until session 630, taller puffs left it in the open or deep inside, and an old trail was lit in patches with torn edges)
+        float pit = h0 - outOf(P, fine, R2), was = -pit, at0 = 0.0;
+        for (int i = 0; i < 2; i++) {
+            float now_ = outOf(P + e * (pit * R), fine, R2) - h0, slope = clamp((now_ - was) / (abs(pit - at0) > 1e-4 ? pit - at0 : 1e-4), 0.5, 3.0);
+            at0 = pit; was = now_; pit = clamp(pit - now_ / slope, -0.9, 0.9);
+        }
         P += e * (pit * R);
         float r = dot(P - m, e) / R;
         pit = pit * k0 * R / (1.0 + abs(pit) * k0 * R);
@@ -298,7 +304,11 @@ void main() {
         float across = 2.0 * R * k0, faint = 1.0 - smoothstep(1.0, 2.6, across), upward = 0.45 * dot(rd, up);
         vec4 tc = vec4(abs(dot(rd, ax_)), out1, up1, dn1);
         vec4 td = vec4(log(max(across, 0.05)) / 4.0, r, dot(e, up), abs(dot(ax_, up)));
-        vec3 fx = mix(vec3(1.0), uSootF, soot), om = mix(vec3(uPhase.w), uOmegaSoot * uSootW, soot);
+        vec3 fx = mix(vec3(1.0), uSootF, soot), om = mix(uPhase.w * mix(vec3(1.0), uTan, mix(gMotor.x, gMotor.y, u)), uOmegaSoot * uSootW, soot);
+        // (a solid motor's smoke is cream, not white: in the shuttle's photographs its lit puffs are 1 : .85 : .65 and the cracks between them darker and browner, for light that has been
+        // turned more often has lost more of its blue. The rule is asked for the colour kept best and the one kept least, and green lies between as the roots of what each loses do)
+        bool tinted = om.r - om.b > 0.004 && soot < 0.5;
+        float mid_ = tinted ? (sqrt(1.0 - om.g) - sqrt(1.0 - om.r)) / max(sqrt(1.0 - om.b) - sqrt(1.0 - om.r), 1e-4) : 0.0;
         // (the sun, and after it each blast's fire that throws a two-hundredth of the sky's light and more here, as a sun of its own)
         for (int l = 0; l < 4; l++) {
             if (l > uFires) break;
@@ -316,7 +326,7 @@ void main() {
             // (the smoke toward it: three near looks, and the rest as through a smooth column)
             float a = 0.0, st = 0.06 * R, tau = 0.0;
             vec3 q = P;
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < 3; i++) {                    // 
                 q = P + way * (a + 0.5 * st);
                 float o = outOf(q, max(fine, 0.6 * st / R), R2);
                 tau += smoothstep(0.0, 1.0, 0.5 - o / max(gSoftAt, 0.5 * st / R)) * k0 * st;
@@ -324,18 +334,31 @@ void main() {
             }
             vec3 sp = way - dot(way, ax_) * ax_, qp = q - m;
             qp -= dot(qp, ax_) * ax_;
-            float A = dot(sp, sp), B = dot(qp, sp), disc = B * B - A * (dot(qp, qp) - R * R);
-            float rest = min((disc > 0.0 && A > 1e-6 ? max((-B + sqrt(disc)) / A, 0.0) : 0.0) * k0, 200.0);
+            float A = dot(sp, sp), B = dot(qp, sp), disc = B * B - A * (dot(qp, qp) - FACE * FACE * R * R);
+            // (what of it lies ahead: from a puff that stands out past it, only between where the line goes in and where it comes out. From here to where it comes out, as at first, a line that only just met it had all the way
+            // there for smoke and the next one none, and dark outlines ran round the puffs)
+            float sd = sqrt(max(disc, 0.0));
+            float rest = min((A > 1e-6 ? (max(-B + sd, 0.0) - max(-B - sd, 0.0)) / A : 0.0) * k0, 200.0);
             float mu = dot(rd, way);
             vec4 ta = vec4(exp(-0.28 * (tau + rest)), exp(-0.05 * (tau + rest)), 1.0 / (1.0 + 0.1 * tau), 1.0 / (1.0 + 0.03 * (tau + rest)));
             vec4 tb = vec4(mu, dot(e, way), dot(e, rd), abs(dot(way, ax_)));
-            vec4 it = told(ta, tb, tc, td, vec3(om.g, sum, pit));
+            vec4 it = told(ta, tb, tc, td, vec3(tinted ? om.r : om.g, sum, pit)), ib = tinted ? told(ta, tb, tc, td, vec3(om.b, sum, pit)) : it;
             // (thin smoke sends each light on once: the sun's by how far it is turned; the sky's and the ground's half each, more of the one the line looks toward, for most is sent on nearly
             // as it came; and dark smoke keeps some on the way in. By the exact picture, trail/thinlab.py, right to a tenth up to a column three deep. The rule was taught from half a column's
             // depth on)
-            if (faint > 0.0) it = mix(it, om.g * vec4(0.016 * across * om.g, exp((0.9 * om.g - 1.0) * (tau + rest)), vec2(0.5 + upward, 0.5 - upward) * exp(0.65 * (om.g - 1.0) * across)), faint);
-            L += om / max(om.g, 1e-3) * E * (it.x + phase(mu) * it.y);
-            if (l == 0) L += om / max(om.g, 1e-3) * (e9.rgb * it.z + e10.rgb * it.w);
+            if (faint > 0.0) {
+                vec4 thin = om.g * vec4(0.016 * across * om.g, exp((0.9 * om.g - 1.0) * (tau + rest)), vec2(0.5 + upward, 0.5 - upward) * exp(0.65 * (om.g - 1.0) * across));
+                it = mix(it, thin, faint); ib = mix(ib, thin, faint);
+            }
+            if (tinted) {
+                vec3 a_ = vec3(it.x + phase(mu) * it.y, it.z, it.w), b_ = vec3(ib.x + phase(mu) * ib.y, ib.z, ib.w), g_ = exp(mix(log(max(a_, vec3(1e-6))), log(max(b_, vec3(1e-6))), mid_));
+                L += E * vec3(a_.x, g_.x, b_.x);
+                if (l == 0) L += e9.rgb * vec3(a_.y, g_.y, b_.y) + e10.rgb * vec3(a_.z, g_.z, b_.z);
+            }
+            else {
+                L += om / max(om.g, 1e-3) * E * (it.x + phase(mu) * it.y);
+                if (l == 0) L += om / max(om.g, 1e-3) * (e9.rgb * it.z + e10.rgb * it.w);
+            }
         }
         // (the engines' flame on the smoke behind it)
         if (uGlow.w > 0.0) {
@@ -373,16 +396,20 @@ void main() {
         vec3 Q = rd * tStop;
         vec4 st = texelFetch(uShadowTiles, ivec2(floor((vec2(px) + 0.5) / float(uShadowTile))), 0);
         int sf = int(st.x + 0.5), sn = int(st.y + 0.5);
-        float depth = 0.0;
+        // (the sun is half a degree wide: what stands far up toward it hides only a part of it from here, and its shadow is that much fainter. Until 0.15.2 the trail thirty kilometers up drew bands on
+        // the grass as dark as that over the pad)
+        float depth = 0.0, whole = 0.0;
         for (int k = 0; k < sn; k++) {
             int s = listAt(sf + k);
             vec4 a = texelFetch(uPiece, ivec2(0, s), 0), b = texelFetch(uPiece, ivec2(1, s), 0);
             vec3 na = texelFetch(uPiece, ivec2(2, s), 0).xyz, nb = texelFetch(uPiece, ivec2(3, s), 0).xyz;
-            float t0, t1;
-            if (within(Q, uSunDir, a.xyz, b.xyz, na, nb, 1.08 * 0.5 * (a.w + b.w), t0, t1))
-                depth += (t1 - t0) * 0.5 * (texelFetch(uPiece, ivec2(4, s), 0).w + texelFetch(uPiece, ivec2(5, s), 0).w);
+            float t0, t1, wide = 1.08 * 0.5 * (a.w + b.w);
+            if (within(Q, uSunDir, a.xyz, b.xyz, na, nb, wide, t0, t1)) {
+                float one = (t1 - t0) * 0.5 * (texelFetch(uPiece, ivec2(4, s), 0).w + texelFetch(uPiece, ivec2(5, s), 0).w), sun = 0.0047 * t0;
+                depth += one; whole += one * wide * wide / (wide * wide + sun * sun);
+            }
         }
-        Tc *= uShadowAmb + (1.0 - uShadowAmb) * exp(-0.6 * depth);
+        if (depth > 0.0) Tc *= 1.0 - (1.0 - uShadowAmb) * (1.0 - exp(-0.6 * depth)) * whole / depth;
         T = Tc.g;
     }
     if (uStats < 0.5 && hides > 1e-5) L = airOver(L, hides, rd, fM);

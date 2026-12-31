@@ -2845,7 +2845,7 @@ namespace VolumetricExplosions
             if (Assets.Mark != null && Assets.Cube != null)
             {
                 // A flat box laid on the ground there, tilted the way the ground lies: found by sounding it under
-                // the middle of the mark and four places round it. The shader does the rest.
+                // the middle of the mark and four places round it (the shader does the rest).
                 var found = new Vector3[5];
                 var hit = new bool[5];
                 int hits = 0;

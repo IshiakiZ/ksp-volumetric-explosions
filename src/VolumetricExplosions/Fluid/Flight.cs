@@ -163,8 +163,8 @@ namespace SmokeLab
     ///
     /// Inside Volumetric Explosions (since 2026-11-24) it is made by that mod's Air and stepped by it once a frame
     /// (Tick), and what it simulates is said to it from there (VolumetricExplosions.Lab): the blasts (Burst), the
-    /// running nozzles (Said) and the small things that burn, smoke or raise dust (Puffs). It finds nothing out for
-    /// itself.
+    /// running nozzles (Said) and the small things that burn, smoke or raise dust (Puffs, it finds nothing out for
+    /// itself).
     /// </summary>
     public sealed partial class SmokeFlight : MonoBehaviour
     {
@@ -224,7 +224,7 @@ namespace SmokeLab
 
         /// <summary>
         /// (N4, 2026-12-06) A timing to be done a few steps a frame (CardTiming.Run with a frame's share): the main menu
-        /// timed the card three times over, all at once, and froze for 0.6 to 2 s each time. Throws if it cannot start.
+        /// timed the card three times over, all at once, and froze for 0.6 to 2 s each time (throws if it cannot start).
         /// </summary>
         public static CardTiming StartTiming()
         {
@@ -981,8 +981,8 @@ namespace SmokeLab
         /// window took only the finer windows it replaced: in session 176's Duna drop a blast made 29 s in got a window of
         /// 2.5 m cells where the 7 m window of the 16 t blast before it, another frame, held a dark cloud, and inside that
         /// box the cloud was not drawn, a straight cut on the dune to the film's end (ksp/build/run_s176, d_high from frame
-        /// 960; ksp/build/edge_cut.py). Not those in <paramref name="skip"/> (the window's own nest). Returns how many it
-        /// took from.
+        /// 960; ksp/build/edge_cut.py). Not those in <paramref name="skip"/> (the window's own nest, returns how many it
+        /// took from).
         /// </summary>
         int TakeOthers(Window m, List<Window> skip)
         {
@@ -1086,7 +1086,7 @@ namespace SmokeLab
         /// the ball fills evenly), none under the ground. Taken where a window that takes sources holds the canister, or, at
         /// its first moments only (under 0.3 s), where a small window could be made on the ground under it as for a launch
         /// cloud (LaunchAt); once taken, laid for the whole pour wherever it goes (what falls outside every window is lost),
-        /// so that the old engine never has half of it. True if laid this frame.
+        /// so that the old engine never has half of it (true if laid this frame).
         /// </summary>
         internal bool Screen(CelestialBody body, Vector3d at, Vector3 going, int id, float since)
         {
@@ -1266,8 +1266,8 @@ namespace SmokeLab
         /// grams of white smoke's worth for 20 mm, as the cube of the caliber; a dark hit's HitDark of it soot, a pale one's (grit)
         /// HitPale; on the ground (p147b, Lab.Hit's test) earth and dust, HitGroundDark and HitGroundPale of it soot, its coarse
         /// part falling back. Where a window that takes sources holds it, laid there over HitLay seconds as dust and soot with the
-        /// explosive's warmth (TickHits); anywhere else, where tubes may be drawn, a puff of them (Tubes.FeedPuff). False where
-        /// neither took it.
+        /// explosive's warmth (TickHits); anywhere else, where tubes may be drawn, a puff of them (Tubes.FeedPuff, false where
+        /// neither took it).
         /// </summary>
         internal bool Hit(CelestialBody body, Vector3d at, Vector3 normal, float caliber, bool dark, bool ground, bool tubes)
         {
@@ -1485,8 +1485,8 @@ namespace SmokeLab
         /// barrel, its radius GunBurst R0). Where a window that takes sources holds the muzzle, laid there as a hit is (TickHits:
         /// out along the barrel and growing over GunLay seconds, white smoke with its warmth); anywhere else where tubes may be
         /// drawn, from a gun firing GunStream rounds a second or more and going through the air at GunStreamSpeed or more a
-        /// trail of white smoke (Tubes.FeedGun), else a puff (Tubes.FeedPuff: a burst on one spot one cloud as big as all its gas).
-        /// False where neither took it.
+        /// trail of white smoke (Tubes.FeedGun), else a puff (Tubes.FeedPuff: a burst on one spot one cloud as big as all its gas,
+        /// false where neither took it).
         /// </summary>
         internal bool Gun(CelestialBody body, Vector3d muzzle, Vector3 dir, Vector3 going, float rpm, float shots, float charge, float pressure, int id, bool tubes)
         {
@@ -1639,7 +1639,7 @@ namespace SmokeLab
         /// the ground (Lab.ArmoryFire), where no window that takes sources holds it: as a launch cloud's (SmallAt, not marked a
         /// blast's), counted with the small windows, three at the most; but only where one is free, or the quietest of them has had
         /// nothing laid in it for Tune.ArmoryFireIdle seconds and goes for it. A fire never puts out a window in use: in a battle
-        /// a dozen parts burn at once, and each new one would put out the last. Null where none may be made.
+        /// a dozen parts burn at once, and each new one would put out the last (null where none may be made).
         /// </summary>
         internal Window FireAt(CelestialBody body, Vector3d p, float reach = 0f)
         {
@@ -1991,7 +1991,7 @@ namespace SmokeLab
         /// inside its sides and over it) in cells no more than BlastInNest times those it would get, that one is the blast's window from here on, as if
         /// made for it, with all it holds; nothing is made or thrown away. The finer windows inside it that the ball would come to go over to it
         /// (GoOver): one ball in two windows, each with nothing for a pressure at its open faces, was two half balls, each blowing up by itself, with
-        /// a brim squeezed out where they met (ksp/build/seams/cd_1.jpg). Those it does not reach stay.
+        /// a brim squeezed out where they met (ksp/build/seams/cd_1.jpg, those it does not reach stay).
         /// </summary>
         bool InNest(Blast b, Vector3d p, float d, float h, float coarser = 1f)
         {
@@ -2145,6 +2145,12 @@ namespace SmokeLab
             int nx = S.Nx, ny = S.Ny, nz = S.Nz;
             bool small = Tune.SmallBlast > 0.5f && S.Ny >= 48 && 2.6f * d <= 0.25f * S.Ny * S.Cell;
             if (small) { nx /= 2; ny /= 2; nz /= 2; h = 0.5f * S.Cell; }
+            // (session 630: and one the card has no room for in the usual number of cells gets half as many each way, twice as large: the same box, an eighth of the memory)
+            else if (S.Ny >= 48 && !CardHolds((long)nx * ny * nz * (1 + S.BlastLevels)))
+            {
+                nx /= 2; ny /= 2; nz /= 2; h *= 2f; small = true;
+                Debug.Log("[SmokeLab] the card has " + RoomOnCard() + " MB left: this blast's windows in half as many cells each way");
+            }
             Vector3d up = (p - b.Body.position).normalized;
             // (p126, Tune.BlastCarry: a blast whose fireball carries the wreck's speed gets its window further on along the way
             // the wreck went over the ground, by half of where its puff is at 20 s, 0.6 of the fireball's width kept behind it)
@@ -3009,7 +3015,7 @@ namespace SmokeLab
         /// <summary>
         /// (p150, Tune.FirePuffing) Where a still fire's flame is in its puffing now, -1 to 1: a pool fire's flame necks and lets a
         /// ring of hot gas and soot go from its tip at Cetegen and Ahmed's 1.5 D^(-1/2) a second (D its width, m), each fire at its
-        /// own phase (by its number, as its tongue's lumps go). 0 where FirePuffing is off.
+        /// own phase (by its number, as its tongue's lumps go, 0 where FirePuffing is off).
         /// </summary>
         static float PuffPhase(Puff pf)
         {
@@ -3790,6 +3796,41 @@ namespace SmokeLab
         /// <summary>The room the guard keeps free on the card, MB.</summary>
         internal static long RoomKept() { return Math.Max((long)Tune.CardLowMB, (long)(Tune.CardLowShare * CardMemory.TotalMB)); }
 
+        /// <summary>
+        /// (session 630, 2026-12-30) Whether the card has room for a window of so many cells more with the room its guard keeps left over. Two boosters that blew up at once on a laptop card of 8 GB
+        /// opened four windows of 64 cells beside the launch's three; the card was full, the game could make no more pictures, and the driver reset it (0x887A0007, and the game with it).
+        /// What a cell takes is what the windows there are take now, a cell.
+        /// </summary>
+        internal bool CardHolds(long cells)
+        {
+            if (Tune.CardGuard < 0.5f) return true;
+            long room = RoomOnCard(), held = 0;
+            if (room < 0) return true;
+            foreach (var w in Windows) held += (long)w.Sim.Nx * w.Sim.Ny * w.Sim.Nz;
+            double each = held > 200000 ? Math.Min(Math.Max((double)(Atlas.LiveBytes - Atlas.SpareBytes) / held, 300.0), 1500.0) : 760.0;
+            return room + (Atlas.SpareBytes >> 20) - (long)(cells * each / 1048576.0) >= RoomKept();
+        }
+        /// <summary>(session 630) Whether the card is so short that nothing new is to be opened on it at all: a blast is the particles' then (Lab.Blast).</summary>
+        internal bool CardFull { get { return Tune.CardGuard > 0.5f && CardRoomMB >= 0 && CardRoomMB < RoomKept() / 2; } }
+        /// <summary>(session 630) How many flights of this game the card has run short in: "auto" goes so many levels lower in the next (Lab.Level).</summary>
+        internal static int RanShort;
+        bool saidShort;
+        /// <summary>(session 630) The window whose smoke will be missed least goes over to those around it: one that sleeps before one that does not, then the one that has had nothing new for longest; never the
+        /// one a craft stands in.</summary>
+        bool Shed()
+        {
+            Window worst = null;
+            foreach (var w in Windows)
+            {
+                if (w.Retire >= 0f || w.Going || w == Site || w == Chase || w.NukeOf != null) continue;
+                if (worst == null || w.Asleep && !worst.Asleep || w.Asleep == worst.Asleep && w.Quiet > worst.Quiet) worst = w;
+            }
+            if (worst == null) return false;
+            foreach (var b in Blasts) if (b.Owner == worst && b.Age < b.BurstTime + 1.5f) return false;       // (it is all fire still)
+            GoOver(worst, 1.2f);
+            return true;
+        }
+
         /// <summary>Whether any window is awake, and whether an engine's smoke goes into one (Flown).</summary>
         internal bool AnyAwake { get { foreach (var w in Windows) if (!w.Asleep) return true; return false; } }
         internal bool AnyFed { get { if (Jets.Count == 0) return false; foreach (var w in Windows) if (!w.Asleep && w.Fed > 0) return true; return false; } }
@@ -3832,6 +3873,12 @@ namespace SmokeLab
                 roomEasyFor = 0f;
                 string why = "the card's memory short (room " + room + " MB" + (moved ? ", the game's things moved off it" : "") + "): ";
                 if (Atlas.SpareLimit != 0) { Atlas.SpareLimit = 0; Atlas.TrimSpare(); happened += why + "kept volumes freed; "; }
+                // (session 630: and under half of what is to be kept free, window after window)
+                if (CardFull)
+                {
+                    if (!saidShort) { saidShort = true; RanShort++; Debug.Log("[SmokeLab] the graphics card is all but full (" + room + " MB left of " + CardMemory.TotalMB + "): fewer windows of simulated air until it has room again"); }
+                    if (sinceShed >= 1.2f && Windows.Count > 1 && Shed()) { sinceShed = 0f; happened += why + "a window let go; "; return; }
+                }
                 if (sinceShed >= fade + 0.5f)
                 {
                     int liveKeepers = 0;
@@ -3922,12 +3969,23 @@ namespace SmokeLab
         /// ground, with another mod to draw its flames. A craft that slows down again keeps it until it has nearly stopped.
         /// </summary>
         internal bool Riding;
+        /// <summary>(session 630) Trails of their own are laid for the craft that fly on by themselves too (ClimbTrail.Others).</summary>
+        public bool Trailing { get; private set; }
+        /// <summary>Whether the window that stands on the ground has the smoke made there: all of it but its top.</summary>
+        bool Stood(Vector3d at)
+        {
+            Window site = Standing;
+            if (site == null || site.Asleep || site.Body != FlightGlobals.currentMainBody) return false;
+            Vector3 p = site.ToFrame(at) - site.Sim.Origin, size = site.Size;
+            return p.y <= 0.7f * size.y && p.y >= 0f && p.x >= 0f && p.z >= 0f && p.x <= size.x && p.z <= size.z;
+        }
         bool canRide;                                          // (session 615) it is nearly fast enough: sooner that than a follower for a few tenths of a second
         void Ride()
         {
             var v = FlightGlobals.ActiveVessel;
             bool can = Tune.ClimbBody > 0.5f && !Climb.Failed && S != null && S.OnePass && HostFlames && Tune.ClimbTubes > 0.5f && v != null && v.mainBody != null && v.mainBody.atmosphere && Kernels != null && Kernels.Has("body") && Kernels.Has("bodyrow");
             canRide = false;
+            Trailing = can && Tune.BodyOthers > 0.5f;
             if (!can) { Riding = false; return; }
             float speed = (float)v.srfSpeed, high = v.heightFromTerrain >= 0f ? v.heightFromTerrain : (float)v.altitude;
             canRide = speed > 0.7f * Tune.BodyFrom && high > 80f;
@@ -3952,12 +4010,21 @@ namespace SmokeLab
         /// the soot (the windows' law: by the air's thinness, Window.SetSources), white smoke, water and heat they make a second,
         /// laid as one tube (Tubes.FeedClimb). Not where the air is thinner than Tune.ClimbTubeThin Pa.
         /// </summary>
+        Func<Vector3d, bool> stoodAt;
         void FeedClimb()
         {
             var v = FlightGlobals.ActiveVessel;
             if (v == null || v.mainBody == null || !v.mainBody.atmosphere) return;
             float pres = (float)(v.mainBody.GetPressure(v.altitude) * 1000.0);
-            if (Riding) { if (pres >= Tune.BodyThin) { Climb.Ground(v.altitude - Math.Max(v.heightFromTerrain >= 0f ? v.heightFromTerrain : v.altitude, 0.0)); if (Left(v)) Climb.Feed(v, Said, pres); } return; }
+            if (Riding || Trailing)
+            {
+                Climb.Begin();
+                if (pres >= Tune.BodyThin || !Riding) Climb.Ground(v.altitude - Math.Max(v.heightFromTerrain >= 0f ? v.heightFromTerrain : v.altitude, 0.0));
+                if (Riding && pres >= Tune.BodyThin && Left(v)) Climb.Feed(v, Said, pres);
+                if (Trailing) Climb.Others(Said, v.mainBody, stoodAt ?? (stoodAt = Stood));
+                Climb.Lay(v.mainBody);
+            }
+            if (Riding) return;
             if (pres < Tune.ClimbTubeThin) return;
             float high = Exhaust.SootLeft(pres);                // (p247)
             double flow = 0.0, soot = 0.0, white = 0.0, water = 0.0, heat = 0.0;

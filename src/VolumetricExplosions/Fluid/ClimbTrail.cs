@@ -40,6 +40,9 @@ namespace SmokeLab
             public bool XSet;
             // ---- this frame's
             public Vector3 P;                                       // from the camera, the game's axes
+            public float Motor;                                     // (session 630) how much of what is not soot is a solid motor's own smoke, not water: cream, not white
+            public float SootNow, MotorNow;                         // (this frame's, with what has joined it)
+            public Vector3 JP; public float JR, JK, JSoot, JMotor;  // (as it is with the trails that have grown into it: Together)
             public float R, K, Shows, Soot, Soft, Back;                    // radius m; light held back a metre; soot's share of that; how soft its face is, radii; how far behind the nozzle it is, radii
             // ---- (session 614, Tune.BodyHold) as it was when it was last worked out whole, and how fast that changes: where it is from its trail's anchor, how wide, how far it has run
             // back, what there is of it to hold light back (m2 a metre)
@@ -53,6 +56,8 @@ namespace SmokeLab
         sealed class Strand
         {
             public uint Craft;
+            public int Turn;                                        // (Together: where in it the last time asked for lay)
+            public Vector3 EndAt; public float EndDist;             // (its newest end where it was fed, while this frame's picture has it carried on)
             public CelestialBody Body;
             public double Lat, Lon, Alt, FedAt, ThinnedAt;
             public Vector3d O, Ex, Ey, Ez;
@@ -85,10 +90,10 @@ namespace SmokeLab
         struct Point                                                // a node as the picture has it, or one of the rounded end's
         {
             public Vector3 P, Air, X, SunE, Sky, Gnd, Up, N;
-            public float R, K, Shows, Soot, Soft, Turn, Back, Dist, Far;
+            public float R, K, Shows, Soot, Soft, Turn, Back, Dist, Far, Motor, Ripe;
         }
         struct Piece { public int A, B, Row; public float Key, X0, Y0, X1, Y1, Rad; public bool Seen, Shadow; public float SX0, SY0, SX1, SY1, SRad; }
-        struct Group { public Vector3d At, Sum; public double M, Soot, White, Water, Heat, Ve; public float Area, RhoE, Long; public Vector3 Vel, Dir; public Exhaust Kind; public float Wide; }
+        struct Group { public Vector3d At, Sum; public double M, Soot, White, Water, Heat, Ve; public float Area, RhoE, Long; public Vector3 Vel, Dir; public Exhaust Kind; public float Wide; public uint Craft; public float Pres, High; public double Alt; }
 
         readonly List<Strand> strands = new List<Strand>();
         readonly List<Group> groups = new List<Group>();
@@ -186,9 +191,9 @@ namespace SmokeLab
 
         // ---------------------------------------------------------------- the lumps' picture
         const int DomeN = 128, DomeRim = 130, DomeAcross = 16;
-        static byte[] domeBytes;
+        static byte[] domeBytes, puffBytes;
         static System.Threading.Thread domeThread;
-        static Texture2D domes;
+        static Texture2D domes, puffs;
         static readonly object domeLock = new object();
 
         /// <summary>Begin working the lumps' picture out on another thread (from the main menu): arithmetic alone.</summary>
@@ -199,10 +204,10 @@ namespace SmokeLab
                 if (domeBytes != null || domeThread != null || domes != null) return;
                 domeThread = new System.Threading.Thread(() =>
                 {
-                    byte[] made = null;
-                    try { made = MakeDomes(); }
+                    byte[] made = null, balls = null;
+                    try { made = MakeDomes(); balls = MakePuffs(); }
                     catch (Exception) { }
-                    lock (domeLock) domeBytes = made;
+                    lock (domeLock) { domeBytes = made; puffBytes = balls; }
                 }) { IsBackground = true, Priority = System.Threading.ThreadPriority.BelowNormal };
                 domeThread.Start();
             }
@@ -237,6 +242,45 @@ namespace SmokeLab
                         float v = 1f - best / (1.05f * 1.05f);
                         h[(z * n + y) * n + x] = (byte)(v > 0f ? Math.Sqrt(v) * 255.0 + 0.5 : 0.0);
                     }
+            return Slices(h);
+        }
+        /// <summary>
+        /// (session 630, 2026-12-30) Round puffs of many sizes, a ball in each box of a grid four a side and moved about in it, its radius from .45 to .98 of a box (more small ones than large): how
+        /// high over a place its face reaches (0 between them), laid out as the domes are. Domes packed without a gap made a trail whose face was all but level: a tube of whipped cream.
+        /// </summary>
+        static byte[] MakePuffs()
+        {
+            const int cells = 4, n = DomeN;
+            var r = new System.Random(7);
+            var at = new float[cells * cells * cells * 4];
+            for (int i = 0; i < cells * cells * cells; i++)
+            {
+                for (int k = 0; k < 3; k++) at[4 * i + k] = (float)(0.02 + 0.96 * r.NextDouble());
+                float wide = 0.45f + 0.53f * (float)Math.Pow(r.NextDouble(), 1.3);
+                at[4 * i + 3] = wide * wide;
+            }
+            var h = new byte[n * n * n];
+            for (int z = 0; z < n; z++)
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++)
+                    {
+                        float px = (x + 0.5f) * cells / n, py = (y + 0.5f) * cells / n, pz = (z + 0.5f) * cells / n, best = 0f;
+                        int cx = (int)px, cy = (int)py, cz = (int)pz;
+                        for (int k = -1; k <= 1; k++)
+                            for (int j = -1; j <= 1; j++)
+                                for (int i = -1; i <= 1; i++)
+                                {
+                                    int o = (((cz + k) & 3) * 16 + ((cy + j) & 3) * 4 + ((cx + i) & 3)) * 4;
+                                    float dx = cx + i + at[o] - px, dy = cy + j + at[o + 1] - py, dz = cz + k + at[o + 2] - pz, v = at[o + 3] - dx * dx - dy * dy - dz * dz;
+                                    if (v > best) best = v;
+                                }
+                        h[(z * n + y) * n + x] = (byte)(Math.Sqrt(best) * 255.0 + 0.5);
+                    }
+            return Slices(h);
+        }
+        static byte[] Slices(byte[] h)
+        {
+            const int n = DomeN;
             int w = DomeAcross * DomeRim, rows = n / DomeAcross;
             var b = new byte[w * rows * DomeRim * 2];
             for (int z = 0; z < n; z++)
@@ -260,19 +304,25 @@ namespace SmokeLab
             if (soft == null) MakeSoft();
             if (domes != null) return true;
             Ahead();
-            byte[] b;
-            lock (domeLock) b = domeBytes;
-            if (b == null) { if (domeThread != null && domeThread.IsAlive) domeThread.Join(); lock (domeLock) b = domeBytes; }
-            if (b == null) return false;
+            byte[] b, p;
+            lock (domeLock) { b = domeBytes; p = puffBytes; }
+            if (b == null) { if (domeThread != null && domeThread.IsAlive) domeThread.Join(); lock (domeLock) { b = domeBytes; p = puffBytes; } }
+            if (b == null || p == null) return false;
+            puffs = new Texture2D(DomeAcross * DomeRim, DomeN / DomeAcross * DomeRim, TextureFormat.RG16, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp, name = "SmokeLab/trail puffs" };
+            puffs.LoadRawTextureData(p);
+            puffs.Apply(false, true);
             domes = new Texture2D(DomeAcross * DomeRim, DomeN / DomeAcross * DomeRim, TextureFormat.RG16, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp, name = "SmokeLab/trail lumps" };
             domes.LoadRawTextureData(b);
             domes.Apply(false, true);
-            lock (domeLock) { domeBytes = null; domeThread = null; }
+            lock (domeLock) { domeBytes = null; puffBytes = null; domeThread = null; }
             return true;
         }
 
         // ---------------------------------------------------------------- laid
 
+        /// <summary>A frame's feeding begins: Feed (the flown craft), Others, then Lay.</summary>
+        public void Begin() { all.Clear(); }
+        readonly List<Group> all = new List<Group>();
         /// <summary>
         /// The flown craft's engines this frame: those that stand together as one, the others each a trail of their own; each goes
         /// on from where it was, or begins here.
@@ -281,16 +331,51 @@ namespace SmokeLab
         {
             if (Failed || !Load()) return;
             groups.Clear();
+            foreach (var j in said) if (j.Active) Take(j);
+            Gather(v.persistentId, v.altitude, pres);
+        }
+        /// <summary>
+        /// (session 630, 2026-12-30; Tune.BodyOthers) The engines of every other craft that flies on by itself: a booster let go while it still burns, above all. Until then
+        /// only the flown craft had a trail, while the game's own smoke was hidden for all of them, so a dropped booster's smoke stopped where it was dropped. Not those a standing window holds
+        /// (holds), nor missiles (Tubes.cs).
+        /// </summary>
+        public void Others(List<Jet> said, CelestialBody body, Func<Vector3d, bool> holds)
+        {
+            if (Failed || Tune.BodyOthers < 0.5f || body == null || !body.atmosphere || !Load()) return;
+            groups.Clear();
             foreach (var j in said)
             {
-                if (!j.Active || j.Tail || j.Mdot <= 1e-3f || j.Kind == null) continue;
-                // (jets side by side are one before their flames end; smoke as thick as a solid motor's shows them apart until then, a liquid engine's hardly shows at all)
-                float rE = j.ExitRadius, beside = j.Kind.White > 0.01f ? 2.2f * rE + 0.3f : Mathf.Max(4f * rE + 0.5f, 0.35f * j.Kind.FlameLength * 2f * rE);
-                int at = -1;
-                for (int i = 0; i < groups.Count && at < 0; i++)
-                    if ((groups[i].At - j.Pos).magnitude < groups[i].Wide + beside) at = i;
-                Join(at, j, rE);
+                if (j.Active || j.Id != 0 || j.Tail || j.Mdot <= 1e-3f || j.Kind == null) continue;
+                // (one that has a trail keeps it down to a walk: a booster stands all but still at the top of its way)
+                if (j.Vel.sqrMagnitude < Tune.BodyFrom * Tune.BodyFrom && !(j.Vel.sqrMagnitude > 9f && Has(j.Pos, body)) || holds(j.Pos)) continue;
+                Take(j);
             }
+            for (int i = 0; i < groups.Count; i++)
+            {
+                var g = groups[i];
+                g.Alt = body.GetAltitude(g.At); g.Pres = (float)(body.GetPressure(g.Alt) * 1000.0); g.High = Exhaust.SootLeft(g.Pres);
+                if (g.Pres >= Tune.BodyThin && all.Count < 12) all.Add(g);
+            }
+        }
+        bool Has(Vector3d at, CelestialBody body)
+        {
+            double now = Planetarium.GetUniversalTime();
+            foreach (var o in strands)
+                if (o.Body == body && now - o.FedAt < 0.3 && now >= o.FedAt) { o.Frame(); if ((o.ToOff(at) - o.Last).magnitude < 4f + 0.1f * o.Going.magnitude) return true; }
+            return false;
+        }
+        void Take(Jet j)
+        {
+            if (j.Tail || j.Mdot <= 1e-3f || j.Kind == null) return;
+            // (jets side by side are one before their flames end; smoke as thick as a solid motor's shows them apart until then, a liquid engine's hardly shows at all)
+            float rE = j.ExitRadius, beside = j.Kind.White > 0.01f ? 2.2f * rE + 0.3f : Mathf.Max(4f * rE + 0.5f, 0.35f * j.Kind.FlameLength * 2f * rE);
+            int at = -1;
+            for (int i = 0; i < groups.Count && at < 0; i++)
+                if ((groups[i].At - j.Pos).magnitude < groups[i].Wide + beside) at = i;
+            Join(at, j, rE);
+        }
+        void Gather(uint craft, double alt, float pres)
+        {
             // (four at most: the two that stand nearest each other as one)
             while (groups.Count > 4)
             {
@@ -309,10 +394,33 @@ namespace SmokeLab
             double most = 0.0;
             foreach (var g in groups) most = Math.Max(most, g.White * MecWhite + g.Soot * MecSoot);
             for (int i = groups.Count - 1; i >= 0 && groups.Count > 1; i--) if (groups[i].White * MecWhite + groups[i].Soot * MecSoot < 0.02 * most) groups.RemoveAt(i);
+            float high = Exhaust.SootLeft(pres);
+            foreach (var one in groups) { var g = one; g.Craft = craft; g.Alt = alt; g.Pres = pres; g.High = high; all.Add(g); }
+        }
+        /// <summary>What was fed is laid: each group of engines to the trail whose nozzle, gone on as it went, is nearest to it, the nearest pair first. (By craft, as until session 630, the
+        /// trail of a booster let go was cut there, and the core's engine took it over.)</summary>
+        public void Lay(CelestialBody body)
+        {
+            if (Failed || all.Count == 0 || body == null) return;
             double now = Planetarium.GetUniversalTime();
             foreach (var s in strands) s.Taken = false;
-            float high = Exhaust.SootLeft(pres);
-            for (int i = 0; i < groups.Count; i++) Lay(v, groups[i], pres, high, now);
+            while (all.Count > 0)
+            {
+                Strand to = null; int which = 0; float near = 0f;
+                foreach (var o in strands)
+                {
+                    if (o.Taken || o.Body != body || now - o.FedAt > 0.3 || now < o.FedAt) continue;
+                    o.Frame();
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        var g = all[i];
+                        float d = (o.ToOff(g.At) - o.Last - o.Going * (float)(now - o.FedAt)).magnitude;
+                        if (d < 1.5f + 1.5f * g.Wide + 0.02f * o.Going.magnitude && (to == null || d < near)) { to = o; which = i; near = d; }
+                    }
+                }
+                var one = all[which]; all.RemoveAt(which);
+                Lay(body, to, one, now);
+            }
         }
 
         void Join(int at, Jet j, float rE)
@@ -329,29 +437,20 @@ namespace SmokeLab
             if (at >= 0) groups[at] = g; else groups.Add(g);
         }
 
-        void Lay(Vessel v, Group g, float pres, float high, double now)
+        void Lay(CelestialBody body, Strand s, Group g, double now)
         {
-            var body = v.mainBody;
-            // (which trail it goes on: the one whose nozzle, gone on as it went, is nearest here)
-            Strand s = null;
-            float near = 0f;
-            foreach (var o in strands)
-            {
-                if (o.Taken || o.Body != body || o.Craft != v.persistentId || now - o.FedAt > 0.3 || now < o.FedAt) continue;
-                o.Frame();
-                float d = (o.ToOff(g.At) - o.Last - o.Going * (float)(now - o.FedAt)).magnitude;
-                if (d < 1.5f + 1.5f * g.Wide + 0.02f * o.Going.magnitude && (s == null || d < near)) { s = o; near = d; }
-            }
+            float pres = g.Pres, high = g.High;
             if (s == null)
             {
-                s = new Strand { Craft = v.persistentId, Body = body, Lat = body.GetLatitude(g.At), Lon = body.GetLongitude(g.At), Alt = body.GetAltitude(g.At), Seed = 1000f * (++seeds % 97) };
+                s = new Strand { Body = body, Lat = body.GetLatitude(g.At), Lon = body.GetLongitude(g.At), Alt = body.GetAltitude(g.At), Seed = 1000f * (++seeds % 97) };
                 strands.Add(s);
                 s.Frame();
             }
+            s.Craft = g.Craft;
             Vector3 off = s.ToOff(g.At), way = s.In((Vector3d)g.Vel) - Window.Wind;
             float U = way.magnitude;
             way = U > 1f ? way / U : -s.In((Vector3d)g.Dir).normalized;
-            float slow = Mathf.Max(U, 15f), m = (float)g.M, ve = (float)(g.Ve / g.M), rho = (float)Math.Max(body.GetDensity(pres * 0.001, body.GetTemperature(v.altitude)), 1e-6);
+            float slow = Mathf.Max(U, 15f), m = (float)g.M, ve = (float)(g.Ve / g.M), rho = (float)Math.Max(body.GetDensity(pres * 0.001, body.GetTemperature(g.Alt)), 1e-6);
             // (a nozzle's gas leaves at some half an atmosphere: in thinner air it has flown out wider before it is its trail)
             float r0 = Mathf.Sqrt(Mathf.Max(g.Area, 1e-3f)), spread = Mathf.Max(g.Wide - r0, 0f);
             r0 = Mathf.Sqrt(r0 * r0 + 0.4f * spread * spread) * Mathf.Clamp(Mathf.Pow(5e4f / Mathf.Max(pres, 1f), 0.4f), 1f, 12f);
@@ -579,7 +678,7 @@ namespace SmokeLab
             shadowSin = Vector3.Dot(sunDir, (Vector3)FlightGlobals.getUpAxis(camW));
             shadowThrough = Overhead.At(FlightGlobals.currentMainBody, camW, sunPos).Sun;
             shadowsNow = Tune.TubeShadow > 0.5f && VolumetricExplosions.Settings.Shadows;
-            reach = 1f + 0.72f * Tune.BodySkin + 1.2f * (Tune.BodyWander * 1.42f + Tune.BodySwell) + 0.1f;
+            reach = 1f + 0.86f + 1.2f * (Tune.BodyWander * 1.42f + Tune.BodySwell) + 0.1f;                // (0.85: bodyfn.glsl's LIMIT)
             glow = glowC = Vector4.zero;
             float brightest = 0f;
             pts.Clear(); pieces.Clear();
@@ -589,18 +688,15 @@ namespace SmokeLab
             {
                 var s = strands[q];
                 s.Frame();
-                if (s.Nodes.Count < 2) continue;
+                if (s.Nodes.Count < 2) { s.Seen.Clear(); continue; }
                 long mark = System.Diagnostics.Stopwatch.GetTimestamp();
                 // (its newest end goes with the nozzles, which are drawn carried on from their last physics step)
                 Node end = s.Nodes[s.Nodes.Count - 1];
-                Vector3 endAt = end.Off, on = now - s.FedAt < 0.05f + 2.5f * Time.deltaTime ? s.Going * VolumetricExplosions.Riders.Since : Vector3.zero;
-                float endDist = end.Dist;
+                s.EndAt = end.Off; s.EndDist = end.Dist;
+                Vector3 on = now - s.FedAt < 0.05f + 2.5f * Time.deltaTime ? s.Going * VolumetricExplosions.Riders.Since : Vector3.zero;
                 end.Off += on; end.Dist += on.magnitude;
                 Place(s, now, life, camW, sunPos, pixel);
                 Part(0, ref mark);
-                Points(s, q, now);
-                Part(1, ref mark);
-                end.Off = endAt; end.Dist = endDist;
                 // (the flame that lights it: the brightest of those that burn, as bright as the night's opened camera has it)
                 if (now - s.FedAt < 0.3 && s.Candela > 0f)
                 {
@@ -609,6 +705,18 @@ namespace SmokeLab
                     if (cd > brightest) { brightest = cd; glow = new Vector4(at.x, at.y, at.z, cd); glowC = new Vector4(s.FireColour.r, s.FireColour.g, s.FireColour.b, s.FireLong); }
                 }
             }
+            if (Tune.BodyJoin > 0.5f && strands.Count > 1) Together();
+            long mark1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            for (int q = 0; q < strands.Count; q++)
+            {
+                var s = strands[q];
+                if (s.Nodes.Count < 2) continue;
+                Points(s, q, now);
+                Node end = s.Nodes[s.Nodes.Count - 1];
+                end.Off = s.EndAt; end.Dist = s.EndDist;
+            }
+            Part(1, ref mark1);
+            GroundSeen(camW);
             // (the ground its flame lights sends some of that light back up at the trail: by day nothing beside the sun's, by night most of what a trail near the ground has)
             upGlow = Vector3.zero;
             if (glow.w > 0f)
@@ -640,6 +748,88 @@ namespace SmokeLab
             Part(4, ref mark2);
             Pieces = nPiece;
             PrepMs = Mathf.Lerp(PrepMs, (float)((System.Diagnostics.Stopwatch.GetTimestamp() - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency), 0.05f);
+            return true;
+        }
+
+        // ---------------------------------------------------------------- those that have grown into one another
+        readonly List<Strand> kin = new List<Strand>();
+        /// <summary>
+        /// (session 630, 2026-12-30; Tune.BodyJoin) Two boosters' trails laid a few metres apart are one column as soon as each is as wide as that: their push added (the cube of a wake's width goes
+        /// by it), their smoke too, about the middle between them. Drawn each to its end they stood through one another as two smooth tubes, with a straight line down the front where they met.
+        /// The oldest trail takes the others in: each of its places looks up where they were laid in the same moment, and theirs draw in to it and are gone inside it.
+        /// </summary>
+        void Together()
+        {
+            foreach (var s in strands) s.Taken = false;             // (here: it has gone into another)
+            for (int a = 0; a < strands.Count; a++)
+            {
+                var host = strands[a];
+                if (host.Taken || host.Seen.Count < 2) continue;
+                kin.Clear();
+                for (int b = a + 1; b < strands.Count; b++)
+                {
+                    var g = strands[b];
+                    if (g.Taken || g.Seen.Count < 2 || g.Seen[0].Born > host.Seen[host.Seen.Count - 1].Born || host.Seen[0].Born > g.Seen[g.Seen.Count - 1].Born) continue;
+                    int at = 0;
+                    bool meets = false;
+                    for (int i = 0; i < g.Seen.Count && !meets; i++) { var n = g.Seen[i]; Held h; if (At(host, n.Born, ref at, false, out h)) meets = Joined(h.P - n.P, h.R + n.R) > 0f; }
+                    if (meets) { kin.Add(g); g.Taken = true; }
+                }
+                if (kin.Count == 0) continue;
+                foreach (var n in host.Seen) { n.JP = n.P; n.JR = n.R; n.JK = n.K; n.JSoot = n.SootNow; n.JMotor = n.MotorNow; }
+                for (int k = 0; k < kin.Count; k++) kin[k].Turn = 0;
+                for (int i = 0; i < host.Seen.Count; i++)
+                {
+                    var n = host.Seen[i];
+                    float own = n.K * n.R * n.R, all_ = own, cube = n.R * n.R * n.R, soot = own * n.SootNow, motor = own * n.MotorNow;
+                    Vector3 aside = Vector3.zero;
+                    for (int k = 0; k < kin.Count; k++)
+                    {
+                        Held g;
+                        if (!At(kin[k], n.Born, ref kin[k].Turn, false, out g)) continue;
+                        float m = Joined(g.P - n.P, g.R + n.R), e = m * g.K * g.R * g.R;
+                        if (m <= 0f) continue;
+                        aside += e * (g.P - n.P); all_ += e; cube += m * g.R * g.R * g.R; soot += e * g.Soot; motor += e * g.Motor;
+                    }
+                    if (all_ <= own || all_ <= 0f) continue;
+                    n.JP = n.P + aside / all_; n.JR = Mathf.Pow(cube, 1f / 3f); n.JK = all_ / (n.JR * n.JR); n.JSoot = soot / all_; n.JMotor = motor / all_;
+                }
+                for (int k = 0; k < kin.Count; k++)
+                {
+                    int at = 0;
+                    foreach (var n in kin[k].Seen)
+                    {
+                        Held was, now_;
+                        int from = at;
+                        if (!At(host, n.Born, ref at, false, out was) || !At(host, n.Born, ref from, true, out now_)) continue;
+                        float m = Joined(was.P - n.P, was.R + n.R);
+                        if (m <= 0f) continue;
+                        float thick = n.K * n.R * n.R * (1f - m);
+                        n.P = Vector3.Lerp(n.P, now_.P, m); n.R = Mathf.Lerp(n.R, 0.8f * now_.R, m);
+                        n.K = m > 0.995f ? 0f : thick / (n.R * n.R);
+                    }
+                }
+                foreach (var n in host.Seen) { n.P = n.JP; n.R = n.JR; n.K = n.JK; n.SootNow = n.JSoot; n.MotorNow = n.JMotor; }
+            }
+        }
+        /// <summary>How far two columns so far apart, so wide together, have become one: they touch (0), and by the time they are two and a half times as wide as that nobody could tell them apart (1).</summary>
+        static float Joined(Vector3 apart, float wide)
+        {
+            float d = apart.magnitude, m = d < 0.01f ? 1f : Mathf.Clamp01((wide / d - 1f) / 1.5f);
+            return m * m * (3f - 2f * m);
+        }
+        struct Held { public Vector3 P; public float R, K, Soot, Motor; }
+        /// <summary>A trail as it is now where it was laid at that time (i: where the last time asked for lay; the times asked for go up). joined: with those that went into it.</summary>
+        static bool At(Strand s, double born, ref int i, bool joined, out Held h)
+        {
+            h = new Held();
+            var ns = s.Seen;
+            while (i + 2 < ns.Count && ns[i + 1].Born <= born) i++;
+            var a = ns[i]; var b = ns[i + 1];
+            if (born < a.Born - 0.05 || born > b.Born + 0.05 || b.Gap) return false;
+            float f = b.Born > a.Born ? Mathf.Clamp01((float)((born - a.Born) / (b.Born - a.Born))) : 1f;
+            if (joined) { h.P = Vector3.Lerp(a.JP, b.JP, f); h.R = Mathf.Lerp(a.JR, b.JR, f); return true; }
+            h.P = Vector3.Lerp(a.P, b.P, f); h.R = Mathf.Lerp(a.R, b.R, f); h.K = Mathf.Lerp(a.K, b.K, f); h.Soot = Mathf.Lerp(a.SootNow, b.SootNow, f); h.Motor = Mathf.Lerp(a.MotorNow, b.MotorNow, f);
             return true;
         }
 
@@ -708,6 +898,7 @@ namespace SmokeLab
                 gone = gone * gone * (3f - 2f * gone);
                 held = ext * gone;
                 n.Soot = ext > 0f ? sootExt / ext : 0f;
+                n.Motor = ext - sootExt > 1e-9f ? Mathf.Clamp01(MecWhite * n.Kg.y / (ext - sootExt)) : 0f;
                 n.Bare = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.4f * n.Flame, Mathf.Max(1.1f * n.Flame, 1f), n.Speed * age + run));
                 // (how fast it goes on, from the last time: not where it had jumped, as with a new wind)
                 if (on > 0.002f)
@@ -725,6 +916,7 @@ namespace SmokeLab
             n.R = wide;
             n.Shows = n.Bare * Shown(at);
             n.K = n.Shows > 0.004f ? held / (Mathf.PI * wide * wide * 1.1f) : 0f;
+            n.SootNow = n.Soot; n.MotorNow = n.Motor;
             if (!whole) return;
             // (thin smoke has no sharp face, nor has old: the air's own eddies have been at it)
             float thin = 1f - Mathf.Clamp01(2f * n.R * n.K / 3f);
@@ -793,7 +985,7 @@ namespace SmokeLab
                 if (!begins) { float laid = n.Dist - ns[i - 1].Dist, is_ = (n.P - ns[i - 1].P).magnitude; if (laid > 0.2f && is_ > laid) k *= laid / is_; }
                 float wide = n.R;
                 if (tip > 0f) { float back = (n.P - tipAt).magnitude / Mathf.Max(2.8f * n.R, 1e-3f); if (back < 1f) wide *= 1f - 0.45f * tip * (1f - back) * (1f - back); }
-                var p = new Point { P = n.P, Air = n.Off + n.Thrown * (n.Ran * Tune.BodyStand) + new Vector3(0f, s.Seed, 0f), X = x, SunE = n.SunE, Sky = n.Sky, Gnd = n.Gnd, Up = n.Up, N = t, R = wide, K = k, Shows = n.Shows, Soot = n.Soot, Soft = n.Soft, Back = n.Back, Dist = n.Dist + s.Seed, Far = begins ? -1f : 0f };
+                var p = new Point { P = n.P, Air = n.Off + n.Thrown * (n.Ran * Tune.BodyStand) + new Vector3(0f, s.Seed, 0f), X = x, SunE = n.SunE, Sky = n.Sky, Gnd = n.Gnd, Up = n.Up, N = t, R = wide, K = k, Shows = n.Shows, Soot = n.SootNow, Motor = n.MotorNow, Ripe = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(4f, 70f, (float)(now - n.Born))), Soft = n.Soft, Back = n.Back, Dist = n.Dist + s.Seed, Far = begins ? -1f : 0f };
                 bool head = ends && i == ns.Count - 1 && fed;
                 if (begins && !ends && pts.Count >= 0) Cap(p, -1f, s, true);
                 p.Far = begins && !ends ? 0f : p.Far;
@@ -816,14 +1008,14 @@ namespace SmokeLab
             for (int at = last; col < RowW; at--)
             {
                 ref Point a = ref pts[at]; ref Point b = ref pts[at > first ? at - 1 : at];
-                float ta = a.Turn - 4096f * row, tb = b.Turn - 4096f * row, over = tb > ta ? 1f / (tb - ta) : 0f, dR = b.R - a.R, dBack = b.Back - a.Back, dDist = b.Dist - a.Dist;
+                float ta = a.Turn - 4096f * row, tb = b.Turn - 4096f * row, over = tb > ta ? 1f / (tb - ta) : 0f, dR = b.R - a.R, dBack = b.Back - a.Back, dDist = b.Dist - a.Dist, dRipe = b.Ripe - a.Ripe;
                 int to = at > first ? Mathf.Min((int)tb + 1, RowW) : RowW, o = 4 * (row * RowW + col);
                 for (; col < to; col++, o += 4)
                 {
                     float f = (col - ta) * over;
                     f = f < 0f ? 0f : f > 1f ? 1f : f;
                     float R = a.R + dR * f;
-                    alongBuf[o] = R > 0.05f ? R : 0.05f; alongBuf[o + 1] = a.Back + dBack * f; alongBuf[o + 2] = a.Dist + dDist * f;
+                    alongBuf[o] = R > 0.05f ? R : 0.05f; alongBuf[o + 1] = a.Back + dBack * f; alongBuf[o + 2] = a.Dist + dDist * f; alongBuf[o + 3] = a.Ripe + dRipe * f;
                 }
                 if (at <= first) break;
             }
@@ -847,7 +1039,10 @@ namespace SmokeLab
         /// <summary>One unbroken stretch cut into pieces: each from a point to the farthest one it can run to with everything between on the line and even along it.</summary>
         void Cut(int a, int b, float pixel, Vector3 F, Vector3 Rt, Vector3 U, float tanHalf, float aspect, int w, int h, Vector3d camW)
         {
-            int i = a;
+            // (0.15.2: its shadow on the ground is laid by pieces of its own, two thirds of a radius long or more. By those its face is cut into, short ones where it bends, a wide old trail over the pad had more
+            // of them over one tile of the picture than a tile takes, and the shadow had square holes in it)
+            int i = a, cast = a;
+            bool casts = shadowsNow && shadowSin > 0.08f;
             while (i < b)
             {
                 int j = i + 1;
@@ -866,15 +1061,21 @@ namespace SmokeLab
                         float rr = reach * Mathf.Max(p.R, q.R), f = Mathf.Clamp01(-Vector3.Dot(p.P, pq) / l2);
                         var s = new Piece { A = i, B = j, Key = (p.P + f * pq).magnitude };
                         s.Seen = Footprint(p.P, q.P, rr, F, Rt, U, tanHalf, aspect, w, h, out s.X0, out s.Y0, out s.X1, out s.Y1, out s.Rad);
-                        if (shadowsNow && shadowSin > 0.08f)
-                        {
-                            Vector3 sa, sb;
-                            if (OnGround(p.P, camW, out sa) && OnGround(q.P, camW, out sb))
-                                s.Shadow = Footprint(sa, sb, 1.4f * Mathf.Max(p.R, q.R) / shadowSin + 1f, F, Rt, U, tanHalf, aspect, w, h, out s.SX0, out s.SY0, out s.SX1, out s.SY1, out s.SRad);
-                        }
-                        if (s.Seen || s.Shadow) pieces.Add(s);
+                        if (s.Seen) pieces.Add(s);
                         if (s.Seen && Mathf.Max(p.K * p.R, q.K * q.R) > 0.25f) Fine = Mathf.Max(Fine, s.Key / Mathf.Max(Mathf.Max(p.R, q.R), 0.05f));
                     }
+                }
+                if (casts && (j >= b || (pts[j].P - pts[cast].P).magnitude > 0.7f * Mathf.Max(pts[cast].R, pts[j].R)))
+                {
+                    ref Point c = ref pts[cast]; ref Point d = ref pts[j];
+                    Vector3 sa, sb;
+                    if ((c.K * c.R > 1e-4f || d.K * d.R > 1e-4f) && (d.P - c.P).sqrMagnitude > 1e-6f && OnGround(c.P, camW, out sa) && OnGround(d.P, camW, out sb))
+                    {
+                        var s = new Piece { A = cast, B = j, Key = Mathf.Min(c.P.magnitude, d.P.magnitude) };
+                        s.Shadow = Footprint(sa, sb, 1.4f * Mathf.Max(c.R, d.R) / shadowSin + 1f, F, Rt, U, tanHalf, aspect, w, h, out s.SX0, out s.SY0, out s.SX1, out s.SY1, out s.SRad);
+                        if (s.Shadow) pieces.Add(s);
+                    }
+                    cast = j;
                 }
                 i = j;
             }
@@ -892,9 +1093,25 @@ namespace SmokeLab
             at = p - sunDir * (high / su);
             return high / su < 40000f;
         }
-        double groundHere;
+        double groundHere, groundCraft, groundEye, eyeLat = 1e9, eyeLon;
         /// <summary>How high the ground lies under the craft (m over the sea): its shadow falls there.</summary>
-        public void Ground(double high) { groundHere = high; }
+        public void Ground(double high) { groundCraft = high; }
+        /// <summary>
+        /// (0.15.2) How high the ground lies that its shadow is seen on: under the craft, or the sea over it. A camera left behind at the pad while the rocket climbs looks over other ground than that: there the
+        /// ground under the camera is taken, looked up anew once it has gone some two hundred meters.
+        /// </summary>
+        void GroundSeen(Vector3d camW)
+        {
+            var body = FlightGlobals.currentMainBody;
+            var v = FlightGlobals.ActiveVessel;
+            groundHere = body != null && body.ocean ? Math.Max(groundCraft, 0.0) : groundCraft;
+            if (body == null || v == null || (camW - v.GetWorldPos3D()).sqrMagnitude < 9e6) return;
+            double lat, lon, high;
+            body.GetLatLonAlt(camW, out lat, out lon, out high);
+            if (high > 30000.0) return;
+            if (Math.Abs(lat - eyeLat) + Math.Abs(lon - eyeLon) > 200.0 / body.Radius * (180.0 / Math.PI)) { eyeLat = lat; eyeLon = lon; groundEye = body.TerrainAltitude(lat, lon, true); }
+            groundHere = body.ocean ? Math.Max(groundEye, 0.0) : groundEye;
+        }
 
         bool Even(int i, int j, float pixel)
         {
@@ -962,10 +1179,12 @@ namespace SmokeLab
                 Put(pieceBuf, o, a.P, a.R); Put(pieceBuf, o + 4, b.P, b.R);
                 Put(pieceBuf, o + 8, Plane(a.N, ax), a.Turn); Put(pieceBuf, o + 12, Plane(b.N, ax), b.Turn);
                 Put(pieceBuf, o + 16, a.Air - turn, a.K); Put(pieceBuf, o + 20, b.Air - turn, b.K);
-                Put(pieceBuf, o + 24, a.X, a.Soot); Put(pieceBuf, o + 28, b.X, b.Soot);
+                Put(pieceBuf, o + 24, a.X, Make(a.Soot, a.Motor)); Put(pieceBuf, o + 28, b.X, Make(b.Soot, b.Motor));
                 Put(pieceBuf, o + 32, 0.5f * (a.SunE + b.SunE), a.Soft); Put(pieceBuf, o + 36, 0.5f * (a.Sky + b.Sky), b.Soft); Put(pieceBuf, o + 40, 0.5f * (a.Gnd + b.Gnd) + FromGround(0.5f * (a.P + b.P)), a.Shows); Put(pieceBuf, o + 44, a.Up, b.Shows);
             }
         }
+        // (what it is made of, in one number: soot's share, and twice how many sixteenths of the rest are a solid motor's)
+        static float Make(float soot, float motor) { return Mathf.Clamp01(soot) + 2f * Mathf.Round(16f * Mathf.Clamp01(motor)); }
         Vector3 FromGround(Vector3 p)
         {
             if (upGlow.x <= 0f) return Vector3.zero;
@@ -1108,7 +1327,7 @@ namespace SmokeLab
             draw.Flat("uDepth", dtex).I3("uDepthSize", dtex.width, dtex.height, 0).V("uDepthPar", hasDepth ? new Vector4(1f, cam.nearClipPlane, cam.farClipPlane, SystemInfo.usesReversedZBuffer ? 1f : 0f) : Vector4.zero)
                 .I3("uRes", w, h, 0).I("uOffX", offX).V("uCamR", t.right).V("uCamU", t.up).V("uCamF", t.forward).F("uTanHalf", Mathf.Tan(0.5f * cam.fieldOfView * Mathf.Deg2Rad)).V("uSunDir", sunDir)
                 .V("uPhase", White).F("uOmegaSoot", Tubes.SootAlbedo).V("uSootF", Tubes.SootBy(Tune.SootSpectral)).V("uSootW", Tubes.SootBy(Tune.SootOmegaTilt))
-                .Flat("uPiece", pieceTex).Flat("uRow", rowTex).Flat("uDomes", domes).V("uRowPar", new Vector4(RowW, nRows, 0f, 0f))
+                .Flat("uPiece", pieceTex).Flat("uRow", rowTex).Flat("uDomes", puffs).V("uTan", new Vector3(1f, Tune.BodyTanG, Tune.BodyTanB)).V("uRowPar", new Vector4(RowW, nRows, 0f, 0f))
                 .V("uSkin", new Vector4(Tune.BodySkin, reach, 0f, 0f)).V("uBill", new Vector4(Tune.BodyBill, Tune.BodyFall, Tune.BodyLeast, 0f))
                 .Flat("uTiles", tileTex).Flat("uList", listTex).I("uTile", Tile).F("uStats", stats ? 1f : 0f)
                 .Flat("uShadowTiles", shadowTex).I("uShadowTile", ShadowTile).F("uShadow", shadowsNow ? 1f : 0f)

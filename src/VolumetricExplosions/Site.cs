@@ -729,7 +729,7 @@ namespace VolumetricExplosions
         }
 
         /// <summary>How hard the smoke's cut edge is drawn (0: coming on gently over the width of a lump, as until 2026-11-16; 1: at once), and how much
-        /// of its full thickness the smoke has just inside it. See the walk in volume.glsl.</summary>
+        /// of its full thickness the smoke has just inside it (see the walk in volume.glsl).</summary>
         internal const float SkyByBillows = 1f;
         // (The smoke's surface, see the shader: how far it is drawn with one; the least smoke there is any of; how deep the billows cut into
         // it; over how much it comes on; how thick it is inside at the least; how much smoke round about it takes. Tried on a launch's cloud
@@ -759,7 +759,7 @@ namespace VolumetricExplosions
         /// (see the smoke's light in volume.glsl; 0 as until then: the light clipped to its strongest channels, and the fires' deep
         /// orange on the pad's steam by the flame came out lemon-yellow by day and by night, where NASA's photographs of the Falcon 9
         /// have it gold going over to cream). Filmed by night at 0, 0.45, 0.6 and 1.5 (`lift_night_sh*`): 0.45 runs from gold through
-        /// cream to white nearest the flame, 1.5 is white all over. Settings.TryShoulder another.</summary>
+        /// cream to white nearest the flame, 1.5 is white all over (Settings.TryShoulder another).</summary>
         internal const float Shoulder = 0.45f;
         /// <summary>How much paler dark smoke is drawn where it is thin (0.05 until 2026-11-16).</summary>
         internal const float ThinPale = 0.02f;
@@ -789,7 +789,7 @@ namespace VolumetricExplosions
             float slowed = shownSlows * since;
             slid = shownDrift * (slowed > 1e-3f ? (1f - Mathf.Exp(-slowed)) / shownSlows : since);
             box.transform.localPosition = FromGrid(boxMiddle + slid);
-            // From inside the cloud, what lies outside it is seen through the smoke: draw those sprites first. From outside, after.
+            // From inside the cloud, what lies outside it is seen through the smoke: draw those sprites first (from outside, after).
             Vector3 eye = ToGrid(camL) - slid;
             bool within = eye.x > gx0 && eye.y > gy0 && eye.z > gz0 && eye.x < gx0 + G / gix && eye.y < gy0 + G / giy && eye.z < gz0 + G / giz;
             cloudMaterial.renderQueue = within ? 2995 : 3001;
@@ -1124,7 +1124,7 @@ namespace VolumetricExplosions
         /// Kerosene and solid fuel burn thick and blinding, a solid body of white-hot gas that hides what is behind it, torn
         /// by the air at its edge and breaking up into orange tongues at its far end. Hydrogen is the other way about: next
         /// to no light of its own, a clear pale veil one sees through, with shock diamonds standing in it that glow of
-        /// themselves. The others lie between.
+        /// themselves (the others lie between).
         /// </summary>
         struct Plume
         {
@@ -1477,7 +1477,7 @@ namespace VolumetricExplosions
         /// 2026-11-20 stopped by the smoke between, as so much of what it would stop along a straight line (SceneStops); part of it
         /// going round inside the smoke (SceneScatter, as so much of the straight way's), which stops so much less (SceneReach,
         /// as a share); and shaded by the billows, as the fires' light is (SceneRelief). All nought until then: the smoke they
-        /// reached was lit evenly through. Settings.TrySceneStops, TrySceneScatter, TrySceneReach and TrySceneRelief others.
+        /// reached was lit evenly through (Settings.TrySceneStops, TrySceneScatter, TrySceneReach and TrySceneRelief others).
         /// </summary>
         const float SceneStops = 0.1f, SceneScatter = 0.6f, SceneReach = 0.25f, SceneRelief = 3f;
 
@@ -3641,8 +3641,8 @@ namespace VolumetricExplosions
         /// the cloud by the flame 217,201,160 and 194,175,130 against the photograph's 228 to 229,191 to 199,150 to 174 and 189 to
         /// 200,143 to 160,97 to 126 (`lift20_tone_0.6_0.25_0.35_0.5_0.03_w0.4_g20`; `steam_tone.sh`; the sheet
         /// 20-night-steam-cream-tops-brown-shade.jpg). Still short of the photograph: the far billows' lit tops (195 against 225)
-        /// and so the light between them and their shade. Settings.TrySteamScatter, TrySteamReach, TrySteamKnee and TrySteamWhite
-        /// others.
+        /// and so the light between them and their shade (Settings.TrySteamScatter, TrySteamReach, TrySteamKnee and TrySteamWhite
+        /// others).
         /// </summary>
         const float SteamScatter = 0.6f, SteamReach = 0.25f, SteamKnee = 0.35f, SteamWhite = 0.4f;
         /// <summary>(The last frame this patch's flames were walked whole: see Layers.ForCamera.)</summary>
@@ -3887,7 +3887,7 @@ namespace VolumetricExplosions
         // about by that), and its billows are drawn larger (EngineBigBillows). All four (`rsbaked1`): 0.85 over 8 frames and 0.74
         // over 32, and from 2 to 5 s, while the cloud spreads, 0.88 and 0.79 where it had kept 0.73 and 0.69. Rounds of 4.75 s
         // kept 0.91 and 0.76, but drew the spreading cloud's edge out into flat streaks (`rslonger`); stirred at 0.15, nothing
-        // more kept (`rsstir15`). TryEngineRound, TryRidingRound, TryLenient and TryStir others.
+        // more kept (`rsstir15`, TryEngineRound, TryRidingRound, TryLenient and TryStir others).
         const float EngineRound = 2.375f, RidingRound = 1.1875f;     // seconds: two of the rounds of PerRound
         const float EngineLenient = 0.45f;
         const float EngineStir = 0.3f;
@@ -5163,7 +5163,7 @@ namespace VolumetricExplosions
         // lowest two bits are how a puff lying on the ground is laid on it (see Deposit): 1 as until 2026-11-04, a dome
         // touching the ground at a point; 2 half sunk into it; 3 flat-bottomed. Then 4: the ground is not counted as an edge
         // of the smoke round about (see AroundLayer); 8: the shader does not carry the foot of the smoke up off the ground
-        // between one grid and the next (see Carry). Nought: no ground at all.
+        // between one grid and the next (see Carry, nought: no ground at all).
         const int ContactWay = 3, ContactAsBefore = 1, ContactSunk = 2, ContactFlat = 3, BaseBillows = 4, FootCarry = 8;
         // A puff laid half sunk stands with its middle this far up, as a share of its height (at 0.45, the smoke at the ground
         // is 0.64 of what it is at the puff's middle). One laid flat-bottomed has its lower half drawn out so many times over

@@ -114,7 +114,7 @@ namespace VolumetricExplosions
         // (Since 0.14.2.) A part reaching this far from its middle, as it was drawn, is cut into sections that together are all of it,
         // not torn into a few patches: a procedural hull 70 m long, all one part, killed by a missile, left "a tiny bit of debris in the
         // middle" (a player, 2026-12-11): its size was taken as the game's figure for its kind, at most 6 m, and each patch was at most
-        // 500 triangles of it. Smaller parts as before.
+        // 500 triangles of it (Smaller parts as before).
         const float BigSpan = 8f;
 
         /// <summary>

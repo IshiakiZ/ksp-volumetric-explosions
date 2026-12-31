@@ -23,7 +23,7 @@ namespace VolumetricExplosions
         /// scorch that lay behind them for standing still and pulled it from where it was a frame before, so that the far
         /// trees, the hills and the sky inside a box round the smoke were smeared and broken up while the ground in front of it
         /// was not (ksp-volumetric-explosions issue 4: "inside a rectangle round the explosion the picture goes noisy and
-        /// smeared while you're moving"; with Scatterer's antialiasing turned off, better). Settings.TestMotion 1: as until now.
+        /// smeared while you're moving"; with Scatterer's antialiasing turned off, better, Settings.TestMotion 1: as until now).
         /// </summary>
         public static MotionVectorGenerationMode OwnMotion => Settings.TestMotion == 1f ? MotionVectorGenerationMode.ForceNoMotion : MotionVectorGenerationMode.Camera;
 

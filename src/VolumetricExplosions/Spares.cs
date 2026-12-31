@@ -179,7 +179,7 @@ namespace VolumetricExplosions
             });
         }
 
-        /// <summary>A list of so many holding what a held at its beginning (as Array.Resize makes it), and a put away for another patch (see TakeList). Nothing may be working on a.</summary>
+        /// <summary>A list of so many holding what a held at its beginning (as Array.Resize makes it), and a put away for another patch (see TakeList, nothing may be working on a).</summary>
         public static T[] Grown<T>(T[] a, int n) where T : struct
         {
             T[] b = TakeList<T>(n);

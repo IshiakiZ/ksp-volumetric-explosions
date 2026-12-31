@@ -7,8 +7,8 @@ using PropellantNames = VolumetricExplosions.PropellantNames;
 namespace SmokeLab
 {
     /// <summary>
-    /// What one kind of rocket engine sends out, per kilogram of exhaust at the nozzle exit, and how its flame shines.
-    /// Numbers from research/01_plume_physics.md.
+    /// What one kind of rocket engine sends out, per kilogram of exhaust at the nozzle exit, and how its flame shines
+    /// (numbers from research/01_plume_physics.md).
     /// </summary>
     public sealed class Exhaust
     {
@@ -633,7 +633,7 @@ namespace SmokeLab
 
         /// <summary>
         /// The game's smoke that hangs on no craft (the launch pad's own, and what an engine raises from the ground) is
-        /// hidden while engines are being simulated, and given back when none is. Looked at every tenth frame.
+        /// hidden while engines are being simulated, and given back when none is (looked at every tenth frame).
         /// </summary>
         public static void Scene(bool simulated)
         {
@@ -687,7 +687,7 @@ namespace SmokeLab
         }
 
         /// <summary>Merge nozzles that are close together and point the same way: the grid cannot tell them apart, and
-        /// their jets join within a few diameters anyway. Keeps at most <paramref name="max"/>.</summary>
+        /// their jets join within a few diameters anyway (keeps at most <paramref name="max"/>).</summary>
         /// <summary>(p142) The ids of the jets the last Cluster merged into another, and the id of the one each went into (Window.Laid).</summary>
         public static readonly Dictionary<int, int> Merged = new Dictionary<int, int>();
         static readonly List<int> remap = new List<int>();

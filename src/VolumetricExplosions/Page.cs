@@ -93,7 +93,7 @@ namespace VolumetricExplosions
                 Add(Toggle("simulated_air", "Simulated fire and smoke", true, () => Settings.Fluid, v => Settings.Fluid = v, "Takes effect next flight"));
                 One fluidQuality = new One { Key = "simulated_air_quality", Get = () => Mathf.Max(0, Array.IndexOf(FluidQualities, (Settings.FluidQuality ?? "auto").Trim().ToLowerInvariant())),
                                              Set = v => Settings.FluidQuality = FluidQualities[Mathf.Clamp((int)v, 0, FluidQualities.Length - 1)], Written = () => Settings.FluidQuality };
-                fluidQuality.Made = choice.Invoke(mod, new object[] { "simulated_air_quality", "Quality", 0, FluidQualities, "Auto fits your graphics card. Takes effect next flight." });
+                fluidQuality.Made = choice.Invoke(mod, new object[] { "simulated_air_quality", "Quality", 0, FluidQualities, "Auto fits your graphics card, from the next flight on" });
                 fluidQuality.Value = fluidQuality.Made.GetType().GetProperty("Value");
                 all.Add(fluidQuality);
                 // (since 0.14.4, a player's report of 2026-12-24)

@@ -415,7 +415,7 @@ namespace VolumetricExplosions
         }
 #endif
 
-        /// <summary>The parts that died at this place just now. Each is handed out once.</summary>
+        /// <summary>The parts that died at this place just now (each is handed out once).</summary>
         public static void Take(Vector3d world, List<Death> into)
         {
             into.Clear();

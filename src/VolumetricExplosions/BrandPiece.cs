@@ -10,7 +10,7 @@ namespace VolumetricExplosions
     /// are (Site.CutPatch), blackened by its fire, glowing under its flame, tumbling as it flies and lying where it comes down.
     /// Its flame is the simulated air's picture's (view.comp, Flight.Tongue), its smoke and heat the simulated air's.
     /// Until then the fragment was a ball of flame with nothing in it: the owner's "yellow orbs" ("have them be actual on
-    /// fire pieces of the rocket", 2026-12-04). Not solid: nothing can hit one. Forty at most at once.
+    /// fire pieces of the rocket", 2026-12-04). Not solid: nothing can hit one (forty at most at once).
     /// </summary>
     sealed class BrandPiece : SmokeLab.IShard
     {

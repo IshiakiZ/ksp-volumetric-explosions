@@ -1,21 +1,22 @@
 Volumetric Explosions @VERSION@
 for Kerbal Space Program 1.12.x
 
-Explosions with fire and smoke simulated on your graphics card.
+Explosions with fire and smoke that are actually simulated on your graphics card.
 
 INSTALL
-  Copy the VolumetricExplosions folder into your KSP's GameData folder. It needs no other mods.
-  To remove it, delete that folder.
+  Copy the VolumetricExplosions folder into your KSP's GameData folder. It doesn't need any
+  other mods, and if you want to remove it, just delete that folder.
 
 SETTINGS
   With Keystone: press Alt-K (Option-K on a Mac) and open Volumetric Explosions.
   Without it: GameData/VolumetricExplosions/PluginData/settings.cfg
-  With BD Armory: Alt-B switches between these explosions and BD Armory's own.
+  With BD Armory: press Alt-B to switch between these explosions and BD Armory's own.
 
-The simulated smoke needs Windows with DirectX 11. Mac, Linux and OpenGL get particles instead,
-which haven't been tried lately.
-Tested on one PC: Windows 11, RTX 4080 Super.
+The simulated smoke needs Windows with DirectX 11. On a Mac, Linux or OpenGL you get particles
+instead, and I haven't tried those lately.
+I can only test on one PC (Windows 11 with an RTX 4080 Super), so tell me how it runs on yours.
 
-Feedback: press Feedback on the mod's page in Keystone, or open an issue on the page below.
+If you want to send feedback, press Feedback on the mod's page in Keystone or open an issue on
+the page below.
 
 More: https://github.com/IshiakiZ/ksp-volumetric-explosions

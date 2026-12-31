@@ -4,7 +4,7 @@ Explosions with fire and smoke that are actually simulated on your graphics card
 
 <picture><source type="image/avif" srcset="src/VolumetricExplosions/img/volumetric-explosions.avif"><img alt="A rocket falling back on its launch pad" src="src/VolumetricExplosions/img/volumetric-explosions.webp"></picture>
 
-**Download:** [0.15.1 (pre-release)](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/latest) · [SpaceDock](https://spacedock.info/mod/4669)
+**Download:** [0.15.2 (pre-release)](https://github.com/IshiakiZ/ksp-volumetric-explosions/releases/latest) · [SpaceDock](https://spacedock.info/mod/4669)
 
 | Without my mods | With my mods |
 | --- | --- |
@@ -26,7 +26,7 @@ New in the 0.15 pre-releases:
 * It's about 1.5 times faster on high
 * When there's no air, you get a ball of gas and dust that flies apart
 * There are new splashes, and engines blow spray off the water
-* Smoke trails stay in one piece
+* Smoke trails stay in one piece, and the trail from solid boosters is puffy like real smoke now
 
 | At night | At sea | On the Mun |
 | --- | --- | --- |
@@ -66,7 +66,7 @@ Put the `VolumetricExplosions` folder in `GameData`. If you want to remove the m
 
 It's pretty heavy. On my RTX 4080 Super at 1080p, a Kerbal X launch with 0.14 ran at about 36 fps on high, 62 on medium and 80 on low, against 157 without the mods. It picks a level for your card, and you can change it.
 
-In 0.15.0, a launch and a big blast use about 1.3 GB of graphics memory on high, 0.7 on medium and 0.2 on low.
+In 0.15.0, a launch and a big blast use about 1.3 GB of graphics memory on high, 0.7 on medium and 0.2 on low. If your card's memory is almost full, new explosions use less of it so that the game doesn't crash.
 
 ## Settings
 

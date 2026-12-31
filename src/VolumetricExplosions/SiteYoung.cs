@@ -499,7 +499,7 @@ namespace VolumetricExplosions
         /// <summary>
         /// (Since 2026-11-19.) Where in the world the light of a rocket's flame on its pad's cloud is, see Ends: at the flame's foot over
         /// the grate, so much of the way down the flame that is out in the open (FlameFoot), and never less than two metres over the
-        /// grate. Settings.TestPadLamp 1: four tenths of the way down the whole flame, as until then. Air.PadsNow tells it.
+        /// grate. Settings.TestPadLamp 1: four tenths of the way down the whole flame, as until then (Air.PadsNow tells it).
         /// </summary>
         internal static Vector3d FlameLampAt(Pad pad)
         {
@@ -881,8 +881,8 @@ namespace VolumetricExplosions
         /// rolls out over the deck. Until then what missed the grate raised nothing, and the deck's steam went with the trench's
         /// share: both gone 4.3 s after a Kerbal X lit, its nozzle 84 m up, where a real launch's ground cloud is fed for 7 to
         /// 15 s (Apollo 11's) and grows for 10 to 20 s after lift-off (the researchers' 04). With the jet now reaching the pad
-        /// further down (see Pads.Into), a Kerbal X's ground cloud is fed to its nozzle 160 m up, about six seconds. TestFeed 1:
-        /// as until then.
+        /// further down (see Pads.Into), a Kerbal X's ground cloud is fed to its nozzle 160 m up, about six seconds (TestFeed 1:
+        /// as until then).
         /// </summary>
         internal const float DeckSpill = 0.7f;
         const float CloudTakesIn = 0.25f;             // (how much wider it gets for each metre it climbs, by the air it draws in: a thermal off the ground's, 0.25 to 0.32)

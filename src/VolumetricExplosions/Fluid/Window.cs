@@ -835,7 +835,7 @@ namespace SmokeLab
         /// growing along the cone from its root's), and in which its water, <paramref name="water"/> kg, is laid the faster the
         /// sooner, (2 - u) / 2T of it a second: the same to every kilogram of air the cone holds as it stretches (the cone's
         /// room grows as 2 u - u^2, the rate falls as 2 - u). Under the water the explosive's soot up it too, over its first
-        /// Tune.SeaSootTime of T, by a source of its own that does not push. Returns the next free place.
+        /// Tune.SeaSootTime of T, by a source of its own that does not push (returns the next free place).
         /// </summary>
         int LayFountain(Spout s, int ne, Vector3 root, Vector3 w3, float high, float Tm, float g, float uCap, float thin, float water)
         {
@@ -901,7 +901,7 @@ namespace SmokeLab
         /// <summary>
         /// (p136) The share of a blast's dust (Blast.Dirt) its jets of earth carry (Tune.EarthJets), reckoned once: none
         /// but an explosive's on the ground, and less the higher over it it went off, none at 1.2 times the cube root of
-        /// its kilograms of TNT in metres (within a cell of the ground taken as on it). Flight.DustRings lays the rest.
+        /// its kilograms of TNT in metres (within a cell of the ground taken as on it, Flight.DustRings lays the rest).
         /// </summary>
         public float JetShare(Blast b)
         {
@@ -970,7 +970,7 @@ namespace SmokeLab
         }
         public bool Overlaps(Window o) { return SameGrid(o) && BoxesMeet(o); }
         /// <summary>Take the other window's smoke and wind where the two overlap: a copy if its cells are the same size,
-        /// a mean over each cell's eight if they are half the size. Returns whether anything was taken.</summary>
+        /// a mean over each cell's eight if they are half the size (returns whether anything was taken).</summary>
         public bool TakeFrom(Window o, bool force = false)
         {
             TookNow = false;
@@ -1028,7 +1028,7 @@ namespace SmokeLab
         /// that window's side (session 380, fr2b). Flight takes in this window, where they meet, every window of another frame
         /// that is drawn in its place (and, last of all, the window it reads its faces from takes its finer ones of its own
         /// frame): so each window holds what is drawn where it is not, and the window drawn reads it back through its faces
-        /// from its own outer windows, as a nest's finer window does. Returns whether anything was taken.
+        /// from its own outer windows, as a nest's finer window does (returns whether anything was taken).
         /// </summary>
         public bool TakeAcross(Window o, bool force = false, float inset = 0f)
         {
@@ -1585,7 +1585,7 @@ namespace SmokeLab
 
         /// <summary>
         /// (p154) Follow a point of its frame (its axes and place: ToFrame's) with margins of its own, in metres from the low and
-        /// high faces (a nuclear cloud's windows keep its top in their upper part: Flight.FollowNukes). Returns whether it moved.
+        /// high faces (a nuclear cloud's windows keep its top in their upper part: Flight.FollowNukes, returns whether it moved).
         /// </summary>
         public bool FollowFrame(Vector3 framePoint, Vector3 lo, Vector3 hi)
         {
