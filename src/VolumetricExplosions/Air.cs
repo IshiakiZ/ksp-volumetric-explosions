@@ -453,7 +453,7 @@ namespace VolumetricExplosions
                         plan.fluid = Lab.Blast(plan);
                         Site at = SiteFor(plan);
                         at.Explode(plan);
-                        if (warming) { warmSite = at; warmBlasts.Add(blast); }
+                        if (warming) { warmSite = at; warmBlasts.Add(blast); } else Told.Did("an explosion");
                     }
                 }
                 catch (Exception ex)

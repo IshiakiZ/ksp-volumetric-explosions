@@ -37,7 +37,8 @@ namespace VolumetricExplosions
         internal static int Fallen;
         // (the game's events take an object's own methods: a static one is turned down with a null reference in the event's own
         // code, as Hush found on 2026-11-03, and as this did on its first try, which stopped the whole mod at its start)
-        sealed class Hooks { internal void Fell(DestructibleBuilding b) { Fallen++; Note(b); Dust(b); Watch(b); } }
+        // (ground that stays whole does not fall: Paving has it stand again before it has moved)
+        sealed class Hooks { internal void Fell(DestructibleBuilding b) { if (SmokeLab.Tune.GroundWhole && Paving.Is(b)) return; Fallen++; Note(b); Dust(b); Watch(b); } }
         // (Where a building has just come down, and when. The game draws a collapse with explosions of its own, which reach
         // this mod as blasts like any other: counted, each brought down the building beside it, and that one the next, a chain
         // through the whole launch pad from one tank going up beside it (the film of 2026-11-16, raze4). A blast that goes off
@@ -189,13 +190,11 @@ namespace VolumetricExplosions
 
         /// <summary>(0.15.3) Whether a piece of the space center is the ground itself: a length of the runway, or the launch pad's floor. No blast brings those down: the game swaps the whole piece for a
         /// ready-made field of broken slabs, wherever on it the blast was, until the ground is broken where it was hit.</summary>
-        static bool Ground(DestructibleBuilding b)
+        internal static bool Ground(DestructibleBuilding b)
         {
-            if (Slab(b)) return true;
-            string id = b != null ? b.id ?? "" : "", name = b != null ? b.name ?? "" : "";
-            if (id.IndexOf("/LaunchPad/", StringComparison.OrdinalIgnoreCase) < 0) return false;
-            foreach (string other in new[] { "tank", "tower", "flag", "light", "pipe" }) if (name.IndexOf(other, StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            return true;
+            // (the space center's own. Kerbal Konstructs' runways, pads and paving are known as they begin to fall, and stand again at once: Paving. Looking at every piece of such a
+            // pack here, hundreds of them, would cost the frame of the blast a tenth of a second)
+            return b != null && (Slab(b) || Paving.Center(b));
         }
 
         /// <summary>(p138) A contact burst's crater in pavement, its radius in metres, for so many kilograms of TNT: 0.3 W^(1/3).</summary>

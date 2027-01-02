@@ -62,6 +62,7 @@ namespace VolumetricExplosions
                 if (register == null) return;
                 mod = register.Invoke(null, new object[] { "Volumetric Explosions", Addon.Version, "Realistic explosions, fire and smoke." });
                 if (mod == null) return;
+                Told.Begin(mod);
                 Type m = mod.GetType();
                 MethodInfo toggle = m.GetMethod("Toggle", new[] { typeof(string), typeof(string), typeof(bool), typeof(string) });
                 MethodInfo slider = m.GetMethod("Slider", new[] { typeof(string), typeof(string), typeof(float), typeof(float), typeof(float), typeof(string), typeof(int), typeof(string) });

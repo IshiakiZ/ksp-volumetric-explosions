@@ -329,7 +329,7 @@ namespace VolumetricExplosions
         {
             if (flight == null) return;
             SmokeLab.SmokeFlight.HostOn = Settings.Fluid;
-            if (!Settings.Fluid) { flight.Said.Clear(); flight.Puffs.Clear(); return; }
+            if (!Settings.Fluid) { flight.Said.Clear(); flight.Puffs.Clear(); Told.Frame(false, false, 0f); return; }
             long from = System.Diagnostics.Stopwatch.GetTimestamp();
             try { Weather(); } catch (Exception ex) { Complain(ex); }
             try { flight.Tick(); }
@@ -337,6 +337,8 @@ namespace VolumetricExplosions
             try { SmokeLab.Flown.Tick(FlightGlobals.ActiveVessel, flight.AnyAwake, flight.AnyFed, flight.Blasts.Count > 0); }
             catch (Exception ex) { Complain(ex); }
             LastMs = (float)((System.Diagnostics.Stopwatch.GetTimestamp() - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+            try { Told.Frame(flight.AnySmoke, flight.AnyFed, LastMs); }
+            catch (Exception ex) { Complain(ex); }
         }
 
         /// <summary>
